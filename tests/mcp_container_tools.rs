@@ -432,3 +432,86 @@ async fn a_file_holding_another_container_kind_is_an_invalid_export() {
     assert_eq!(failure["status"], "invalid_export");
     assert_eq!(failure["retryable"], false);
 }
+
+/// Equipment rows `(slot, 1000 + slot)` for every slot in `0..count`.
+fn equipment_slots(count: u16) -> String {
+    let rows: Vec<(u16, u32)> = (0..count)
+        .map(|slot| (slot, 1_000 + u32::from(slot)))
+        .collect();
+    equipment_json(&rows)
+}
+
+/// The most rows `equipment_contents` returns; documented in `docs/local-exports.md`.
+const EQUIPMENT_ROW_BOUND: u16 = 64;
+
+#[tokio::test]
+async fn an_equipment_snapshot_at_the_row_bound_is_returned_whole() {
+    let (_dir, source) = source_with(EQUIPMENT_FILE_NAME, &equipment_slots(EQUIPMENT_ROW_BOUND));
+    let (client, _server) = connect(source).await;
+
+    let result = call(&client, "equipment_contents", json!({})).await;
+
+    let equipment = result.structured_content.expect("structured content");
+    assert_eq!(equipment["status"], "ok");
+    assert_eq!(equipment["total_rows"], EQUIPMENT_ROW_BOUND);
+    assert_eq!(equipment["rows"].as_array().unwrap().len(), 64);
+    assert_eq!(equipment["rows"][63]["item_id"], 1_063);
+    assert_eq!(equipment["truncated"], false);
+}
+
+#[tokio::test]
+async fn an_equipment_snapshot_over_the_row_bound_is_a_failure_not_a_cut_page() {
+    let (_dir, source) = source_with(
+        EQUIPMENT_FILE_NAME,
+        &equipment_slots(EQUIPMENT_ROW_BOUND + 1),
+    );
+    let (client, _server) = connect(source).await;
+
+    let result = call(&client, "equipment_contents", json!({})).await;
+
+    let failure = failure_json(&result);
+    assert_eq!(failure["status"], "invalid_export");
+    assert_eq!(failure["retryable"], false);
+    let message = failure["message"].as_str().unwrap();
+    assert!(message.contains("equipment.json"), "{message}");
+    assert!(message.contains("64"), "{message}");
+}
+
+/// The finding's reproduction: 201 distinct slots used to give 200 rows and
+/// `truncated: true`, with no argument to reach the last row.
+#[tokio::test]
+async fn a_201_slot_equipment_export_never_hides_a_row_behind_truncation() {
+    let (dir, source) = source_with(EQUIPMENT_FILE_NAME, &equipment_slots(201));
+    let (client, _server) = connect(source).await;
+
+    let result = call(&client, "equipment_contents", json!({})).await;
+
+    assert!(
+        result.structured_content.is_none(),
+        "no partial page: {result:?}"
+    );
+    let failure = failure_json(&result);
+    assert_eq!(failure["status"], "invalid_export");
+    let text = serde_json::to_string(&result).unwrap();
+    assert!(!text.contains(&dir.path().to_string_lossy().into_owned()));
+}
+
+#[tokio::test]
+async fn a_small_equipment_snapshot_may_use_an_unfamiliar_slot_index() {
+    let (_dir, source) = source_with(
+        EQUIPMENT_FILE_NAME,
+        &equipment_json(&[(3, 4151), (u16::MAX, 1163)]),
+    );
+    let (client, _server) = connect(source).await;
+
+    let result = call(&client, "equipment_contents", json!({})).await;
+
+    let equipment = result.structured_content.expect("structured content");
+    assert_eq!(equipment["status"], "ok");
+    assert_eq!(equipment["rows"][1]["slot"], u16::MAX);
+    assert_eq!(
+        equipment["warnings"],
+        json!([{ "kind": "unknown_equipment_slot", "row": 2 }])
+    );
+    assert_eq!(equipment["truncated"], false);
+}

@@ -265,3 +265,20 @@ pub(super) fn failure_for(error: &ExportReadError, file: &str) -> ExportFailure 
         }
     }
 }
+
+/// The failure for a snapshot with more rows than a tool without paging
+/// returns. The file is not acceptable for that tool as it stands, and
+/// retrying will not change that. No partial list is offered: rows left behind
+/// a `truncated` flag could not be fetched.
+pub(super) fn oversized_snapshot(file: &str, max_rows: usize) -> ExportFailure {
+    ExportFailure {
+        status: FailureStatus::InvalidExport,
+        message: format!(
+            "{file} lists more rows than this tool can return in one piece (at most \
+             {max_rows}), and the tool does not return a partial list."
+        ),
+        reason: None,
+        retryable: Some(false),
+        detail: None,
+    }
+}

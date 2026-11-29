@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use super::OsrsMcpServer;
 use super::export_output::{
     ExportFailure, ObservationTime, bounded, bounded_name, failure_for, into_result,
+    oversized_snapshot,
 };
 use crate::domain::ItemId;
 use crate::runelite::{
@@ -28,8 +29,15 @@ use crate::runelite::{
 
 /// Rows returned when `limit` is not given.
 const DEFAULT_LIMIT: usize = 100;
-/// Most rows one call can return.
+/// Most rows one `bank_contents` call can return.
 const MAX_LIMIT: usize = 200;
+/// Most rows `equipment_contents` returns. The tool has no paging, so a
+/// snapshot with more rows is refused rather than cut. A character has 14
+/// known equipment slots; the bound is generous so that an exporter adding
+/// slots does not break the tool, and equal to [`MAX_WARNINGS`] so every
+/// unknown-slot warning of an accepted snapshot is reported. It counts rows,
+/// not slot values: one row may use any slot index.
+const MAX_EQUIPMENT_ROWS: usize = 64;
 /// Most warnings returned.
 const MAX_WARNINGS: usize = 64;
 
@@ -259,8 +267,10 @@ impl OsrsMcpServer {
                        equipment file is a valid result with no rows; a missing file is \
                        reported as file_not_found. The timestamp is the last change to the \
                        equipment file, not the time of reading, and the file is not consistent \
-                       with any other export file. Does not price items or total their value. \
-                       Failures report a status such as not_configured or file_not_found.",
+                       with any other export file. Always returns every row or fails: a file \
+                       listing more than 64 rows is reported as invalid_export, never as a \
+                       partial list. Does not price items or total their value. Failures \
+                       report a status such as not_configured or file_not_found.",
         annotations(
             title = "Equipment contents",
             read_only_hint = true,
@@ -271,41 +281,75 @@ impl OsrsMcpServer {
         output_schema = schema_for_output::<ContainerContents>()
     )]
     async fn equipment_contents(&self) -> Result<CallToolResult, ErrorData> {
-        // A character has at most 14 equipment slots, so one page holds them all.
-        let query = Query {
-            page: Page {
-                offset: 0,
-                limit: MAX_LIMIT,
-            },
-            item_ids: None,
-        };
-        self.container_result(ContainerKind::Equipment, query).await
+        self.whole_container_result(ContainerKind::Equipment, MAX_EQUIPMENT_ROWS)
+            .await
     }
 }
 
 impl OsrsMcpServer {
-    /// Reads one container off the async executor and builds the tool result.
+    /// Reads one container and returns the requested page of its rows.
     async fn container_result(
         &self,
         kind: ContainerKind,
         query: Query,
     ) -> Result<CallToolResult, ErrorData> {
+        let snapshot = self.read_snapshot(kind).await?;
+        // One clock sample, taken after the read, serves both `read_at` and the age.
+        into_result(snapshot.map(|snapshot| contents(&snapshot, &query, Timestamp::now())))
+    }
+
+    /// Reads one container and returns every row, or fails if the snapshot has
+    /// more than `max_rows`. For tools without paging arguments, which must
+    /// never leave a row unreachable behind `truncated`.
+    async fn whole_container_result(
+        &self,
+        kind: ContainerKind,
+        max_rows: usize,
+    ) -> Result<CallToolResult, ErrorData> {
+        let snapshot = self.read_snapshot(kind).await?;
+        into_result(
+            snapshot.and_then(|snapshot| whole_contents(&snapshot, max_rows, Timestamp::now())),
+        )
+    }
+
+    /// Reads one container off the async executor. A read failure is the
+    /// fixed failure naming the container's file.
+    async fn read_snapshot(
+        &self,
+        kind: ContainerKind,
+    ) -> Result<Result<ContainerSnapshot, ExportFailure>, ErrorData> {
         let source = self.export_source.clone();
         let read = tokio::task::spawn_blocking(move || source.read_container(kind))
             .await
             .map_err(|_| ErrorData::internal_error("the export read task failed", None))?;
-
-        // One clock sample, taken after the read, serves both `read_at` and the age.
-        let outcome = read
-            .map(|snapshot| contents(&snapshot, &query, Timestamp::now()))
-            .map_err(|error| container_failure(&error, kind));
-        into_result(outcome)
+        Ok(read.map_err(|error| container_failure(&error, kind)))
     }
 }
 
 /// The fixed failure for `kind`, naming its file.
 fn container_failure(error: &ExportReadError, kind: ContainerKind) -> ExportFailure {
     failure_for(error, crate::runelite::container_file_name(kind))
+}
+
+/// Builds the response for a snapshot returned in one piece: all of its rows,
+/// or a failure if it has more than `max_rows`.
+fn whole_contents(
+    snapshot: &ContainerSnapshot,
+    max_rows: usize,
+    read_at: Timestamp,
+) -> Result<ContainerContents, ExportFailure> {
+    if snapshot.rows().len() > max_rows {
+        let file = crate::runelite::container_file_name(snapshot.kind());
+        return Err(oversized_snapshot(file, max_rows));
+    }
+    let query = Query {
+        page: Page {
+            offset: 0,
+            limit: max_rows,
+        },
+        item_ids: None,
+    };
+    Ok(contents(snapshot, &query, read_at))
 }
 
 /// Builds the response for a parsed snapshot, read at `read_at`.
@@ -394,6 +438,7 @@ const fn warning_output(warning: &ContainerWarning) -> ContainerWarningOutput {
 
 #[cfg(test)]
 mod tests {
+    use super::super::export_output::FailureStatus;
     use super::*;
     use crate::runelite::parse_container_export;
 
@@ -770,5 +815,78 @@ mod tests {
             "{}",
             failure.message
         );
+    }
+
+    /// An equipment export with the given slots, one item per slot.
+    fn equipment_in_slots(slots: &[u16]) -> ContainerSnapshot {
+        let rows: Vec<String> = slots
+            .iter()
+            .map(|slot| format!(r#"{{"slot":{slot},"id":1,"quantity":1}}"#))
+            .collect();
+        let json = format!(
+            r#"{{"exported_at":"2026-01-01T12:00:00Z","kind":"equipment","item_count":{},"items":[{}]}}"#,
+            slots.len(),
+            rows.join(",")
+        );
+        parse_container_export(ContainerKind::Equipment, json.as_bytes()).unwrap()
+    }
+
+    fn distinct_slots(count: usize) -> Vec<u16> {
+        (0..u16::try_from(count).unwrap()).collect()
+    }
+
+    #[test]
+    fn a_whole_snapshot_at_the_bound_is_returned_without_truncation() {
+        let snapshot = equipment_in_slots(&distinct_slots(MAX_EQUIPMENT_ROWS));
+
+        let result =
+            whole_contents(&snapshot, MAX_EQUIPMENT_ROWS, ts("2026-01-01T12:00:00Z")).unwrap();
+
+        assert_eq!(result.rows.len(), MAX_EQUIPMENT_ROWS);
+        assert_eq!(result.total_rows, MAX_EQUIPMENT_ROWS);
+        assert!(!result.truncated);
+    }
+
+    #[test]
+    fn a_whole_snapshot_over_the_bound_is_an_invalid_export_naming_file_and_bound() {
+        let snapshot = equipment_in_slots(&distinct_slots(MAX_EQUIPMENT_ROWS + 1));
+
+        let failure =
+            whole_contents(&snapshot, MAX_EQUIPMENT_ROWS, ts("2026-01-01T12:00:00Z")).unwrap_err();
+
+        assert_eq!(failure.status, FailureStatus::InvalidExport);
+        assert_eq!(failure.retryable, Some(false));
+        assert!(failure.message.contains("equipment.json"), "{failure:?}");
+        assert!(failure.message.contains("64"), "{failure:?}");
+    }
+
+    #[test]
+    fn the_row_bound_counts_rows_not_slot_values() {
+        let snapshot = equipment_in_slots(&[3, u16::MAX]);
+
+        let result =
+            whole_contents(&snapshot, MAX_EQUIPMENT_ROWS, ts("2026-01-01T12:00:00Z")).unwrap();
+
+        assert_eq!(
+            result.rows.iter().map(|row| row.slot).collect::<Vec<_>>(),
+            [3, u16::MAX]
+        );
+        assert!(!result.truncated);
+        assert_eq!(
+            result.warnings,
+            [ContainerWarningOutput::UnknownEquipmentSlot { row: 2 }]
+        );
+    }
+
+    #[test]
+    fn every_unknown_slot_warning_of_an_accepted_snapshot_is_reported() {
+        let slots: Vec<u16> = (100..).take(MAX_EQUIPMENT_ROWS).collect();
+        let snapshot = equipment_in_slots(&slots);
+
+        let result =
+            whole_contents(&snapshot, MAX_EQUIPMENT_ROWS, ts("2026-01-01T12:00:00Z")).unwrap();
+
+        assert_eq!(result.warning_count, MAX_EQUIPMENT_ROWS);
+        assert!(!result.warnings_truncated);
     }
 }
