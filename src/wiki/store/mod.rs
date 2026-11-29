@@ -9,8 +9,10 @@
 //! [`Store::begin_import`] opens an [`ImportSession`], which is one transaction.
 //! Pages are added one at a time, so a whole export can be streamed without
 //! being held in memory, and nothing is stored until [`ImportSession::commit`].
-//! Dropping the session, or any failed `add`, leaves the database as it was
-//! before the session began.
+//! Dropping the session without committing leaves the database as it was before
+//! the session began. A failed `add` rolls back that page's own writes, so the
+//! page is not stored at all; the session can then continue, and the caller can
+//! still commit the pages that were added successfully before and after it.
 //!
 //! For each page, in a session for one source, the offered revision is compared
 //! with the stored one **before** the page is prepared, so a page that is not
