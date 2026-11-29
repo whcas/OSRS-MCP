@@ -976,6 +976,38 @@ mod tests {
         assert!(session.add(&other_hash).is_err());
     }
 
+    /// Text that prepares under the default limits but has three sections,
+    /// so it cannot be prepared under `tight_limits`.
+    const THREE_SECTIONS: &str = "= a =\n= b =\n= c =\nbody";
+
+    fn tight_limits() -> PrepareLimits {
+        PrepareLimits::new(100, 2).unwrap()
+    }
+
+    #[test]
+    fn an_identical_reimport_is_prepared_again_so_tighter_limits_fail_it() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        import(&mut store, &fixture.source, &[page(3, 30, THREE_SECTIONS)]);
+        let mut session = store.begin_import(&fixture.source, tight_limits()).unwrap();
+
+        let error = session.add(&page(3, 30, THREE_SECTIONS)).unwrap_err();
+
+        assert!(matches!(error, StoreError::Prepare { page: 3, .. }));
+    }
+
+    #[test]
+    fn a_stale_revision_that_cannot_be_prepared_reports_preparation_first() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        import(&mut store, &fixture.source, &[page(3, 40, "newer")]);
+        let mut session = store.begin_import(&fixture.source, tight_limits()).unwrap();
+
+        let error = session.add(&page(3, 30, THREE_SECTIONS)).unwrap_err();
+
+        assert!(matches!(error, StoreError::Prepare { page: 3, .. }));
+    }
+
     #[test]
     fn a_session_dropped_without_commit_stores_nothing() {
         let fixture = Fixture::new();
