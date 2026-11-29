@@ -920,6 +920,58 @@ mod tests {
         assert_eq!(&imported.text[chunks[1].source.clone()], chunks[1].text);
     }
 
+    /// A page whose chunk has two templates and three link targets, all
+    /// different, so that swapping any two stored fields shows in the result.
+    fn page_with_distinct_template_and_link_values() -> ImportedPage {
+        page(
+            9,
+            90,
+            "{{Infobox Monster}} {{Drop table}} The serpent guards [[Zulrah]], \
+             [[Toxic blowpipe]] and [[Snakeling]].",
+        )
+    }
+
+    fn assert_template_and_link_values(chunk: &StoredChunk) {
+        assert_eq!(chunk.templates, ["Infobox Monster", "Drop table"]);
+        assert_eq!(
+            chunk.link_targets,
+            ["Zulrah", "Toxic blowpipe", "Snakeling"]
+        );
+        assert!(chunk.text.contains("serpent"), "{}", chunk.text);
+        assert_eq!(chunk.section_path, Vec::<String>::new());
+    }
+
+    #[test]
+    fn direct_retrieval_returns_templates_and_link_targets_in_their_own_fields() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        let imported = page_with_distinct_template_and_link_values();
+        import(&mut store, &fixture.source, std::slice::from_ref(&imported));
+
+        let chunks = store.chunks(&fixture.source, imported.id).unwrap();
+
+        assert_eq!(chunks.len(), 1);
+        assert_template_and_link_values(&chunks[0]);
+    }
+
+    #[test]
+    fn search_returns_templates_and_link_targets_in_their_own_fields() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        let imported = page_with_distinct_template_and_link_values();
+        import(&mut store, &fixture.source, std::slice::from_ref(&imported));
+
+        let hits = store
+            .search(&fixture.source, &SearchQuery::new("serpent", 10).unwrap())
+            .unwrap();
+
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].page, imported.id);
+        assert_eq!(hits[0].title.as_str(), "Page 9");
+        assert_eq!(hits[0].revision.get(), 90);
+        assert_template_and_link_values(&hits[0].chunk);
+    }
+
     #[test]
     fn a_redirect_is_stored_with_its_target_and_no_chunks() {
         let fixture = Fixture::new();
