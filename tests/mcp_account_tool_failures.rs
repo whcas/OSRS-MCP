@@ -15,7 +15,7 @@ struct AccountTool {
     file: &'static str,
 }
 
-const ACCOUNT_TOOLS: [AccountTool; 4] = [
+const ACCOUNT_TOOLS: [AccountTool; 6] = [
     AccountTool {
         name: "character_summary",
         file: "character.json",
@@ -29,18 +29,27 @@ const ACCOUNT_TOOLS: [AccountTool; 4] = [
         file: "equipment.json",
     },
     AccountTool {
+        name: "inventory_contents",
+        file: "inventory.json",
+    },
+    AccountTool {
         name: "quest_status",
         file: "quests.json",
+    },
+    AccountTool {
+        name: "diary_status",
+        file: "diaries.json",
     },
 ];
 
 /// Every export file name the account tools read.
-const EXPORT_FILES: [&str; 5] = [
+const EXPORT_FILES: [&str; 6] = [
     "character.json",
     "bank.json",
     "inventory.json",
     "equipment.json",
     "quests.json",
+    "diaries.json",
 ];
 
 #[tokio::test]
