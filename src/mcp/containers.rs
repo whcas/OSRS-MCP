@@ -37,9 +37,9 @@ const INVENTORY_SLOTS: usize = 28;
 /// Most rows `equipment_contents` returns. The tool has no paging, so a
 /// snapshot with more rows is refused rather than cut. A character has 14
 /// known equipment slots; the bound is generous so that an exporter adding
-/// slots does not break the tool, and equal to [`MAX_WARNINGS`] so every
-/// unknown-slot warning of an accepted snapshot is reported. It counts rows,
-/// not slot values: one row may use any slot index.
+/// slots does not break the tool. It counts rows, not slot values: one row may
+/// use any slot index. Warnings are bounded separately by [`MAX_WARNINGS`] and
+/// can still be omitted from an accepted snapshot.
 const MAX_EQUIPMENT_ROWS: usize = 64;
 /// Most warnings returned.
 const MAX_WARNINGS: usize = 64;
@@ -818,18 +818,23 @@ mod tests {
         );
     }
 
-    /// An equipment export with the given slots, one item per slot.
-    fn equipment_in_slots(slots: &[u16]) -> ContainerSnapshot {
+    /// An equipment export with the given slots, one item per slot, whose own
+    /// `item_count` is `item_count`.
+    fn equipment_in_slots_counted(slots: &[u16], item_count: usize) -> ContainerSnapshot {
         let rows: Vec<String> = slots
             .iter()
             .map(|slot| format!(r#"{{"slot":{slot},"id":1,"quantity":1}}"#))
             .collect();
         let json = format!(
-            r#"{{"exported_at":"2026-01-01T12:00:00Z","kind":"equipment","item_count":{},"items":[{}]}}"#,
-            slots.len(),
+            r#"{{"exported_at":"2026-01-01T12:00:00Z","kind":"equipment","item_count":{item_count},"items":[{}]}}"#,
             rows.join(",")
         );
         parse_container_export(ContainerKind::Equipment, json.as_bytes()).unwrap()
+    }
+
+    /// An equipment export with the given slots and a matching `item_count`.
+    fn equipment_in_slots(slots: &[u16]) -> ContainerSnapshot {
+        equipment_in_slots_counted(slots, slots.len())
     }
 
     fn distinct_slots(count: usize) -> Vec<u16> {
@@ -934,14 +939,23 @@ mod tests {
     }
 
     #[test]
-    fn every_unknown_slot_warning_of_an_accepted_snapshot_is_reported() {
+    fn warnings_of_an_accepted_snapshot_can_still_be_omitted_and_are_counted() {
+        // 64 unfamiliar slots and a wrong `item_count` make 65 warnings, one
+        // more than are returned. The rows are all returned regardless.
         let slots: Vec<u16> = (100..).take(MAX_EQUIPMENT_ROWS).collect();
-        let snapshot = equipment_in_slots(&slots);
+        let snapshot = equipment_in_slots_counted(&slots, MAX_EQUIPMENT_ROWS + 1);
 
         let result =
             whole_contents(&snapshot, MAX_EQUIPMENT_ROWS, ts("2026-01-01T12:00:00Z")).unwrap();
 
-        assert_eq!(result.warning_count, MAX_EQUIPMENT_ROWS);
-        assert!(!result.warnings_truncated);
+        assert_eq!(result.rows.len(), MAX_EQUIPMENT_ROWS);
+        assert!(!result.truncated);
+        assert_eq!(result.warning_count, MAX_WARNINGS + 1);
+        assert_eq!(result.warnings.len(), MAX_WARNINGS);
+        assert!(result.warnings_truncated);
+        assert_eq!(
+            result.warnings[0],
+            ContainerWarningOutput::ItemCountMismatch
+        );
     }
 }
