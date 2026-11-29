@@ -717,31 +717,32 @@ fn read_chunks(
         )
         .map_err(StoreError::database(Operation::Read))?;
     let rows = statement
-        .query_map(params![source_key, id_to_sql(id.get())?], |row| {
-            ChunkColumns::read(row, 0)
-        })
+        .query_map(
+            params![source_key, id_to_sql(id.get())?],
+            ChunkColumns::read,
+        )
         .map_err(StoreError::database(Operation::Read))?;
     rows.map(|row| stored_chunk(row.map_err(StoreError::database(Operation::Read))?))
         .collect()
 }
 
 impl ChunkColumns {
-    /// Reads the twelve chunk columns in the order of the fields, starting at
-    /// column `first`.
-    fn read(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Self> {
+    /// Reads the chunk columns by name, so a query may select them in any
+    /// order and alongside other columns, but must name each one as stored.
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
-            section_index: row.get(first)?,
-            chunk_index: row.get(first + 1)?,
-            section_path: row.get(first + 2)?,
-            section_occurrence: row.get(first + 3)?,
-            section_level: row.get(first + 4)?,
-            source_start: row.get(first + 5)?,
-            source_end: row.get(first + 6)?,
-            kind: row.get(first + 7)?,
-            losses: row.get(first + 8)?,
-            templates: row.get(first + 9)?,
-            link_targets: row.get(first + 10)?,
-            text: row.get(first + 11)?,
+            section_index: row.get("section_index")?,
+            chunk_index: row.get("chunk_index")?,
+            section_path: row.get("section_path")?,
+            section_occurrence: row.get("section_occurrence")?,
+            section_level: row.get("section_level")?,
+            source_start: row.get("source_start")?,
+            source_end: row.get("source_end")?,
+            kind: row.get("kind")?,
+            losses: row.get("losses")?,
+            templates: row.get("templates")?,
+            link_targets: row.get("link_targets")?,
+            text: row.get("text")?,
         })
     }
 }
