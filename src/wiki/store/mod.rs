@@ -717,31 +717,32 @@ fn read_chunks(
         )
         .map_err(StoreError::database(Operation::Read))?;
     let rows = statement
-        .query_map(params![source_key, id_to_sql(id.get())?], |row| {
-            ChunkColumns::read(row, 0)
-        })
+        .query_map(
+            params![source_key, id_to_sql(id.get())?],
+            ChunkColumns::read,
+        )
         .map_err(StoreError::database(Operation::Read))?;
     rows.map(|row| stored_chunk(row.map_err(StoreError::database(Operation::Read))?))
         .collect()
 }
 
 impl ChunkColumns {
-    /// Reads the twelve chunk columns in the order of the fields, starting at
-    /// column `first`.
-    fn read(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Self> {
+    /// Reads the chunk columns by name, so a query may select them in any
+    /// order and alongside other columns, but must name each one as stored.
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
-            section_index: row.get(first)?,
-            chunk_index: row.get(first + 1)?,
-            section_path: row.get(first + 2)?,
-            section_occurrence: row.get(first + 3)?,
-            section_level: row.get(first + 4)?,
-            source_start: row.get(first + 5)?,
-            source_end: row.get(first + 6)?,
-            kind: row.get(first + 7)?,
-            losses: row.get(first + 8)?,
-            templates: row.get(first + 9)?,
-            link_targets: row.get(first + 10)?,
-            text: row.get(first + 11)?,
+            section_index: row.get("section_index")?,
+            chunk_index: row.get("chunk_index")?,
+            section_path: row.get("section_path")?,
+            section_occurrence: row.get("section_occurrence")?,
+            section_level: row.get("section_level")?,
+            source_start: row.get("source_start")?,
+            source_end: row.get("source_end")?,
+            kind: row.get("kind")?,
+            losses: row.get("losses")?,
+            templates: row.get("templates")?,
+            link_targets: row.get("link_targets")?,
+            text: row.get("text")?,
         })
     }
 }
@@ -918,6 +919,58 @@ mod tests {
         assert_eq!(chunks[1].link_targets, ["Link"]);
         assert_eq!(chunks[1].text, "body [[Link]]");
         assert_eq!(&imported.text[chunks[1].source.clone()], chunks[1].text);
+    }
+
+    /// A page whose chunk has two templates and three link targets, all
+    /// different, so that swapping any two stored fields shows in the result.
+    fn page_with_distinct_template_and_link_values() -> ImportedPage {
+        page(
+            9,
+            90,
+            "{{Infobox Monster}} {{Drop table}} The serpent guards [[Zulrah]], \
+             [[Toxic blowpipe]] and [[Snakeling]].",
+        )
+    }
+
+    fn assert_template_and_link_values(chunk: &StoredChunk) {
+        assert_eq!(chunk.templates, ["Infobox Monster", "Drop table"]);
+        assert_eq!(
+            chunk.link_targets,
+            ["Zulrah", "Toxic blowpipe", "Snakeling"]
+        );
+        assert!(chunk.text.contains("serpent"), "{}", chunk.text);
+        assert_eq!(chunk.section_path, Vec::<String>::new());
+    }
+
+    #[test]
+    fn direct_retrieval_returns_templates_and_link_targets_in_their_own_fields() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        let imported = page_with_distinct_template_and_link_values();
+        import(&mut store, &fixture.source, std::slice::from_ref(&imported));
+
+        let chunks = store.chunks(&fixture.source, imported.id).unwrap();
+
+        assert_eq!(chunks.len(), 1);
+        assert_template_and_link_values(&chunks[0]);
+    }
+
+    #[test]
+    fn search_returns_templates_and_link_targets_in_their_own_fields() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        let imported = page_with_distinct_template_and_link_values();
+        import(&mut store, &fixture.source, std::slice::from_ref(&imported));
+
+        let hits = store
+            .search(&fixture.source, &SearchQuery::new("serpent", 10).unwrap())
+            .unwrap();
+
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].page, imported.id);
+        assert_eq!(hits[0].title.as_str(), "Page 9");
+        assert_eq!(hits[0].revision.get(), 90);
+        assert_template_and_link_values(&hits[0].chunk);
     }
 
     #[test]

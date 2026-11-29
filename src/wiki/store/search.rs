@@ -167,7 +167,9 @@ impl Store {
         let mut statement = self
             .connection
             .prepare(
-                "SELECT chunk.page_id, page.title, page.revision_id, page.revision_time,
+                "SELECT chunk.page_id AS hit_page_id, page.title AS hit_title,
+                        page.revision_id AS hit_revision_id,
+                        page.revision_time AS hit_revision_time,
                         chunk.section_index, chunk.chunk_index, chunk.section_path,
                         chunk.section_occurrence, chunk.section_level, chunk.source_start,
                         chunk.source_end, chunk.kind, chunk.losses, chunk.templates,
@@ -184,11 +186,11 @@ impl Store {
         let rows = statement
             .query_map(params![query.expression, source_key, limit], |row| {
                 Ok(HitColumns {
-                    page_id: row.get(0)?,
-                    title: row.get(1)?,
-                    revision_id: row.get(2)?,
-                    revision_time: row.get(3)?,
-                    chunk: ChunkColumns::read(row, 4)?,
+                    page_id: row.get("hit_page_id")?,
+                    title: row.get("hit_title")?,
+                    revision_id: row.get("hit_revision_id")?,
+                    revision_time: row.get("hit_revision_time")?,
+                    chunk: ChunkColumns::read(row)?,
                 })
             })
             .map_err(StoreError::database(Operation::Read))?;
