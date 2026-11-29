@@ -79,7 +79,10 @@ Failures use the same fixed statuses as `character_summary`, with messages namin
 
 ## The `equipment_contents` tool
 
-Read-only, no input. Reads `equipment.json` on each call and returns the same row shape, timing fields, warnings and failure statuses as `bank_contents`, without paging (a character has at most 14 equipment slots; `slot` is the exporter's index, and a row outside the documented 0 to 13 range produces an `unknown_equipment_slot` warning with the row's position).
+Read-only, no input. Reads `equipment.json` on each call and returns the same row shape, timing fields, warnings and failure statuses as `bank_contents`, without paging (`slot` is the exporter's index, and a row outside the documented 0 to 13 range produces an `unknown_equipment_slot` warning with the row's position).
+
+- **Whole snapshot or failure.** The tool has no paging arguments, so it returns every row or none. It accepts **at most 64 rows** (`MAX_EQUIPMENT_ROWS`; a character has 14 known slots, so this leaves room for slots a future exporter adds, and equals the 64-warning limit so no warning of an accepted snapshot is omitted). A file with more rows is `invalid_export` with `retryable: false` and a fixed message naming `equipment.json` and the bound; it is never returned as a page with `truncated: true`, which would leave rows with no way to be fetched. The shared container parser still accepts up to 4,096 rows; this bound is the tool's own.
+- **Rows, not slot values.** The bound counts rows. A small snapshot may use any slot index, including one this server does not know, and is returned as listed with an `unknown_equipment_slot` warning. In an accepted snapshot `truncated` is always false and `limit` is the 64-row bound.
 
 - An observed empty equipment file is `status: ok` with no rows, which is a valid state. A missing `equipment.json` is `file_not_found`, never "nothing equipped".
 - Equipment is a separate observation with its own `exported_at`; it is not guaranteed consistent with the bank or inventory files.
@@ -102,7 +105,7 @@ Failures use the same fixed statuses as `character_summary`, with messages namin
 
 Read-only, no input. Reads `inventory.json` on each call and returns the same row shape, timing fields, warnings and failure statuses as `bank_contents`.
 
-- **At most 28 rows**, the size of the game's inventory. The shared container parser accepts many more rows, so this tool bounds its own output: if the file lists more than 28 rows, the first 28 are returned in file order with `truncated: true`, and `total_rows` and `snapshot_rows` give the full count. Nothing is dropped silently.
+- **Whole snapshot or failure, at most 28 rows.** The tool has no paging arguments, so it returns every row or none, like `equipment_contents`. It accepts **at most 28 rows** (`INVENTORY_SLOTS`, the size of the game's inventory). A file with more rows is `invalid_export` with `retryable: false` and a fixed message naming `inventory.json` and the bound; it is never returned as a page with `truncated: true`, which would leave rows with no way to be fetched. The shared container parser still accepts up to 4,096 rows; this bound is the tool's own. The bound counts rows, not slot values. In an accepted snapshot `truncated` is always false and `limit` is 28.
 - An observed empty inventory is `status: ok` with no rows. A missing `inventory.json` is `file_not_found`, never "empty inventory".
 - The exporter throttles inventory writes to one per five seconds and does not reschedule a dropped one, so the file can be one change behind the game. `exported_at` is the file's own time of last change; the tool does not claim to show the current inventory, and it is not guaranteed consistent with the bank or equipment files.
 - No prices, valuation or totals; no account name, world, session id, path or raw JSON.
