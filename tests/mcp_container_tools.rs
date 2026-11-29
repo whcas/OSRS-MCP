@@ -515,3 +515,26 @@ async fn a_small_equipment_snapshot_may_use_an_unfamiliar_slot_index() {
     );
     assert_eq!(equipment["truncated"], false);
 }
+
+#[tokio::test]
+async fn a_full_equipment_snapshot_with_65_warnings_keeps_every_row_and_counts_the_warnings() {
+    // 64 unfamiliar slots (14 and above) and an `item_count` that disagrees
+    // with the rows: one warning more than the tool returns.
+    let rows: Vec<(u16, u32)> = (14..14 + EQUIPMENT_ROW_BOUND)
+        .map(|slot| (slot, 1_000 + u32::from(slot)))
+        .collect();
+    let json = equipment_json(&rows).replace(r#""item_count":64"#, r#""item_count":65"#);
+    assert!(json.contains(r#""item_count":65"#));
+    let (_dir, source) = source_with(EQUIPMENT_FILE_NAME, &json);
+    let (client, _server) = connect(source).await;
+
+    let result = call(&client, "equipment_contents", json!({})).await;
+
+    let equipment = result.structured_content.expect("structured content");
+    assert_eq!(equipment["status"], "ok");
+    assert_eq!(equipment["rows"].as_array().unwrap().len(), 64);
+    assert_eq!(equipment["truncated"], false);
+    assert_eq!(equipment["warning_count"], 65);
+    assert_eq!(equipment["warnings"].as_array().unwrap().len(), 64);
+    assert_eq!(equipment["warnings_truncated"], true);
+}
