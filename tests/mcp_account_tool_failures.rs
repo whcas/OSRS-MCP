@@ -15,7 +15,7 @@ struct AccountTool {
     file: &'static str,
 }
 
-const ACCOUNT_TOOLS: [AccountTool; 4] = [
+const ACCOUNT_TOOLS: [AccountTool; 5] = [
     AccountTool {
         name: "character_summary",
         file: "character.json",
@@ -27,6 +27,10 @@ const ACCOUNT_TOOLS: [AccountTool; 4] = [
     AccountTool {
         name: "equipment_contents",
         file: "equipment.json",
+    },
+    AccountTool {
+        name: "inventory_contents",
+        file: "inventory.json",
     },
     AccountTool {
         name: "quest_status",
