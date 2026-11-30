@@ -203,10 +203,7 @@ impl LocalExportSource {
     /// Returns [`ExportReadError`] if nothing is configured, the file cannot
     /// be read within the limit, or its content is not a valid export.
     pub fn read_diaries(&self) -> Result<DiaryProgress, ExportReadError> {
-        let bytes = self.read_file(DIARY_FILE_NAME, diary_limit())?;
-        parse_diary_export(&bytes)
-            .map_err(ParseFailure::from)
-            .map_err(ExportReadError::Parse)
+        self.read_parsed(DIARY_FILE_NAME, diary_limit(), parse_diary_export)
     }
 
     fn read_file(&self, file_name: &str, limit: u64) -> Result<Vec<u8>, ExportReadError> {
