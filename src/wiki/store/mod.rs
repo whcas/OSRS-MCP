@@ -47,6 +47,7 @@ mod error;
 mod lookup;
 mod schema;
 mod search;
+mod stats;
 
 use std::ops::Range;
 use std::path::Path;
@@ -65,6 +66,7 @@ pub use lookup::{Resolution, TitleMatch};
 pub use search::{
     InvalidSearch, MAX_QUERY_BYTES, MAX_QUERY_TERMS, MAX_RESULTS, SearchHit, SearchQuery,
 };
+pub use stats::SourceStats;
 
 /// Separates the entries of a list stored in one text column. None of the
 /// stored names (headings, templates, link targets) can contain a line break.

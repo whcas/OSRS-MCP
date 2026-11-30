@@ -23,7 +23,7 @@ use crate::eval::{Dataset, DatasetError};
 
 use super::{
     ExportError, ExportReader, ExportSummary, ImportIssue, ImportLimits, ImportSummary, PageTitle,
-    PrepareLimits, Resolution, SearchHit, SearchQuery, SourceId, Store, StoreError,
+    PrepareLimits, Resolution, SearchHit, SearchQuery, SourceId, SourceStats, Store, StoreError,
 };
 
 /// Why an operation failed. Messages are fixed text: they carry no path, title
@@ -63,6 +63,13 @@ pub enum CommandError {
     #[error("the database holds no source with that site name")]
     UnknownSite,
 }
+
+/// The environment variable that names the Wiki database.
+///
+/// Shared by the command line and the MCP server so one setting serves both.
+/// There is no default location: nothing is read or written unless the user
+/// chooses a path.
+pub const DATABASE_ENV: &str = "OSRS_MCP_WIKI_DB";
 
 /// A database to read, and which of its sources.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,6 +232,35 @@ pub fn evaluate(request: &EvalRequest) -> Result<EvalReport, CommandError> {
     })
 }
 
+/// What a database holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusRequest {
+    /// The database file.
+    pub database: PathBuf,
+}
+
+/// The sources a database holds, with what each holds.
+#[derive(Debug)]
+pub struct StatusReport {
+    /// Every source, oldest first.
+    pub sources: Vec<(SourceId, SourceStats)>,
+}
+
+/// Reports the sources a database holds and their counts.
+///
+/// # Errors
+///
+/// See [`CommandError`]. A database without sources is an empty report.
+pub fn status(request: &StatusRequest) -> Result<StatusReport, CommandError> {
+    let store = open_existing(&request.database)?;
+    let sources = store
+        .sources()?
+        .into_iter()
+        .map(|source| store.stats(&source).map(|stats| (source, stats)))
+        .collect::<Result<_, _>>()?;
+    Ok(StatusReport { sources })
+}
+
 /// Imports an export in one transaction.
 ///
 /// A stream error, a stale or conflicting revision or a database failure
@@ -306,11 +342,15 @@ fn redirect_titles(
         .collect()
 }
 
-fn open_corpus(corpus: &Corpus) -> Result<(Store, SourceId), CommandError> {
-    if !Path::new(&corpus.database).is_file() {
+fn open_existing(database: &Path) -> Result<Store, CommandError> {
+    if !database.is_file() {
         return Err(CommandError::DatabaseMissing);
     }
-    let store = Store::open_existing(&corpus.database)?;
+    Ok(Store::open_existing(database)?)
+}
+
+fn open_corpus(corpus: &Corpus) -> Result<(Store, SourceId), CommandError> {
+    let store = open_existing(&corpus.database)?;
     let source = choose_source(store.sources()?, corpus.site.as_deref())?;
     Ok((store, source))
 }
@@ -525,6 +565,34 @@ mod tests {
         assert_eq!(report.source.site_name(), "Example Wiki");
         assert_eq!(report.hits.len(), 1);
         assert_eq!(report.hits[0].title.as_str(), "Axe");
+    }
+
+    #[test]
+    fn status_lists_each_source_with_its_counts() {
+        let workspace = Workspace::new();
+        workspace.import("a.xml", &two_pages()).unwrap();
+        let report = status(&StatusRequest {
+            database: workspace.database(),
+        })
+        .unwrap();
+        assert_eq!(report.sources.len(), 1);
+        let (source, stats) = &report.sources[0];
+        assert_eq!(source.site_name(), "Example Wiki");
+        assert_eq!((stats.pages, stats.redirects), (1, 1));
+        assert!(stats.chunks >= 1);
+    }
+
+    #[test]
+    fn status_of_a_missing_database_fails_without_creating_it() {
+        let workspace = Workspace::new();
+        let request = StatusRequest {
+            database: workspace.database(),
+        };
+        assert!(matches!(
+            status(&request),
+            Err(CommandError::DatabaseMissing)
+        ));
+        assert!(!workspace.database().exists());
     }
 
     #[test]
