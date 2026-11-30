@@ -5,7 +5,9 @@
 mod common;
 
 use common::{Client, connect, failure_json, source_in};
-use osrs_mcp::runelite::{BANK_FILE_NAME, EQUIPMENT_FILE_NAME, LocalExportSource};
+use osrs_mcp::runelite::{
+    BANK_FILE_NAME, EQUIPMENT_FILE_NAME, INVENTORY_FILE_NAME, LocalExportSource,
+};
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -396,4 +398,221 @@ async fn a_file_holding_another_container_kind_is_an_invalid_export() {
 
     assert_eq!(failure["status"], "invalid_export");
     assert_eq!(failure["retryable"], false);
+}
+
+/// An inventory export of `count` rows, one item per slot.
+fn inventory_json(count: usize) -> String {
+    let rows: Vec<String> = (0..count)
+        .map(|slot| format!(r#"{{"slot":{slot},"id":{},"quantity":1}}"#, 100 + slot))
+        .collect();
+    format!(
+        r#"{{"exported_at":"2026-01-01T12:00:00Z","kind":"inventory","item_count":{count},"items":[{}]}}"#,
+        rows.join(",")
+    )
+}
+
+#[tokio::test]
+async fn inventory_contents_is_listed_read_only_with_no_inputs() {
+    let (client, _server) = connect(LocalExportSource::unconfigured()).await;
+
+    let tools = client.list_all_tools().await.expect("tools/list");
+
+    let tool = tools
+        .iter()
+        .find(|tool| tool.name == "inventory_contents")
+        .expect("inventory_contents is listed");
+    let annotations = tool.annotations.as_ref().expect("annotations");
+    assert_eq!(annotations.read_only_hint, Some(true));
+    assert_eq!(annotations.destructive_hint, Some(false));
+    assert_eq!(annotations.idempotent_hint, Some(true));
+    assert_eq!(annotations.open_world_hint, Some(false));
+    assert!(tool.output_schema.is_some(), "typed output");
+    let input = Value::Object((*tool.input_schema).clone());
+    assert!(
+        input.get("properties").is_none_or(|properties| properties
+            .as_object()
+            .is_some_and(serde_json::Map::is_empty)),
+        "no inputs: {input}"
+    );
+}
+
+#[tokio::test]
+async fn a_populated_inventory_is_returned_in_file_order() {
+    let (_dir, source) = source_with(INVENTORY_FILE_NAME, &inventory_json(3));
+    let (client, _server) = connect(source).await;
+
+    let result = call(&client, "inventory_contents", json!({})).await;
+
+    let inventory = result.structured_content.expect("structured content");
+    assert_eq!(inventory["status"], "ok");
+    assert_eq!(inventory["container"], "inventory");
+    assert_eq!(inventory["total_rows"], 3);
+    assert_eq!(inventory["truncated"], false);
+    assert_eq!(inventory["rows"][2]["item_id"], 102);
+}
+
+#[tokio::test]
+async fn exactly_28_rows_are_returned_whole() {
+    let (_dir, source) = source_with(INVENTORY_FILE_NAME, &inventory_json(28));
+    let (client, _server) = connect(source).await;
+
+    let result = call(&client, "inventory_contents", json!({})).await;
+
+    let inventory = result.structured_content.expect("structured content");
+    assert_eq!(inventory["rows"].as_array().map(Vec::len), Some(28));
+    assert_eq!(inventory["rows"][27]["slot"], 27);
+    assert_eq!(inventory["truncated"], false);
+}
+
+#[tokio::test]
+async fn a_29th_row_is_a_failure_not_a_truncated_page() {
+    let (dir, source) = source_with(INVENTORY_FILE_NAME, &inventory_json(29));
+    let (client, _server) = connect(source).await;
+
+    let result = call(&client, "inventory_contents", json!({})).await;
+
+    // No partial rows: the caller has no way to fetch the rest.
+    let failure = failure_json(&result);
+    assert_eq!(failure["status"], "invalid_export");
+    assert_eq!(failure["retryable"], false);
+    let message = failure["message"].as_str().unwrap();
+    assert!(
+        message.contains("inventory.json") && message.contains("28"),
+        "{message}"
+    );
+    let text = serde_json::to_string(&result).unwrap();
+    assert!(
+        !text.contains(&dir.path().to_string_lossy().into_owned()),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn an_empty_inventory_is_ok_and_a_missing_file_is_a_failure() {
+    let (_dir, source) = source_with(INVENTORY_FILE_NAME, &inventory_json(0));
+    let (client, _server) = connect(source).await;
+    let empty = call(&client, "inventory_contents", json!({})).await;
+    let empty = empty.structured_content.expect("structured content");
+    assert_eq!(
+        (empty["status"].as_str(), empty["total_rows"].as_u64()),
+        (Some("ok"), Some(0))
+    );
+
+    // A bank file in the directory is never read as the inventory.
+    let (_dir, source) = source_with(BANK_FILE_NAME, &bank_json(1));
+    let (client, _server) = connect(source).await;
+    let missing = failure_json(&call(&client, "inventory_contents", json!({})).await);
+    assert_eq!(missing["status"], "file_not_found");
+    assert!(
+        missing["message"]
+            .as_str()
+            .unwrap()
+            .contains("inventory.json")
+    );
+}
+
+/// Equipment rows `(slot, 1000 + slot)` for every slot in `0..count`.
+fn equipment_slots(count: u16) -> String {
+    let rows: Vec<(u16, u32)> = (0..count)
+        .map(|slot| (slot, 1_000 + u32::from(slot)))
+        .collect();
+    equipment_json(&rows)
+}
+
+/// The most rows `equipment_contents` returns; documented in `docs/local-exports.md`.
+const EQUIPMENT_ROW_BOUND: u16 = 64;
+
+#[tokio::test]
+async fn an_equipment_snapshot_at_the_row_bound_is_returned_whole() {
+    let (_dir, source) = source_with(EQUIPMENT_FILE_NAME, &equipment_slots(EQUIPMENT_ROW_BOUND));
+    let (client, _server) = connect(source).await;
+
+    let result = call(&client, "equipment_contents", json!({})).await;
+
+    let equipment = result.structured_content.expect("structured content");
+    assert_eq!(equipment["status"], "ok");
+    assert_eq!(equipment["total_rows"], EQUIPMENT_ROW_BOUND);
+    assert_eq!(equipment["rows"].as_array().unwrap().len(), 64);
+    assert_eq!(equipment["rows"][63]["item_id"], 1_063);
+    assert_eq!(equipment["truncated"], false);
+}
+
+#[tokio::test]
+async fn an_equipment_snapshot_over_the_row_bound_is_a_failure_not_a_cut_page() {
+    let (_dir, source) = source_with(
+        EQUIPMENT_FILE_NAME,
+        &equipment_slots(EQUIPMENT_ROW_BOUND + 1),
+    );
+    let (client, _server) = connect(source).await;
+
+    let result = call(&client, "equipment_contents", json!({})).await;
+
+    let failure = failure_json(&result);
+    assert_eq!(failure["status"], "invalid_export");
+    assert_eq!(failure["retryable"], false);
+    let message = failure["message"].as_str().unwrap();
+    assert!(message.contains("equipment.json"), "{message}");
+    assert!(message.contains("64"), "{message}");
+}
+
+/// The finding's reproduction: 201 distinct slots used to give 200 rows and
+/// `truncated: true`, with no argument to reach the last row.
+#[tokio::test]
+async fn a_201_slot_equipment_export_never_hides_a_row_behind_truncation() {
+    let (dir, source) = source_with(EQUIPMENT_FILE_NAME, &equipment_slots(201));
+    let (client, _server) = connect(source).await;
+
+    let result = call(&client, "equipment_contents", json!({})).await;
+
+    assert!(
+        result.structured_content.is_none(),
+        "no partial page: {result:?}"
+    );
+    let failure = failure_json(&result);
+    assert_eq!(failure["status"], "invalid_export");
+    let text = serde_json::to_string(&result).unwrap();
+    assert!(!text.contains(&dir.path().to_string_lossy().into_owned()));
+}
+
+#[tokio::test]
+async fn a_small_equipment_snapshot_may_use_an_unfamiliar_slot_index() {
+    let (_dir, source) = source_with(
+        EQUIPMENT_FILE_NAME,
+        &equipment_json(&[(3, 4151), (u16::MAX, 1163)]),
+    );
+    let (client, _server) = connect(source).await;
+
+    let result = call(&client, "equipment_contents", json!({})).await;
+
+    let equipment = result.structured_content.expect("structured content");
+    assert_eq!(equipment["status"], "ok");
+    assert_eq!(equipment["rows"][1]["slot"], u16::MAX);
+    assert_eq!(
+        equipment["warnings"],
+        json!([{ "kind": "unknown_equipment_slot", "row": 2 }])
+    );
+    assert_eq!(equipment["truncated"], false);
+}
+
+#[tokio::test]
+async fn a_full_equipment_snapshot_with_65_warnings_keeps_every_row_and_counts_the_warnings() {
+    // 64 unfamiliar slots (14 and above) and an `item_count` that disagrees
+    // with the rows: one warning more than the tool returns.
+    let rows: Vec<(u16, u32)> = (14..14 + EQUIPMENT_ROW_BOUND)
+        .map(|slot| (slot, 1_000 + u32::from(slot)))
+        .collect();
+    let json = equipment_json(&rows).replace(r#""item_count":64"#, r#""item_count":65"#);
+    assert!(json.contains(r#""item_count":65"#));
+    let (_dir, source) = source_with(EQUIPMENT_FILE_NAME, &json);
+    let (client, _server) = connect(source).await;
+
+    let result = call(&client, "equipment_contents", json!({})).await;
+
+    let equipment = result.structured_content.expect("structured content");
+    assert_eq!(equipment["status"], "ok");
+    assert_eq!(equipment["rows"].as_array().unwrap().len(), 64);
+    assert_eq!(equipment["truncated"], false);
+    assert_eq!(equipment["warning_count"], 65);
+    assert_eq!(equipment["warnings"].as_array().unwrap().len(), 64);
+    assert_eq!(equipment["warnings_truncated"], true);
 }
