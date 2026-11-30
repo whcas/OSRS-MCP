@@ -36,6 +36,28 @@ pub const MAX_QUERY_BYTES: usize = 512;
 pub const MAX_QUERY_TERMS: usize = 16;
 /// The most hits one search may ask for.
 pub const MAX_RESULTS: usize = 50;
+/// The most content words a broadened search matches.
+pub const MAX_BROADENED_TERMS: usize = 8;
+
+/// Function and question words that carry no topic. A broadened search drops
+/// them so a match on "the" or "how" cannot stand in for the topic.
+const STOPWORDS: [&str; 56] = [
+    "a", "an", "the", "of", "to", "in", "on", "at", "for", "and", "or", "but", "is", "are", "was",
+    "were", "be", "do", "does", "did", "how", "what", "which", "when", "where", "why", "who",
+    "can", "could", "should", "would", "will", "i", "my", "me", "we", "you", "your", "it", "its",
+    "that", "this", "with", "without", "by", "from", "as", "if", "so", "than", "then", "about",
+    "versus", "vs", "each", "into",
+];
+
+/// How a search matched its hits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Matching {
+    /// Every word of the query matched.
+    AllWords,
+    /// Strict matching found nothing, so the hits match any of the query's
+    /// content words.
+    AnyContentWord,
+}
 
 /// Why a search was refused before it ran. Never carries the query text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -62,6 +84,9 @@ pub enum InvalidSearch {
 pub struct SearchQuery {
     /// The words, each quoted, ready to hand to the index.
     expression: String,
+    /// Any-word expression over the content words, when it would differ from
+    /// `expression`.
+    broadened: Option<String>,
     limit: usize,
 }
 
@@ -105,6 +130,7 @@ impl SearchQuery {
                     .map(|word| quoted(word))
                     .collect::<Vec<_>>()
                     .join(" "),
+                broadened: broadened_expression(&words),
                 limit,
             }),
         }
@@ -115,6 +141,31 @@ impl SearchQuery {
     pub const fn limit(&self) -> usize {
         self.limit
     }
+}
+
+/// An any-word expression over the distinct content words of `words`, at most
+/// [`MAX_BROADENED_TERMS`] of them in query order. `None` when it would match
+/// exactly what the strict expression matches (one word, nothing dropped) or
+/// when every word is a stopword.
+fn broadened_expression(words: &[&str]) -> Option<String> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut terms: Vec<String> = Vec::new();
+    for word in words {
+        let folded = word.to_lowercase();
+        let bare = folded.trim_matches(|c: char| !c.is_alphanumeric());
+        if bare.is_empty() || STOPWORDS.contains(&bare) || seen.contains(&folded) {
+            continue;
+        }
+        if terms.len() == MAX_BROADENED_TERMS {
+            break;
+        }
+        terms.push(quoted(word));
+        seen.push(folded);
+    }
+    if terms.is_empty() || (terms.len() == 1 && words.len() == 1) {
+        return None;
+    }
+    Some(terms.join(" OR "))
 }
 
 /// A word as a literal phrase: wrapped in quotes, with quotes inside doubled.
@@ -161,6 +212,42 @@ impl Store {
         source: &SourceId,
         query: &SearchQuery,
     ) -> Result<Vec<SearchHit>, StoreError> {
+        self.search_expression(source, &query.expression, query.limit)
+    }
+
+    /// Like [`Store::search`], but when strict matching finds nothing and the
+    /// query has content words, retries once matching any of them (at most
+    /// [`MAX_BROADENED_TERMS`], stopwords dropped), ordered by the same `bm25`
+    /// rank. A strict match is returned unchanged, so a query that already had
+    /// hits keeps its results and order.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Store::search`].
+    pub fn search_broadening(
+        &self,
+        source: &SourceId,
+        query: &SearchQuery,
+    ) -> Result<(Vec<SearchHit>, Matching), StoreError> {
+        let strict = self.search_expression(source, &query.expression, query.limit)?;
+        if !strict.is_empty() {
+            return Ok((strict, Matching::AllWords));
+        }
+        match &query.broadened {
+            Some(expression) => Ok((
+                self.search_expression(source, expression, query.limit)?,
+                Matching::AnyContentWord,
+            )),
+            None => Ok((strict, Matching::AllWords)),
+        }
+    }
+
+    fn search_expression(
+        &self,
+        source: &SourceId,
+        expression: &str,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>, StoreError> {
         let Some(source_key) = find_source(&self.connection, source)? else {
             return Ok(Vec::new());
         };
@@ -182,9 +269,9 @@ impl Store {
                  LIMIT ?3",
             )
             .map_err(StoreError::database(Operation::Read))?;
-        let limit = i64::try_from(query.limit).map_err(|_| StoreError::IdentifierTooLarge)?;
+        let limit = i64::try_from(limit).map_err(|_| StoreError::IdentifierTooLarge)?;
         let rows = statement
-            .query_map(params![query.expression, source_key, limit], |row| {
+            .query_map(params![expression, source_key, limit], |row| {
                 Ok(HitColumns {
                     page_id: row.get("hit_page_id")?,
                     title: row.get("hit_title")?,

@@ -101,6 +101,9 @@ pub struct SearchArgs {
     /// The most hits to show.
     #[arg(long, default_value_t = 10, value_name = "N")]
     limit: usize,
+    /// Trial: when no hit matches every word, retry matching any content word.
+    #[arg(long)]
+    zero_hit_fallback: bool,
     #[command(flatten)]
     database: DatabaseArgs,
     #[command(flatten)]
@@ -143,6 +146,9 @@ pub struct EvalArgs {
     /// Print only the titles to request, one per line, instead of the report.
     #[arg(long)]
     missing_titles: bool,
+    /// Trial: when no hit matches every word, retry matching any content word.
+    #[arg(long)]
+    zero_hit_fallback: bool,
     #[command(flatten)]
     database: DatabaseArgs,
     #[command(flatten)]
@@ -180,6 +186,7 @@ impl SearchArgs {
         Ok(SearchRequest {
             corpus: corpus(self.database, self.site),
             query,
+            broaden_on_zero_hits: self.zero_hit_fallback,
         })
     }
 }
@@ -220,7 +227,7 @@ impl EvalArgs {
         Ok(EvalRequest {
             corpus: corpus(self.database, self.site),
             dataset: self.dataset,
-            config: RunConfig::new(k, kind)?,
+            config: RunConfig::new(k, kind)?.with_zero_hit_fallback(self.zero_hit_fallback),
         })
     }
 }

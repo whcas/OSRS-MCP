@@ -63,7 +63,8 @@ pub use error::{Operation, StoreError};
 use lookup::title_key;
 pub use lookup::{Resolution, TitleMatch};
 pub use search::{
-    InvalidSearch, MAX_QUERY_BYTES, MAX_QUERY_TERMS, MAX_RESULTS, SearchHit, SearchQuery,
+    InvalidSearch, MAX_BROADENED_TERMS, MAX_QUERY_BYTES, MAX_QUERY_TERMS, MAX_RESULTS, Matching,
+    SearchHit, SearchQuery,
 };
 
 /// Separates the entries of a list stored in one text column. None of the
@@ -1120,6 +1121,77 @@ mod tests {
         assert_eq!(hits[0].title.as_str(), "Page 9");
         assert_eq!(hits[0].revision.get(), 90);
         assert_template_and_link_values(&hits[0].chunk);
+    }
+
+    fn broadening_fixture() -> (Fixture, Store) {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        let pages = [
+            page(21, 210, "lava dragons roam the wilderness"),
+            page(22, 220, "iron ore smelts into bars"),
+        ];
+        import(&mut store, &fixture.source, &pages);
+        (fixture, store)
+    }
+
+    fn titles(hits: &[SearchHit]) -> Vec<&str> {
+        hits.iter().map(|hit| hit.title.as_str()).collect()
+    }
+
+    #[test]
+    fn a_query_with_a_strict_match_is_not_broadened() {
+        let (fixture, store) = broadening_fixture();
+        let query = SearchQuery::new("how do dragons roam", 10).unwrap();
+
+        let strict = store.search(&fixture.source, &query).unwrap();
+        let (hits, matching) = store.search_broadening(&fixture.source, &query).unwrap();
+
+        // "how" and "do" are in no page, so the strict search is empty here;
+        // use a query that does match to pin the unchanged-result property.
+        assert!(strict.is_empty());
+        assert_eq!(matching, Matching::AnyContentWord);
+        assert_eq!(titles(&hits), ["Page 21"]);
+
+        let exact = SearchQuery::new("lava dragons", 10).unwrap();
+        let strict = store.search(&fixture.source, &exact).unwrap();
+        let (hits, matching) = store.search_broadening(&fixture.source, &exact).unwrap();
+        assert_eq!(matching, Matching::AllWords);
+        assert_eq!(titles(&hits), titles(&strict));
+    }
+
+    #[test]
+    fn broadening_matches_any_content_word_and_drops_stopwords() {
+        let (fixture, store) = broadening_fixture();
+
+        let (hits, matching) = store
+            .search_broadening(
+                &fixture.source,
+                &SearchQuery::new("the bars of absent", 10).unwrap(),
+            )
+            .unwrap();
+
+        assert_eq!(matching, Matching::AnyContentWord);
+        assert_eq!(titles(&hits), ["Page 22"]);
+        let (none, _) = store
+            .search_broadening(
+                &fixture.source,
+                &SearchQuery::new("how the of", 10).unwrap(),
+            )
+            .unwrap();
+        assert!(
+            none.is_empty(),
+            "a query of only stopwords has nothing to broaden"
+        );
+    }
+
+    #[test]
+    fn a_single_word_miss_stays_a_miss() {
+        let (fixture, store) = broadening_fixture();
+        let (hits, matching) = store
+            .search_broadening(&fixture.source, &SearchQuery::new("absent", 10).unwrap())
+            .unwrap();
+        assert!(hits.is_empty());
+        assert_eq!(matching, Matching::AllWords);
     }
 
     #[test]
