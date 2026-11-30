@@ -21,13 +21,14 @@ Set one optional environment variable in the MCP client's server configuration:
 
 ## What is read, and limits
 
-- Only the fixed file names `character.json`, `bank.json`, `inventory.json`, `equipment.json` and `quests.json`. Callers cannot pass a path, and no other file in the directory is opened.
-- At most 256 KiB for `character.json` (`MAX_CHARACTER_EXPORT_BYTES`; a real file is a few kilobytes) at most `MAX_CONTAINER_EXPORT_BYTES` (4 MiB) for each container file and at most `MAX_QUEST_EXPORT_BYTES` (1 MiB) for `quests.json`; the last two are the parsers' own limits. Larger files are rejected without being parsed.
+- Only the fixed file names `character.json`, `bank.json`, `inventory.json`, `equipment.json`, `quests.json` and `diaries.json`. Callers cannot pass a path, and no other file in the directory is opened.
+- At most 256 KiB for `character.json` (`MAX_CHARACTER_EXPORT_BYTES`; a real file is a few kilobytes) at most `MAX_CONTAINER_EXPORT_BYTES` (4 MiB) for each container file and at most `MAX_QUEST_EXPORT_BYTES` (1 MiB) for `quests.json` and at most `MAX_DIARY_EXPORT_BYTES` (2 MiB) for `diaries.json`; the last three are the parsers' own limits. Larger files are rejected without being parsed.
 - Only a regular file: a directory, or a named pipe, with a supported file name is refused. Symbolic links are followed, because the directory is your own.
 - **Trusted directory assumption.** The file type is checked just before the file is opened. That guards against a mistaken file, not against someone who can modify the directory concurrently (for example replacing the file with a named pipe between the check and the open). The directory is the plugin's own, user-owned folder and is assumed not to be modified adversarially. Hardened handling would need platform-specific code and is not provided.
 - Every call reads the file again. There is no cache, file watcher, polling or background work.
 - Container files are read with `LocalExportSource::read_container`. A missing container file is `FileNotFound`, never an empty container: the exporter writes a container only after observing it, and an old file can remain from an earlier session. An observed empty container is a valid snapshot with no rows.
 - `quests.json` is read with `LocalExportSource::read_quests`. A missing file is `FileNotFound`, never "no quest started", and a quest absent from a valid file is unrecorded rather than not started.
+- `diaries.json` is read with `LocalExportSource::read_diaries`. A missing file is `FileNotFound`, never "no diary task done". The tier completion flag, the `tasks_done` count and the optional task list are independent observations that can disagree; the parser reports warnings and the reader reconciles nothing.
 - Each file has its own `exported_at`. Reads of different files are separate observations, not one consistent snapshot of the account.
 - Parsing is `parse_character_export`; warnings and `exported_at` are preserved. `exported_at` is the time of the last change to the exported data, not the time of the read or a sign that the player is online.
 
@@ -109,3 +110,23 @@ Read-only, no input. Reads `inventory.json` on each call and returns the same ro
 - An observed empty inventory is `status: ok` with no rows. A missing `inventory.json` is `file_not_found`, never "empty inventory".
 - The exporter throttles inventory writes to one per five seconds and does not reschedule a dropped one, so the file can be one change behind the game. `exported_at` is the file's own time of last change; the tool does not claim to show the current inventory, and it is not guaranteed consistent with the bank or equipment files.
 - No prices, valuation or totals; no account name, world, session id, path or raw JSON.
+
+## The `diary_status` tool
+
+Read-only. Reads `diaries.json` on each call. Input (all optional): `area` (exact area name, ignoring case), `tier` (`easy`, `medium`, `hard` or `elite`), `include_tasks` (default false; **allowed only together with `area`**), `offset` (matching areas to skip, default 0) and `limit` (1 to 64, default 25). There is no path or file input.
+
+For each recorded tier the exporter supplies three observations that are **independent and often disagree**, so they are reported side by side and never reconciled:
+
+- `flagged_complete`: the exporter's tier completion flag.
+- `tasks_done`: the exporter's count of done tasks.
+- `tasks_listed` and `tasks_listed_complete`: how many named tasks the file lists for the tier and how many of those carry a complete flag. Both are `null` when the file has no task list for the tier (unrecorded, not zero). The task names and flags (`tasks`) are returned only with `include_tasks`.
+
+None of these is an authoritative statement that a diary is complete. `warnings` name the disagreements the parser found, using the area name instead of a position: `task_count_mismatch`, `complete_with_incomplete_task`, `unknown_tier` (a tier name this server does not recognise is omitted) and `summary_mismatch` (the file's own summary contradicts its observations). Warnings never change the observations.
+
+- `counts` (`areas_recorded`, `tiers_recorded`, `tiers_flagged_complete`) cover the whole export and ignore filters and paging. `tiers_flagged_complete` counts flags the exporter wrote, not verified completion.
+- The `area` and `tier` filters apply before paging, in name order. A `tier` filter applies inside each area, and an area with no tier of that kind is omitted. `matched` counts areas after filtering and before paging; `truncated` says whether matching areas follow the page.
+- A missing area or tier is **unrecorded, not incomplete**. A missing `diaries.json` is `file_not_found`. A file with no areas is `ok` with `counts.areas_recorded: 0`.
+- Area and task names are untrusted text from the file, cut to 64 characters with `name_truncated`. Nothing maps tasks to Wiki pages, checks requirements or says which diaries are available.
+- The same timing fields as the other account tools; the file is **not** guaranteed consistent with any other export file. No account name, world, session id, path or raw JSON.
+
+Failures use the same fixed statuses as `character_summary`, with messages naming `diaries.json`.
