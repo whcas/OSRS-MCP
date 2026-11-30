@@ -62,6 +62,7 @@ async fn tool_discovery_lists_only_described_read_only_tools_including_server_in
             "bank_contents",
             "calculate_profit",
             "character_summary",
+            "diary_status",
             "equipment_contents",
             "inventory_contents",
             "item_prices",

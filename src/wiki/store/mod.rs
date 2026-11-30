@@ -9,10 +9,15 @@
 //! [`Store::begin_import`] opens an [`ImportSession`], which is one transaction.
 //! Pages are added one at a time, so a whole export can be streamed without
 //! being held in memory, and nothing is stored until [`ImportSession::commit`].
-//! Dropping the session, or any failed `add`, leaves the database as it was
-//! before the session began.
+//! Dropping the session without committing leaves the database as it was before
+//! the session began. A failed `add` rolls back that page's own writes, so the
+//! page is not stored at all; the session can then continue, and the caller can
+//! still commit the pages that were added successfully before and after it.
 //!
-//! For each page, in a session for one source:
+//! For each page, in a session for one source, the offered revision is compared
+//! with the stored one **before** the page is prepared, so a page that is not
+//! going to be written is never chunked, and a revision error takes precedence
+//! over a preparation error:
 //!
 //! - a page the store does not have is **added**;
 //! - a newer revision (a larger revision id) **replaces** the stored one,
@@ -47,7 +52,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+    Connection, OpenFlags, OptionalExtension, Savepoint, Transaction, TransactionBehavior, params,
 };
 
 use super::{
@@ -229,28 +234,42 @@ pub struct ImportSession<'store> {
 }
 
 impl ImportSession<'_> {
-    /// Prepares and stores one page.
+    /// Stores one page, unless the store already holds that revision.
+    ///
+    /// The offered revision is classified against the stored one first, and
+    /// only a page to be added or replaced is prepared. So an identical
+    /// reimport is [`PageOutcome::Unchanged`], and a stale or conflicting
+    /// revision is reported as such, whatever the preparation limits are and
+    /// whether or not the page could be prepared within them.
     ///
     /// # Errors
     ///
-    /// Fails if the page cannot be prepared within the limits, if the store has
-    /// a newer or conflicting revision of it, or on a database error. A failed
-    /// page is not stored at all, even when the failure came after part of it
-    /// was written: each page is written in a savepoint. The earlier pages of
-    /// the session still are stored, until the session is dropped without a
-    /// commit, and the session may go on.
+    /// Fails if the store has a newer or conflicting revision of the page, if
+    /// a page to be added or replaced cannot be prepared within the limits, or
+    /// on a database error. A failed page is not stored at all, even when the
+    /// failure came after part of it was written: each page is written in a
+    /// savepoint. The earlier pages of the session still are stored, until the
+    /// session is dropped without a commit, and the session may go on.
     pub fn add(&mut self, page: &ImportedPage) -> Result<PageOutcome, StoreError> {
-        let prepared = prepare(page, &self.limits).map_err(|source| StoreError::Prepare {
-            page: page.id.get(),
-            source,
-        })?;
         let stored = stored_state(&self.transaction, self.source_key, page)?;
         let outcome = decide(stored, page)?;
-        self.apply(outcome, page, &prepared)?;
         match outcome {
-            PageOutcome::Added => self.summary.added += 1,
-            PageOutcome::Replaced => self.summary.replaced += 1,
             PageOutcome::Unchanged => self.summary.unchanged += 1,
+            PageOutcome::Added => {
+                self.write(page, |savepoint, source_key, prepared| {
+                    insert_page(savepoint, source_key, page)?;
+                    insert_chunks(savepoint, source_key, prepared)
+                })?;
+                self.summary.added += 1;
+            }
+            PageOutcome::Replaced => {
+                self.write(page, |savepoint, source_key, prepared| {
+                    update_page(savepoint, source_key, page)?;
+                    delete_chunks(savepoint, source_key, page.id)?;
+                    insert_chunks(savepoint, source_key, prepared)
+                })?;
+                self.summary.replaced += 1;
+            }
         }
         Ok(outcome)
     }
@@ -267,35 +286,25 @@ impl ImportSession<'_> {
         Ok(self.summary)
     }
 
-    /// Writes one page inside a savepoint, so that a failure partway through
-    /// (after the page row changed, or the old chunks were deleted) is undone
-    /// and the session can still be committed without a half-written page.
-    fn apply(
+    /// Prepares `page`, then runs `write` on it inside a savepoint, so that a
+    /// failure partway through (after the page row changed, or the old chunks
+    /// were deleted) is undone and the session can still be committed without
+    /// a half-written page.
+    fn write(
         &mut self,
-        outcome: PageOutcome,
         page: &ImportedPage,
-        prepared: &PreparedPage,
+        write: impl FnOnce(&Savepoint<'_>, i64, &PreparedPage) -> Result<(), StoreError>,
     ) -> Result<(), StoreError> {
-        if outcome == PageOutcome::Unchanged {
-            return Ok(());
-        }
+        let prepared = prepare(page, &self.limits).map_err(|source| StoreError::Prepare {
+            page: page.id.get(),
+            source,
+        })?;
         let source_key = self.source_key;
         let savepoint = self
             .transaction
             .savepoint()
             .map_err(StoreError::database(Operation::Write))?;
-        match outcome {
-            PageOutcome::Unchanged => {}
-            PageOutcome::Added => {
-                insert_page(&savepoint, source_key, page)?;
-                insert_chunks(&savepoint, source_key, prepared)?;
-            }
-            PageOutcome::Replaced => {
-                update_page(&savepoint, source_key, page)?;
-                delete_chunks(&savepoint, source_key, page.id)?;
-                insert_chunks(&savepoint, source_key, prepared)?;
-            }
-        }
+        write(&savepoint, source_key, &prepared)?;
         savepoint
             .commit()
             .map_err(StoreError::database(Operation::Write))
@@ -1199,6 +1208,136 @@ mod tests {
         let mut other_hash = page(1, 10, "original");
         other_hash.hash = ExportedHash::new("different".to_owned());
         assert!(session.add(&other_hash).is_err());
+    }
+
+    /// Text that prepares under the default limits but has three sections,
+    /// so it cannot be prepared under `tight_limits`.
+    const THREE_SECTIONS: &str = "= a =\n= b =\n= c =\nbody";
+
+    fn tight_limits() -> PrepareLimits {
+        PrepareLimits::new(100, 2).unwrap()
+    }
+
+    #[test]
+    fn an_identical_reimport_is_unchanged_without_preparing_the_page() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        import(&mut store, &fixture.source, &[page(3, 30, THREE_SECTIONS)]);
+        let stored_texts = texts(&store, &fixture.source, 3);
+        let mut session = store.begin_import(&fixture.source, tight_limits()).unwrap();
+
+        let outcome = session.add(&page(3, 30, THREE_SECTIONS)).unwrap();
+
+        assert_eq!(outcome, PageOutcome::Unchanged);
+        let summary = session.commit().unwrap();
+        assert_eq!(
+            summary,
+            ImportSummary {
+                added: 0,
+                replaced: 0,
+                unchanged: 1
+            }
+        );
+        assert_eq!(texts(&store, &fixture.source, 3), stored_texts);
+    }
+
+    #[test]
+    fn a_stale_revision_is_reported_as_stale_even_if_it_cannot_be_prepared() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        import(&mut store, &fixture.source, &[page(3, 40, "newer")]);
+        let mut session = store.begin_import(&fixture.source, tight_limits()).unwrap();
+
+        let error = session.add(&page(3, 30, THREE_SECTIONS)).unwrap_err();
+
+        assert!(matches!(
+            error,
+            StoreError::StaleRevision {
+                page: 3,
+                stored: 40,
+                offered: 30
+            }
+        ));
+    }
+
+    #[test]
+    fn a_conflicting_revision_is_reported_as_conflicting_even_if_it_cannot_be_prepared() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        import(&mut store, &fixture.source, &[page(3, 30, "original")]);
+        let mut session = store.begin_import(&fixture.source, tight_limits()).unwrap();
+
+        let error = session.add(&page(3, 30, THREE_SECTIONS)).unwrap_err();
+
+        assert!(matches!(
+            error,
+            StoreError::ConflictingRevision {
+                page: 3,
+                revision: 30
+            }
+        ));
+    }
+
+    #[test]
+    fn a_new_or_newer_page_that_cannot_be_prepared_is_still_a_preparation_error() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        import(&mut store, &fixture.source, &[page(4, 40, "older")]);
+        let mut session = store.begin_import(&fixture.source, tight_limits()).unwrap();
+
+        let added = session.add(&page(3, 30, THREE_SECTIONS)).unwrap_err();
+        let replaced = session.add(&page(4, 41, THREE_SECTIONS)).unwrap_err();
+
+        assert!(matches!(added, StoreError::Prepare { page: 3, .. }));
+        assert!(matches!(replaced, StoreError::Prepare { page: 4, .. }));
+        // Neither failure stored anything, and the session goes on.
+        session.add(&page(5, 50, "fits")).unwrap();
+        let summary = session.commit().unwrap();
+        assert_eq!(
+            summary,
+            ImportSummary {
+                added: 1,
+                replaced: 0,
+                unchanged: 0
+            }
+        );
+        assert_eq!(revision_of(&store, &fixture.source, 3), None);
+        assert_eq!(revision_of(&store, &fixture.source, 4), Some(40));
+        assert_eq!(texts(&store, &fixture.source, 4), ["older"]);
+    }
+
+    #[test]
+    fn a_session_continues_after_a_stale_page_and_counts_only_what_it_stored() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        import(
+            &mut store,
+            &fixture.source,
+            &[page(1, 10, "one"), page(2, 20, "two")],
+        );
+        let mut session = store.begin_import(&fixture.source, tight_limits()).unwrap();
+
+        assert!(session.add(&page(1, 9, THREE_SECTIONS)).is_err());
+        assert_eq!(
+            session.add(&page(2, 20, "two")).unwrap(),
+            PageOutcome::Unchanged
+        );
+        assert_eq!(
+            session.add(&page(2, 21, "two again")).unwrap(),
+            PageOutcome::Replaced
+        );
+        session.add(&page(3, 30, "three")).unwrap();
+        let summary = session.commit().unwrap();
+
+        assert_eq!(
+            summary,
+            ImportSummary {
+                added: 1,
+                replaced: 1,
+                unchanged: 1
+            }
+        );
+        assert_eq!(texts(&store, &fixture.source, 2), ["two again"]);
     }
 
     #[test]
