@@ -1,5 +1,5 @@
-//! The `bank_contents` and `equipment_contents` tools: item rows from the local
-//! Character Exporter files.
+//! The `bank_contents`, `equipment_contents` and `inventory_contents` tools:
+//! item rows from the local Character Exporter files.
 //!
 //! This module only adapts. Reading is [`LocalExportSource`](crate::runelite::LocalExportSource)
 //! and parsing is [`parse_container_export`](crate::runelite::parse_container_export);
@@ -30,6 +30,10 @@ use crate::runelite::{
 const DEFAULT_LIMIT: usize = 100;
 /// Most rows one `bank_contents` call can return.
 const MAX_LIMIT: usize = 200;
+/// Rows `inventory_contents` returns: the game's inventory has 28 slots. Like
+/// equipment, the tool has no paging, so a snapshot with more rows is refused
+/// rather than cut; the shared parser accepts far more.
+const INVENTORY_SLOTS: usize = 28;
 /// Most rows `equipment_contents` returns. The tool has no paging, so a
 /// snapshot with more rows is refused rather than cut. A character has 14
 /// known equipment slots; the bound is generous so that an exporter adding
@@ -261,6 +265,36 @@ impl OsrsMcpServer {
     )]
     async fn equipment_contents(&self) -> Result<CallToolResult, ErrorData> {
         self.whole_container_result(ContainerKind::Equipment, MAX_EQUIPMENT_ROWS)
+            .await
+    }
+
+    /// Reports inventory rows from the local Character Exporter file.
+    #[tool(
+        name = "inventory_contents",
+        description = "Read the player's inventory from the local RuneLite Character Exporter \
+                       file configured for this server: item ids, quantities and optional \
+                       display names per slot, with the exporter timestamp and import \
+                       warnings. Reads the file on every call. An observed empty inventory file \
+                       is a valid result with no rows; a missing file is reported as \
+                       file_not_found. Always returns every row or fails: a file listing more \
+                       than 28 rows, the size of the game's inventory, is reported as \
+                       invalid_export, never as a partial list. The exporter throttles inventory writes and \
+                       does not reschedule a dropped one, so the file can be one change behind, \
+                       and the timestamp is the last change to the file, not the time of \
+                       reading. It does not show the current inventory and is not consistent \
+                       with any other export file. Does not price items or total their value. \
+                       Failures report a status such as not_configured or file_not_found.",
+        annotations(
+            title = "Inventory contents",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        ),
+        output_schema = schema_for_output::<ContainerContents>()
+    )]
+    async fn inventory_contents(&self) -> Result<CallToolResult, ErrorData> {
+        self.whole_container_result(ContainerKind::Inventory, INVENTORY_SLOTS)
             .await
     }
 }
@@ -817,6 +851,60 @@ mod tests {
         assert_eq!(result.rows.len(), MAX_EQUIPMENT_ROWS);
         assert_eq!(result.total_rows, MAX_EQUIPMENT_ROWS);
         assert!(!result.truncated);
+    }
+
+    /// An inventory export of `count` rows, one item in each of slots 0 and up.
+    fn inventory_with_rows(count: usize) -> ContainerSnapshot {
+        let rows: Vec<String> = (0..count)
+            .map(|slot| format!(r#"{{"slot":{slot},"id":1,"quantity":1}}"#))
+            .collect();
+        let json = format!(
+            r#"{{"exported_at":"2026-01-01T12:00:00Z","kind":"inventory","item_count":{count},"items":[{}]}}"#,
+            rows.join(",")
+        );
+        parse_container_export(ContainerKind::Inventory, json.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn exactly_a_full_inventory_is_returned_whole() {
+        let result = whole_contents(
+            &inventory_with_rows(INVENTORY_SLOTS),
+            INVENTORY_SLOTS,
+            ts("2026-01-01T12:00:00Z"),
+        )
+        .unwrap();
+
+        assert_eq!(result.rows.len(), INVENTORY_SLOTS);
+        assert!(!result.truncated);
+    }
+
+    #[test]
+    fn a_29th_inventory_row_is_an_invalid_export_naming_file_and_bound() {
+        let failure = whole_contents(
+            &inventory_with_rows(INVENTORY_SLOTS + 1),
+            INVENTORY_SLOTS,
+            ts("2026-01-01T12:00:00Z"),
+        )
+        .unwrap_err();
+
+        assert_eq!(failure.status, FailureStatus::InvalidExport);
+        assert_eq!(failure.retryable, Some(false));
+        assert!(failure.message.contains("inventory.json"), "{failure:?}");
+        assert!(failure.message.contains("28"), "{failure:?}");
+    }
+
+    #[test]
+    fn inventory_failures_name_the_inventory_file() {
+        let failure = failure_for(
+            &ExportReadError::FileNotFound,
+            container_file_name(ContainerKind::Inventory),
+        );
+
+        assert!(
+            failure.message.contains("inventory.json"),
+            "{}",
+            failure.message
+        );
     }
 
     #[test]
