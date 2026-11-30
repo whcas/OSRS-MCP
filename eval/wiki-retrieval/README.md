@@ -229,9 +229,21 @@ Because the Wiki changes with game updates, a judged section may be renamed or r
 ## How future implementations use the dataset
 
 - `osrs_mcp::eval::Dataset::parse` validates the dataset. `osrs_mcp::eval::scorer::score_query` scores ranked hits for one query from explicit corpus observations and a rank cutoff. It reports judgement availability, revision mismatches, separate page and section recall, hit rate and reciprocal rank for both denominators, and section nDCG where it applies.
-- The planned offline runner will read the dataset and corpus, provide the scorer's inputs, and combine results by category, mode and review tier. It will also report title resolution, missing material, response size and latency.
+- `osrs_mcp::eval::run::run` is the offline runner core. For a database and one of its sources it observes which judged pages and sections were imported (including template-only sections and alternative titles), searches every scorable query once with the strict-AND keyword search, maps hits onto the dataset's titles and scores them at cutoffs 1, 3, 5 and 10 (those that fit within k) and at k. Queries excluded as ambiguous or unresolved are not searched; a query whose text has no searchable word is scored as a miss and listed. `osrs_mcp::eval::summary::summarise` then aggregates by tier (provisional and reviewed never mixed), then overall, per category and per mode: page and section means under both denominators, coverage by state, response size, latency (median and 95th percentile of single warm-process searches) and title resolution; `missing_pages` and `template_only_sections` give the two parts of the missing-material report.
 - The first keyword engine is run against the dataset to set a baseline. Semantic retrieval or other additions are justified only if they improve the metrics that matter at acceptable cost, as the README principle says.
 - Tests that depend on the Wiki must use synthetic fixtures and not this dataset's references, so unit tests stay offline and independent of the live site.
+
+## Running the evaluation
+
+`osrs-mcp wiki eval --dataset <PATH> --corpus-kind <real|synthetic> --db <PATH> [--k N] [--site NAME] [--missing-titles]` runs the dataset against a database you built with `wiki import`. It is offline, read-only and opt-in: nothing runs it automatically, CI uses only the synthetic tests, and it needs a corpus you supplied yourself. It never fetches pages, queues requests, calls a hosted model or writes a file; the database is opened read-only.
+
+- `--corpus-kind` is required and recorded in the output, so a report always says whether it describes real or invented pages. Do not use `real` for a synthetic corpus: the dataset's references describe the real Wiki.
+- `--k` (default 10, at most 50) is how many hits are kept per query. Figures are also given at cutoffs 1, 3, 5 and 10 where they fit.
+- `--site` chooses a source when the database holds several.
+- `--missing-titles` prints only the paste-ready list of titles to consider exporting (essential judgements whose page or redirect target was not imported), one per line, and nothing else.
+- Output is plain text on stdout, with coverage by state, both denominators, response size, latency, title resolution, the template-only sections and one line per query. Exit code 1 means the evaluation could not run (missing database or dataset, unreadable file); 2 means incorrect arguments.
+
+Latency is one pass in one process, so it is not split into cold and warm runs, and it measures the search call only. Results depend on the database: BM25 statistics are corpus-wide, so figures from different corpora are not comparable.
 
 ## Extending the dataset
 

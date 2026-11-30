@@ -6,7 +6,14 @@
 
 use std::fmt::Write as _;
 
-use crate::wiki::commands::{ImportReport, PageReport, SearchReport};
+use std::time::Duration;
+
+use crate::eval::run::{CorpusKind, SearchOutcome};
+use crate::eval::scorer::ScoringTier;
+use crate::eval::summary::{
+    Costs, Coverage, CutoffSummary, Group, GroupSummary, Means, TitleResolution, ViewMeans,
+};
+use crate::wiki::commands::{EvalReport, ImportReport, PageReport, SearchReport};
 use crate::wiki::{ChunkKind, Loss, Resolution, SearchHit, StoredPage};
 
 /// How many characters of a chunk a search hit shows.
@@ -96,6 +103,216 @@ const fn loss_name(loss: Loss) -> &'static str {
         Loss::SplitTable => "table",
         Loss::SplitCaveat => "caveat",
     }
+}
+
+/// Text for the `wiki eval` report.
+///
+/// Page and section figures are shown under both denominators: end-to-end
+/// counts unavailable targets as not found, conditional leaves them out.
+/// Dataset and corpus text is passed through [`plain`].
+#[must_use]
+pub fn eval(report: &EvalReport) -> String {
+    let mut text = eval_header(report);
+    for tier in [ScoringTier::Reviewed, ScoringTier::Provisional] {
+        for group in report
+            .summary
+            .groups
+            .iter()
+            .filter(|group| group.tier == tier)
+        {
+            write_group(&mut text, group);
+        }
+    }
+    write_unscored(&mut text, report);
+    write_titles(&mut text, report.summary.titles);
+    write_material(&mut text, report);
+    write_query_lines(&mut text, report);
+    text
+}
+
+fn eval_header(report: &EvalReport) -> String {
+    let kind = match report.config.corpus_kind() {
+        CorpusKind::Real => "real",
+        CorpusKind::Synthetic => "synthetic",
+    };
+    format!(
+        "Retrieval evaluation: {} {}\n\
+         Corpus: {kind}, source {}\n\
+         Search: strict AND over literal words; top {} hits per query\n\
+         Figures are provisional unless listed under Reviewed: grades come from the dataset \
+         author and are not human-checked.\n",
+        plain(&report.dataset_id),
+        plain(&report.dataset_version),
+        plain(report.source.site_name()),
+        report.config.k(),
+    )
+}
+
+fn write_group(text: &mut String, group: &GroupSummary) {
+    let tier = match group.tier {
+        ScoringTier::Reviewed => "Reviewed",
+        ScoringTier::Provisional | ScoringTier::Excluded => "Provisional",
+    };
+    let _ = writeln!(
+        text,
+        "\n{tier}, {}: {} queries",
+        group_name(&group.group),
+        group.queries
+    );
+    write_coverage(text, group.coverage);
+    for cutoff in &group.cutoffs {
+        write_cutoff(text, cutoff);
+    }
+    if let Some(costs) = &group.costs {
+        write_costs(text, costs);
+    }
+}
+
+fn group_name(group: &Group) -> String {
+    match group {
+        Group::Overall => "overall".to_owned(),
+        Group::Category(name) => format!("category {}", plain(name)),
+        Group::Mode(name) => format!("mode {}", plain(name)),
+    }
+}
+
+fn write_coverage(text: &mut String, coverage: Coverage) {
+    let _ = writeln!(
+        text,
+        "  Essential targets available: {} of {} (page missing {}, redirect target missing {}, \
+         section missing {}, template only {}, unknown {}); revision mismatches {}",
+        coverage.available,
+        coverage.judgements,
+        coverage.page_missing,
+        coverage.redirect_target_missing,
+        coverage.section_missing,
+        coverage.template_only,
+        coverage.unknown,
+        coverage.revision_mismatches,
+    );
+}
+
+fn write_cutoff(text: &mut String, cutoff: &CutoffSummary) {
+    for (level, view) in [("page", cutoff.page), ("section", cutoff.section)] {
+        if let Some(view) = view {
+            let _ = writeln!(text, "  @{:<2} {level:<7} {}", cutoff.k, view_text(view));
+        }
+    }
+    if let Some((queries, ndcg)) = cutoff.ndcg {
+        let _ = writeln!(text, "  @{:<2} nDCG {ndcg:.3} (n={queries})", cutoff.k);
+    }
+}
+
+fn view_text(view: ViewMeans) -> String {
+    let conditional = view.conditional.map_or_else(
+        || "conditional: no query has an available target".to_owned(),
+        |means| format!("conditional {}", means_text(means)),
+    );
+    format!("end-to-end {}; {conditional}", means_text(view.end_to_end))
+}
+
+fn means_text(means: Means) -> String {
+    format!(
+        "recall {:.3} hit {:.3} MRR {:.3} (n={})",
+        means.recall, means.hit_rate, means.mrr, means.queries
+    )
+}
+
+fn write_costs(text: &mut String, costs: &Costs) {
+    let _ = writeln!(
+        text,
+        "  Cost over {} searches: response mean {:.0} chars, max {}; latency median {}, p95 {} \
+         (one pass, warm process)",
+        costs.searched,
+        costs.mean_response_chars,
+        costs.max_response_chars,
+        milliseconds(costs.median_latency),
+        milliseconds(costs.p95_latency),
+    );
+}
+
+fn milliseconds(duration: Duration) -> String {
+    format!("{:.2} ms", duration.as_secs_f64() * 1000.0)
+}
+
+fn write_unscored(text: &mut String, report: &EvalReport) {
+    let summary = &report.summary;
+    if !summary.excluded.is_empty() {
+        let _ = writeln!(
+            text,
+            "\nNot scored (ambiguous or unresolved evidence): {}",
+            summary.excluded.join(", ")
+        );
+    }
+    if !summary.rejected.is_empty() {
+        let _ = writeln!(
+            text,
+            "\nScored as misses because the query text has no searchable word: {}",
+            summary.rejected.join(", ")
+        );
+    }
+}
+
+fn write_titles(text: &mut String, titles: TitleResolution) {
+    let _ = writeln!(
+        text,
+        "\nTitles used by exact-name and redirect queries: {} lead to the canonical page, {} to \
+         another page, {} to a redirect whose target is missing, {} are absent, {} unresolved",
+        titles.canonical, titles.elsewhere, titles.target_missing, titles.absent, titles.unknown
+    );
+}
+
+fn write_material(text: &mut String, report: &EvalReport) {
+    let _ = writeln!(
+        text,
+        "\nMissing pages to consider requesting: {} (list them with --missing-titles; the command \
+         never requests or queues anything)",
+        report.missing_pages.len()
+    );
+    if report.template_only.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        text,
+        "Imported pages whose judged section is only template calls (a limit of the article, \
+         not a title to request):"
+    );
+    for (page, section) in &report.template_only {
+        let _ = writeln!(text, "  {} > {}", plain(page), plain(section));
+    }
+}
+
+fn write_query_lines(text: &mut String, report: &EvalReport) {
+    let _ = writeln!(text, "\nPer query at k = {}:", report.config.k());
+    for line in &report.queries {
+        let state = match (line.tier, line.search) {
+            (ScoringTier::Excluded, _) => "not scored".to_owned(),
+            (_, SearchOutcome::Rejected(_)) => "unsearchable".to_owned(),
+            _ => format!("{} hits", line.hits),
+        };
+        let _ = writeln!(
+            text,
+            "  {} {state}; page recall {}; section recall {}",
+            plain(&line.id),
+            recall_text(line.page_recall),
+            recall_text(line.section_recall),
+        );
+    }
+}
+
+fn recall_text(recall: Option<f64>) -> String {
+    recall.map_or_else(|| "n/a".to_owned(), |value| format!("{value:.3}"))
+}
+
+/// The titles to request, one per line, ready to paste. Empty when none is
+/// missing, so a pipe gets nothing rather than a sentence.
+#[must_use]
+pub fn missing_titles(report: &EvalReport) -> String {
+    let mut text = String::new();
+    for title in &report.missing_pages {
+        let _ = writeln!(text, "{}", plain(title));
+    }
+    text
 }
 
 /// Text for the `wiki page` report: the page on success, or a message saying
@@ -372,5 +589,120 @@ mod tests {
     fn a_snippet_cuts_on_character_boundaries() {
         let text = "é".repeat(SNIPPET_CHARS + 5);
         assert!(snippet(&text).starts_with('é'));
+    }
+
+    fn means(queries: usize, recall: f64) -> Means {
+        Means {
+            queries,
+            recall,
+            hit_rate: 0.5,
+            mrr: 0.25,
+        }
+    }
+
+    fn eval_report(dataset_id: &str) -> EvalReport {
+        use std::num::NonZeroU32;
+
+        use crate::eval::run::RunConfig;
+        use crate::eval::summary::Summary;
+        use crate::wiki::commands::QueryLine;
+
+        let k = NonZeroU32::new(10).unwrap();
+        let cutoff = CutoffSummary {
+            k,
+            page: Some(ViewMeans {
+                end_to_end: means(4, 0.5),
+                conditional: Some(means(3, 0.75)),
+            }),
+            section: Some(ViewMeans {
+                end_to_end: means(2, 0.0),
+                conditional: None,
+            }),
+            ndcg: Some((2, 0.125)),
+        };
+        EvalReport {
+            source: source(),
+            dataset_id: dataset_id.to_owned(),
+            dataset_version: "1.0.0".to_owned(),
+            config: RunConfig::new(k, CorpusKind::Synthetic).unwrap(),
+            summary: Summary {
+                groups: vec![GroupSummary {
+                    tier: ScoringTier::Provisional,
+                    group: Group::Overall,
+                    queries: 4,
+                    coverage: Coverage {
+                        judgements: 5,
+                        available: 3,
+                        page_missing: 1,
+                        template_only: 1,
+                        ..Coverage::default()
+                    },
+                    cutoffs: vec![cutoff],
+                    costs: Some(Costs {
+                        searched: 4,
+                        mean_response_chars: 120.4,
+                        max_response_chars: 300,
+                        median_latency: Duration::from_micros(1500),
+                        p95_latency: Duration::from_micros(2500),
+                    }),
+                }],
+                excluded: vec!["q006".to_owned()],
+                rejected: vec!["q007".to_owned()],
+                titles: TitleResolution {
+                    canonical: 2,
+                    target_missing: 1,
+                    ..TitleResolution::default()
+                },
+            },
+            missing_pages: vec!["Orchard".to_owned(), "Bad\u{1b}[2Jtitle".to_owned()],
+            template_only: vec![("Workshop".to_owned(), "Notes".to_owned())],
+            queries: vec![QueryLine {
+                id: "q001".to_owned(),
+                tier: ScoringTier::Provisional,
+                search: SearchOutcome::Searched,
+                hits: 3,
+                page_recall: Some(1.0),
+                section_recall: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn an_evaluation_shows_both_denominators_coverage_and_costs() {
+        let text = eval(&eval_report("synthetic-run"));
+        assert!(text.starts_with("Retrieval evaluation: synthetic-run 1.0.0\n"));
+        assert!(text.contains("Corpus: synthetic, source Example Wiki"));
+        assert!(text.contains("top 10 hits per query"));
+        assert!(text.contains("Provisional, overall: 4 queries"));
+        assert!(text.contains("Essential targets available: 3 of 5 (page missing 1,"));
+        assert!(text.contains(
+            "@10 page    end-to-end recall 0.500 hit 0.500 MRR 0.250 (n=4); \
+             conditional recall 0.750 hit 0.500 MRR 0.250 (n=3)"
+        ));
+        assert!(text.contains("conditional: no query has an available target"));
+        assert!(text.contains("nDCG 0.125 (n=2)"));
+        assert!(
+            text.contains("response mean 120 chars, max 300; latency median 1.50 ms, p95 2.50 ms")
+        );
+        assert!(text.contains("Not scored (ambiguous or unresolved evidence): q006"));
+        assert!(text.contains("no searchable word: q007"));
+        assert!(text.contains("2 lead to the canonical page"));
+        assert!(text.contains("Workshop > Notes"));
+        assert!(text.contains("q001 3 hits; page recall 1.000; section recall n/a"));
+    }
+
+    #[test]
+    fn evaluation_text_from_the_dataset_or_corpus_is_sanitised() {
+        let report = eval_report("run\u{1b}[31m");
+        assert!(!eval(&report).contains('\u{1b}'));
+        assert!(!missing_titles(&report).contains('\u{1b}'));
+    }
+
+    #[test]
+    fn missing_titles_are_one_per_line_with_nothing_else() {
+        let mut report = eval_report("x");
+        assert_eq!(missing_titles(&report), "Orchard\nBad\u{FFFD}[2Jtitle\n");
+        report.missing_pages.clear();
+        assert_eq!(missing_titles(&report), "");
     }
 }

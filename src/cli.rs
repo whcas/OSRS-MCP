@@ -10,9 +10,12 @@ pub mod render;
 
 use std::path::PathBuf;
 
-use crate::wiki::commands::{Corpus, ImportRequest, PageRequest, SearchRequest};
+use crate::eval::run::{CorpusKind, RunConfig};
+use crate::wiki::commands::{Corpus, EvalRequest, ImportRequest, PageRequest, SearchRequest};
 use crate::wiki::{InvalidSearch, SearchQuery};
-use clap::{Args, Parser, Subcommand};
+use std::num::NonZeroU32;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 /// The environment variable that names the Wiki database when `--db` is not
 /// given. There is no default location: nothing is written unless the user
@@ -54,6 +57,12 @@ pub enum WikiCommand {
     Search(SearchArgs),
     /// Show a page by title, following redirects.
     Page(PageArgs),
+    /// Score keyword search against an evaluation dataset, offline.
+    ///
+    /// Prints figures for a person to read. Every figure is provisional
+    /// unless the dataset's queries were reviewed. Nothing is fetched,
+    /// queued or written.
+    Eval(EvalArgs),
 }
 
 /// Which database to use.
@@ -110,6 +119,45 @@ pub struct PageArgs {
     site: SiteArgs,
 }
 
+/// What kind of corpus an evaluation runs over, recorded with its results.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CorpusKindArg {
+    /// Pages a person exported from the real Wiki.
+    Real,
+    /// Invented pages written for a test.
+    Synthetic,
+}
+
+/// Arguments of `wiki eval`.
+#[derive(Debug, Args)]
+pub struct EvalArgs {
+    /// The evaluation dataset file.
+    #[arg(long, value_name = "PATH")]
+    dataset: PathBuf,
+    /// What kind of corpus the database holds, recorded in the output.
+    #[arg(long, value_enum, value_name = "KIND")]
+    corpus_kind: CorpusKindArg,
+    /// The most hits kept per query.
+    #[arg(long, default_value_t = 10, value_name = "K")]
+    k: u32,
+    /// Print only the titles to request, one per line, instead of the report.
+    #[arg(long)]
+    missing_titles: bool,
+    #[command(flatten)]
+    database: DatabaseArgs,
+    #[command(flatten)]
+    site: SiteArgs,
+}
+
+/// How an evaluation's results are shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EvalOutput {
+    /// The full report.
+    Report,
+    /// Only the titles of missing pages, one per line.
+    MissingTitles,
+}
+
 impl ImportArgs {
     /// The request these arguments describe.
     #[must_use]
@@ -144,6 +192,36 @@ impl PageArgs {
             corpus: corpus(self.database, self.site),
             title: self.title,
         }
+    }
+}
+
+impl EvalArgs {
+    /// What to print once the evaluation has run.
+    #[must_use]
+    pub const fn output(&self) -> EvalOutput {
+        if self.missing_titles {
+            EvalOutput::MissingTitles
+        } else {
+            EvalOutput::Report
+        }
+    }
+
+    /// The request these arguments describe.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `k` is zero or more than a search returns.
+    pub fn request(self) -> Result<EvalRequest, InvalidSearch> {
+        let k = NonZeroU32::new(self.k).ok_or(InvalidSearch::ZeroLimit)?;
+        let kind = match self.corpus_kind {
+            CorpusKindArg::Real => CorpusKind::Real,
+            CorpusKindArg::Synthetic => CorpusKind::Synthetic,
+        };
+        Ok(EvalRequest {
+            corpus: corpus(self.database, self.site),
+            dataset: self.dataset,
+            config: RunConfig::new(k, kind)?,
+        })
     }
 }
 
@@ -298,6 +376,81 @@ mod tests {
             kind(&["wiki", "page", "A", "B", "--db", "w.sqlite"]),
             ErrorKind::UnknownArgument
         );
+    }
+
+    fn eval_args(extra: &[&str]) -> EvalArgs {
+        let mut all = vec!["wiki", "eval", "--db", "w.sqlite"];
+        all.extend_from_slice(extra);
+        match parse(&all).unwrap().command {
+            Command::Wiki {
+                command: WikiCommand::Eval(args),
+            } => args,
+            other => panic!("expected eval, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn eval_needs_a_dataset_and_a_corpus_kind() {
+        assert_eq!(
+            kind(&["wiki", "eval", "--db", "w", "--corpus-kind", "real"]),
+            ErrorKind::MissingRequiredArgument
+        );
+        assert_eq!(
+            kind(&["wiki", "eval", "--db", "w", "--dataset", "d.json"]),
+            ErrorKind::MissingRequiredArgument
+        );
+        assert_eq!(
+            kind(&[
+                "wiki",
+                "eval",
+                "--db",
+                "w",
+                "--dataset",
+                "d.json",
+                "--corpus-kind",
+                "imaginary"
+            ]),
+            ErrorKind::InvalidValue
+        );
+    }
+
+    #[test]
+    fn eval_describes_its_corpus_k_and_output() {
+        let args = eval_args(&["--dataset", "d.json", "--corpus-kind", "synthetic"]);
+        assert_eq!(args.output(), EvalOutput::Report);
+        let request = args.request().unwrap();
+        assert_eq!(request.dataset, PathBuf::from("d.json"));
+        assert_eq!(request.config.k().get(), 10);
+        assert_eq!(request.config.corpus_kind(), CorpusKind::Synthetic);
+
+        let args = eval_args(&[
+            "--dataset",
+            "d.json",
+            "--corpus-kind",
+            "real",
+            "--k",
+            "5",
+            "--missing-titles",
+            "--site",
+            "Example Wiki",
+        ]);
+        assert_eq!(args.output(), EvalOutput::MissingTitles);
+        let request = args.request().unwrap();
+        assert_eq!(request.config.k().get(), 5);
+        assert_eq!(request.config.corpus_kind(), CorpusKind::Real);
+        assert_eq!(request.corpus.site.as_deref(), Some("Example Wiki"));
+    }
+
+    #[test]
+    fn eval_bounds_on_k_are_checked_when_the_request_is_built() {
+        let base = ["--dataset", "d.json", "--corpus-kind", "real"];
+        let with_k = |k: &'static str| {
+            let mut all = base.to_vec();
+            all.extend(["--k", k]);
+            eval_args(&all).request().unwrap_err()
+        };
+        assert_eq!(with_k("0"), InvalidSearch::ZeroLimit);
+        assert_eq!(with_k("51"), InvalidSearch::LimitTooLarge);
     }
 
     #[cfg(unix)]
