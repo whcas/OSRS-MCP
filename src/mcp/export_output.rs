@@ -153,13 +153,31 @@ impl OsrsMcpServer {
         T: Send + 'static,
         O: Serialize,
     {
+        self.read_export_checked(file, read, |export, read_at| Ok(build(export, read_at)))
+            .await
+    }
+
+    /// As [`read_export`](Self::read_export), for a tool that can also refuse
+    /// a successfully read export, for example a snapshot over the tool's row
+    /// bound. This is the one place an export is read; `read_export` only
+    /// wraps it.
+    pub(super) async fn read_export_checked<T, O>(
+        &self,
+        file: &'static str,
+        read: impl FnOnce(&LocalExportSource) -> Result<T, ExportReadError> + Send + 'static,
+        build: impl FnOnce(&T, Timestamp) -> Result<O, ExportFailure> + Send,
+    ) -> Result<CallToolResult, ErrorData>
+    where
+        T: Send + 'static,
+        O: Serialize,
+    {
         let source = self.export_source.clone();
         let read = tokio::task::spawn_blocking(move || read(&source))
             .await
             .map_err(|_| ErrorData::internal_error("the export read task failed", None))?;
         let outcome = read
-            .map(|export| build(&export, Timestamp::now()))
-            .map_err(|error| failure_for(&error, file));
+            .map_err(|error| failure_for(&error, file))
+            .and_then(|export| build(&export, Timestamp::now()));
         into_result(outcome)
     }
 }
@@ -337,6 +355,23 @@ pub(super) fn failure_for(error: &ExportReadError, file: &str) -> ExportFailure 
                 ..failure(FailureStatus::InvalidExport, &message)
             }
         }
+    }
+}
+
+/// The failure for a snapshot with more rows than a tool without paging
+/// returns. The file is not acceptable for that tool as it stands, and
+/// retrying will not change that. No partial list is offered: rows left behind
+/// a `truncated` flag could not be fetched.
+pub(super) fn oversized_snapshot(file: &str, max_rows: usize) -> ExportFailure {
+    ExportFailure {
+        status: FailureStatus::InvalidExport,
+        message: format!(
+            "{file} lists more rows than this tool can return in one piece (at most \
+             {max_rows}), and the tool does not return a partial list."
+        ),
+        reason: None,
+        retryable: Some(false),
+        detail: None,
     }
 }
 
