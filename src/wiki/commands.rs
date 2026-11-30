@@ -10,11 +10,16 @@
 //! only source it holds, or the one named by [`Corpus::site`]; they never mix
 //! sources.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
+
+use crate::eval::run::{self, EvaluationRun, RunConfig, SearchOutcome};
+use crate::eval::scorer::ScoringTier;
+use crate::eval::summary::{self, Summary};
+use crate::eval::{Dataset, DatasetError};
 
 use super::{
     ExportError, ExportReader, ExportSummary, ImportIssue, ImportLimits, ImportSummary, PageTitle,
@@ -36,6 +41,12 @@ pub enum CommandError {
     /// import was stored.
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// The dataset file could not be read.
+    #[error("the dataset file could not be read")]
+    DatasetFile(#[source] io::Error),
+    /// The dataset is not a valid evaluation dataset.
+    #[error("the dataset is not valid: {0}")]
+    Dataset(#[from] DatasetError),
     /// The database file does not exist. Reading operations never create it.
     #[error("the database file does not exist")]
     DatabaseMissing,
@@ -120,6 +131,98 @@ pub struct PageReport {
     /// The titles of the redirects followed, in order, so a reader can see how
     /// the page was reached.
     pub redirects: Vec<PageTitle>,
+}
+
+/// An evaluation of keyword search over a corpus against a dataset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvalRequest {
+    /// What to evaluate.
+    pub corpus: Corpus,
+    /// The dataset file.
+    pub dataset: PathBuf,
+    /// How many hits to keep per query, and what kind of corpus this is.
+    pub config: RunConfig,
+}
+
+/// One query's outcome, for finding which queries behind a mean went wrong.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueryLine {
+    /// The dataset's query identifier.
+    pub id: String,
+    /// The tier the query is reported in.
+    pub tier: ScoringTier,
+    /// Whether the query was searched.
+    pub search: SearchOutcome,
+    /// How many hits came back.
+    pub hits: usize,
+    /// End-to-end page recall at `k`, when the query has page targets.
+    pub page_recall: Option<f64>,
+    /// End-to-end section recall at `k`, when the query judges sections.
+    pub section_recall: Option<f64>,
+}
+
+/// The results of an evaluation. Every figure is provisional unless it is in
+/// the reviewed tier.
+#[derive(Debug)]
+pub struct EvalReport {
+    /// The source that was evaluated.
+    pub source: SourceId,
+    /// The dataset's identifier.
+    pub dataset_id: String,
+    /// The dataset's version.
+    pub dataset_version: String,
+    /// The configuration of the run.
+    pub config: RunConfig,
+    /// Aggregated figures.
+    pub summary: Summary,
+    /// Titles to request from the Wiki, for a person to review.
+    pub missing_pages: Vec<String>,
+    /// Essential sections whose page is imported but whose text is only
+    /// template calls, as `(page, section)`.
+    pub template_only: Vec<(String, String)>,
+    /// One line per dataset query, in dataset order.
+    pub queries: Vec<QueryLine>,
+}
+
+fn query_lines(evaluation: &EvaluationRun) -> Vec<QueryLine> {
+    evaluation
+        .queries()
+        .iter()
+        .filter_map(|query| {
+            let at_k = query.scores.last()?;
+            Some(QueryLine {
+                id: query.id.clone(),
+                tier: at_k.score.tier,
+                search: query.search,
+                hits: query.hits.len(),
+                page_recall: at_k.score.page.map(|view| view.end_to_end.recall),
+                section_recall: at_k.score.section.map(|view| view.end_to_end.recall),
+            })
+        })
+        .collect()
+}
+
+/// Runs the dataset's queries against one source and scores them.
+///
+/// # Errors
+///
+/// See [`CommandError`]. A query that cannot be searched is in the report,
+/// not an error.
+pub fn evaluate(request: &EvalRequest) -> Result<EvalReport, CommandError> {
+    let text = fs::read_to_string(&request.dataset).map_err(CommandError::DatasetFile)?;
+    let dataset = Dataset::parse(&text)?;
+    let (store, source) = open_corpus(&request.corpus)?;
+    let evaluation: EvaluationRun = run::run(&store, &source, &dataset, request.config)?;
+    Ok(EvalReport {
+        source,
+        dataset_id: dataset.id().to_owned(),
+        dataset_version: dataset.version().to_owned(),
+        config: request.config,
+        summary: summary::summarise(&dataset, &evaluation),
+        missing_pages: evaluation.missing_pages(&dataset),
+        template_only: summary::template_only_sections(&dataset, &evaluation),
+        queries: query_lines(&evaluation),
+    })
 }
 
 /// Imports an export in one transaction.
@@ -436,6 +539,109 @@ mod tests {
             Err(CommandError::DatabaseMissing)
         ));
         assert!(!workspace.database().exists());
+    }
+
+    fn dataset_json(query: &str) -> String {
+        serde_json::json!({
+            "format_version": 1,
+            "dataset_id": "synthetic-commands",
+            "dataset_version": "1.0.0",
+            "created": "2026-01-01",
+            "source": {
+                "site": "https://wiki.example",
+                "observed_on": "2026-01-01",
+                "method": "original fixture",
+                "licence_note": "synthetic records"
+            },
+            "modes": {"mode_independent": "Independent"},
+            "grades": {"1": "Supporting", "2": "Essential"},
+            "pages": [{
+                "title": "Axe",
+                "requested_as": ["Hatchet"],
+                "oldid": null,
+                "last_modified": null,
+                "revision_basis": "not_observed",
+                "headings_complete": true,
+                "observed_sections": ["Overview"],
+                "note": null
+            }],
+            "queries": [{
+                "id": "q001",
+                "category": "lookup",
+                "mode": "mode_independent",
+                "query": query,
+                "intent": "Exercise evaluate",
+                "references": "verified",
+                "relevance": "provisional",
+                "tags": [],
+                "judgements": [{"page": "Axe", "section": null, "grade": 2}],
+                "notes": "Synthetic independent judgements"
+            }],
+            "retired_query_ids": []
+        })
+        .to_string()
+    }
+
+    fn config(k: u32, kind: run::CorpusKind) -> RunConfig {
+        RunConfig::new(std::num::NonZeroU32::new(k).unwrap(), kind).unwrap()
+    }
+
+    impl Workspace {
+        fn evaluate(&self, dataset: &str) -> Result<EvalReport, CommandError> {
+            evaluate(&EvalRequest {
+                corpus: self.corpus(None),
+                dataset: self.export("dataset.json", dataset),
+                config: config(10, run::CorpusKind::Synthetic),
+            })
+        }
+    }
+
+    #[test]
+    fn an_evaluation_scores_the_dataset_against_the_imported_corpus() {
+        let workspace = Workspace::new();
+        workspace.import("a.xml", &two_pages()).unwrap();
+        let report = workspace.evaluate(&dataset_json("trees")).unwrap();
+        assert_eq!(report.dataset_id, "synthetic-commands");
+        assert_eq!(report.source.site_name(), "Example Wiki");
+        assert_eq!(report.queries.len(), 1);
+        assert_eq!(report.queries[0].hits, 1);
+        assert_eq!(report.queries[0].page_recall, Some(1.0));
+        assert_eq!(report.missing_pages, Vec::<String>::new());
+        assert_eq!(report.summary.titles.canonical, 0, "no exact-name query");
+    }
+
+    #[test]
+    fn an_evaluation_is_read_only_and_needs_an_existing_database() {
+        let workspace = Workspace::new();
+        assert!(matches!(
+            workspace.evaluate(&dataset_json("trees")),
+            Err(CommandError::DatabaseMissing)
+        ));
+        assert!(!workspace.database().exists());
+        fs::write(workspace.database(), b"").unwrap();
+        assert!(matches!(
+            workspace.evaluate(&dataset_json("trees")),
+            Err(CommandError::Store(StoreError::NotCurrentSchema { .. }))
+        ));
+        assert_eq!(fs::metadata(workspace.database()).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn an_evaluation_reports_a_bad_dataset_before_touching_the_database() {
+        let workspace = Workspace::new();
+        assert!(matches!(
+            workspace.evaluate("{ not json"),
+            Err(CommandError::Dataset(DatasetError::Json { .. }))
+        ));
+        let missing = EvalRequest {
+            corpus: workspace.corpus(None),
+            dataset: workspace.directory.path().join("absent.json"),
+            config: RunConfig::new(std::num::NonZeroU32::MIN, run::CorpusKind::Real).unwrap(),
+        };
+        assert!(matches!(
+            evaluate(&missing),
+            Err(CommandError::DatasetFile(_))
+        ));
     }
 
     #[test]
