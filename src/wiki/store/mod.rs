@@ -46,7 +46,9 @@ mod search;
 use std::ops::Range;
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 
 use super::{
     ChunkKind, ExportedHash, ImportedPage, Loss, PageId, PageTitle, PrepareLimits, PreparedPage,
@@ -93,6 +95,25 @@ impl Store {
         Ok(Self { connection })
     }
 
+    /// Opens an existing database for reading only.
+    ///
+    /// Unlike [`Self::open`] this never creates the file, never migrates it and
+    /// never writes: an empty or outdated file is refused and left as it was.
+    /// The connection is read-only, so [`Self::begin_import`] on the result
+    /// fails with a database error.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file cannot be opened, is not at the current schema
+    /// version (see [`StoreError::NotCurrentSchema`]), was written by a newer
+    /// version of this program, or lacks the store's tables.
+    pub fn open_existing(path: &Path) -> Result<Self, StoreError> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(StoreError::database(Operation::Open))?;
+        schema::validate(&connection)?;
+        Ok(Self { connection })
+    }
+
     /// Starts an import of pages from `source`.
     ///
     /// Takes the database's write lock until the session ends. `limits` bound
@@ -117,6 +138,36 @@ impl Store {
             limits,
             summary: ImportSummary::default(),
         })
+    }
+
+    /// The sources that have imported pages into this store, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error or if a stored value is invalid.
+    pub fn sources(&self) -> Result<Vec<SourceId>, StoreError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT site_name, db_name, base_url FROM source ORDER BY id")
+            .map_err(StoreError::database(Operation::Read))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(StoreError::database(Operation::Read))?;
+        rows.map(|row| {
+            let (site_name, db_name, base_url) =
+                row.map_err(StoreError::database(Operation::Read))?;
+            // The empty string stands for "no database name" in storage.
+            let db_name = (!db_name.is_empty()).then_some(db_name);
+            SourceId::new(site_name, db_name, base_url)
+                .map_err(|_| StoreError::Corrupt { what: "source" })
+        })
+        .collect()
     }
 
     /// The stored current revision of a page, or `None` if the store has none.
@@ -395,6 +446,9 @@ fn stored_state(
     source_key: i64,
     page: &ImportedPage,
 ) -> Result<Option<StoredState>, StoreError> {
+    // Deliberately not `stored_revision_id`: this comparison only needs the
+    // number, and a stored zero is replaced by any newer import rather than
+    // rejected as corrupt.
     let row: Option<(i64, bool)> = transaction
         .query_row(
             "SELECT revision_id,
@@ -594,83 +648,111 @@ fn parse_losses(text: &str) -> Result<Vec<Loss>, StoreError> {
         .collect()
 }
 
-type PageRow = (
-    i64,
-    i64,
-    String,
-    i64,
-    String,
-    Option<String>,
-    Option<String>,
-    String,
-);
+/// The `page` columns that are read back, as stored and not yet checked.
+struct PageColumns {
+    page_id: i64,
+    namespace: i64,
+    title: String,
+    revision_id: i64,
+    revision_time: String,
+    hash: Option<String>,
+    redirect_target: Option<String>,
+    text: String,
+}
 
 fn read_page(
     connection: &Connection,
     source_key: i64,
     id: PageId,
 ) -> Result<Option<StoredPage>, StoreError> {
-    let row: Option<PageRow> = connection
+    let columns: Option<PageColumns> = connection
         .query_row(
             "SELECT page_id, namespace, title, revision_id, revision_time, hash,
                     redirect_target, text
              FROM page WHERE source_id = ?1 AND page_id = ?2",
             params![source_key, id_to_sql(id.get())?],
             |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                ))
+                Ok(PageColumns {
+                    page_id: row.get(0)?,
+                    namespace: row.get(1)?,
+                    title: row.get(2)?,
+                    revision_id: row.get(3)?,
+                    revision_time: row.get(4)?,
+                    hash: row.get(5)?,
+                    redirect_target: row.get(6)?,
+                    text: row.get(7)?,
+                })
             },
         )
         .optional()
         .map_err(StoreError::database(Operation::Read))?;
-    row.map(stored_page).transpose()
+    columns.map(stored_page).transpose()
 }
 
-fn stored_page(row: PageRow) -> Result<StoredPage, StoreError> {
-    let (page_id, namespace, title, revision, time, hash, redirect, text) = row;
-    let invalid = |what| StoreError::Corrupt { what };
+fn stored_page(columns: PageColumns) -> Result<StoredPage, StoreError> {
     Ok(StoredPage {
-        id: u64::try_from(page_id)
-            .ok()
-            .and_then(PageId::new)
-            .ok_or_else(|| invalid("page id"))?,
-        namespace: u32::try_from(namespace).map_err(|_| invalid("namespace"))?,
-        title: PageTitle::new(title).ok_or_else(|| invalid("title"))?,
-        revision: u64::try_from(revision)
-            .ok()
-            .and_then(RevisionId::new)
-            .ok_or_else(|| invalid("revision id"))?,
-        timestamp: RevisionTimestamp::parse(&time).map_err(|_| invalid("revision time"))?,
-        hash,
-        redirect_target: redirect
-            .map(|target| PageTitle::new(target).ok_or_else(|| invalid("redirect target")))
+        id: stored_page_id(columns.page_id)?,
+        namespace: u32::try_from(columns.namespace)
+            .map_err(|_| StoreError::Corrupt { what: "namespace" })?,
+        title: stored_title(columns.title, "title")?,
+        revision: stored_revision_id(columns.revision_id)?,
+        timestamp: stored_revision_time(&columns.revision_time)?,
+        hash: columns.hash,
+        redirect_target: columns
+            .redirect_target
+            .map(|target| stored_title(target, "redirect target"))
             .transpose()?,
-        text,
+        text: columns.text,
     })
 }
 
-type ChunkRow = (
-    i64,
-    i64,
-    String,
-    i64,
-    i64,
-    i64,
-    i64,
-    String,
-    String,
-    String,
-    String,
-    String,
-);
+/// Decoders for the page columns. They are written only from validated
+/// values, so one that does not convert back means the database was changed
+/// from outside.
+fn stored_page_id(value: i64) -> Result<PageId, StoreError> {
+    u64::try_from(value)
+        .ok()
+        .and_then(PageId::new)
+        .ok_or(StoreError::Corrupt { what: "page id" })
+}
+
+/// A stored revision id, which like the imported one is positive.
+fn stored_revision_id(value: i64) -> Result<RevisionId, StoreError> {
+    u64::try_from(value)
+        .ok()
+        .and_then(RevisionId::new)
+        .ok_or(StoreError::Corrupt {
+            what: "revision id",
+        })
+}
+
+/// A stored revision timestamp.
+fn stored_revision_time(text: &str) -> Result<RevisionTimestamp, StoreError> {
+    RevisionTimestamp::parse(text).map_err(|_| StoreError::Corrupt {
+        what: "revision time",
+    })
+}
+
+/// A stored title, named `what` in the error (a page title or a redirect target).
+fn stored_title(text: String, what: &'static str) -> Result<PageTitle, StoreError> {
+    PageTitle::new(text).ok_or(StoreError::Corrupt { what })
+}
+
+/// The `chunk` columns that are read back, as stored and not yet checked.
+struct ChunkColumns {
+    section_index: i64,
+    chunk_index: i64,
+    section_path: String,
+    section_occurrence: i64,
+    section_level: i64,
+    source_start: i64,
+    source_end: i64,
+    kind: String,
+    losses: String,
+    templates: String,
+    link_targets: String,
+    text: String,
+}
 
 fn read_chunks(
     connection: &Connection,
@@ -686,50 +768,52 @@ fn read_chunks(
         )
         .map_err(StoreError::database(Operation::Read))?;
     let rows = statement
-        .query_map(params![source_key, id_to_sql(id.get())?], |row| {
-            chunk_row(row, 0)
-        })
+        .query_map(
+            params![source_key, id_to_sql(id.get())?],
+            ChunkColumns::read,
+        )
         .map_err(StoreError::database(Operation::Read))?;
     rows.map(|row| stored_chunk(row.map_err(StoreError::database(Operation::Read))?))
         .collect()
 }
 
-/// Reads the twelve chunk columns in the order of [`ChunkRow`], starting at
-/// column `first`.
-fn chunk_row(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<ChunkRow> {
-    Ok((
-        row.get(first)?,
-        row.get(first + 1)?,
-        row.get(first + 2)?,
-        row.get(first + 3)?,
-        row.get(first + 4)?,
-        row.get(first + 5)?,
-        row.get(first + 6)?,
-        row.get(first + 7)?,
-        row.get(first + 8)?,
-        row.get(first + 9)?,
-        row.get(first + 10)?,
-        row.get(first + 11)?,
-    ))
+impl ChunkColumns {
+    /// Reads the chunk columns by name, so a query may select them in any
+    /// order and alongside other columns, but must name each one as stored.
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            section_index: row.get("section_index")?,
+            chunk_index: row.get("chunk_index")?,
+            section_path: row.get("section_path")?,
+            section_occurrence: row.get("section_occurrence")?,
+            section_level: row.get("section_level")?,
+            source_start: row.get("source_start")?,
+            source_end: row.get("source_end")?,
+            kind: row.get("kind")?,
+            losses: row.get("losses")?,
+            templates: row.get("templates")?,
+            link_targets: row.get("link_targets")?,
+            text: row.get("text")?,
+        })
+    }
 }
 
-fn stored_chunk(row: ChunkRow) -> Result<StoredChunk, StoreError> {
-    let (section, index, path, occurrence, level, start, end, kind, losses, templates, links, text) =
-        row;
+fn stored_chunk(columns: ChunkColumns) -> Result<StoredChunk, StoreError> {
     let invalid = |what| StoreError::Corrupt { what };
     Ok(StoredChunk {
-        section: usize::try_from(section).map_err(|_| invalid("section index"))?,
-        section_path: split_list(&path),
-        section_occurrence: u32::try_from(occurrence).map_err(|_| invalid("section occurrence"))?,
-        section_level: u8::try_from(level).map_err(|_| invalid("section level"))?,
-        index: usize::try_from(index).map_err(|_| invalid("chunk index"))?,
-        source: usize::try_from(start).map_err(|_| invalid("chunk range"))?
-            ..usize::try_from(end).map_err(|_| invalid("chunk range"))?,
-        kind: parse_kind(&kind)?,
-        losses: parse_losses(&losses)?,
-        templates: split_list(&templates),
-        link_targets: split_list(&links),
-        text,
+        section: usize::try_from(columns.section_index).map_err(|_| invalid("section index"))?,
+        section_path: split_list(&columns.section_path),
+        section_occurrence: u32::try_from(columns.section_occurrence)
+            .map_err(|_| invalid("section occurrence"))?,
+        section_level: u8::try_from(columns.section_level).map_err(|_| invalid("section level"))?,
+        index: usize::try_from(columns.chunk_index).map_err(|_| invalid("chunk index"))?,
+        source: usize::try_from(columns.source_start).map_err(|_| invalid("chunk range"))?
+            ..usize::try_from(columns.source_end).map_err(|_| invalid("chunk range"))?,
+        kind: parse_kind(&columns.kind)?,
+        losses: parse_losses(&columns.losses)?,
+        templates: split_list(&columns.templates),
+        link_targets: split_list(&columns.link_targets),
+        text: columns.text,
     })
 }
 
@@ -794,6 +878,95 @@ mod tests {
 
     pub(super) fn page_id(id: u64) -> PageId {
         PageId::new(id).unwrap()
+    }
+
+    #[test]
+    fn open_existing_reads_a_current_database_and_refuses_to_import_into_it() {
+        let fixture = Fixture::new();
+        import(&mut fixture.open(), &fixture.source, &[page(1, 1, "Text.")]);
+        let mut store = Store::open_existing(&fixture.path()).unwrap();
+        assert_eq!(revision_of(&store, &fixture.source, 1), Some(1));
+        assert!(matches!(
+            store.begin_import(&fixture.source, PrepareLimits::default()),
+            Err(StoreError::Database {
+                operation: Operation::Write,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn open_existing_refuses_an_empty_file_and_leaves_it_empty() {
+        let fixture = Fixture::new();
+        let path = fixture.path();
+        std::fs::write(&path, b"").unwrap();
+        assert!(matches!(
+            Store::open_existing(&path),
+            Err(StoreError::NotCurrentSchema {
+                found: 0,
+                required: 3
+            })
+        ));
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn open_existing_refuses_an_outdated_database_without_upgrading_it() {
+        let fixture = Fixture::new();
+        drop(fixture.open());
+        let path = fixture.path();
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", 2)
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            Store::open_existing(&path),
+            Err(StoreError::NotCurrentSchema {
+                found: 2,
+                required: 3
+            })
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn open_existing_refuses_a_newer_database() {
+        let fixture = Fixture::new();
+        drop(fixture.open());
+        Connection::open(fixture.path())
+            .unwrap()
+            .pragma_update(None, "user_version", 4)
+            .unwrap();
+        assert!(matches!(
+            Store::open_existing(&fixture.path()),
+            Err(StoreError::UnsupportedSchema { found: 4, .. })
+        ));
+    }
+
+    #[test]
+    fn open_existing_refuses_a_database_without_the_stores_tables() {
+        let fixture = Fixture::new();
+        let connection = Connection::open(fixture.path()).unwrap();
+        connection.pragma_update(None, "user_version", 3).unwrap();
+        drop(connection);
+        assert!(matches!(
+            Store::open_existing(&fixture.path()),
+            Err(StoreError::Corrupt { what: "schema" })
+        ));
+    }
+
+    #[test]
+    fn open_existing_does_not_create_a_missing_file() {
+        let fixture = Fixture::new();
+        assert!(matches!(
+            Store::open_existing(&fixture.path()),
+            Err(StoreError::Database {
+                operation: Operation::Open,
+                ..
+            })
+        ));
+        assert!(!fixture.path().exists());
     }
 
     fn revision_of(store: &Store, source: &SourceId, id: u64) -> Option<u64> {
@@ -886,6 +1059,58 @@ mod tests {
         assert_eq!(chunks[1].link_targets, ["Link"]);
         assert_eq!(chunks[1].text, "body [[Link]]");
         assert_eq!(&imported.text[chunks[1].source.clone()], chunks[1].text);
+    }
+
+    /// A page whose chunk has two templates and three link targets, all
+    /// different, so that swapping any two stored fields shows in the result.
+    fn page_with_distinct_template_and_link_values() -> ImportedPage {
+        page(
+            9,
+            90,
+            "{{Infobox Monster}} {{Drop table}} The serpent guards [[Zulrah]], \
+             [[Toxic blowpipe]] and [[Snakeling]].",
+        )
+    }
+
+    fn assert_template_and_link_values(chunk: &StoredChunk) {
+        assert_eq!(chunk.templates, ["Infobox Monster", "Drop table"]);
+        assert_eq!(
+            chunk.link_targets,
+            ["Zulrah", "Toxic blowpipe", "Snakeling"]
+        );
+        assert!(chunk.text.contains("serpent"), "{}", chunk.text);
+        assert_eq!(chunk.section_path, Vec::<String>::new());
+    }
+
+    #[test]
+    fn direct_retrieval_returns_templates_and_link_targets_in_their_own_fields() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        let imported = page_with_distinct_template_and_link_values();
+        import(&mut store, &fixture.source, std::slice::from_ref(&imported));
+
+        let chunks = store.chunks(&fixture.source, imported.id).unwrap();
+
+        assert_eq!(chunks.len(), 1);
+        assert_template_and_link_values(&chunks[0]);
+    }
+
+    #[test]
+    fn search_returns_templates_and_link_targets_in_their_own_fields() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        let imported = page_with_distinct_template_and_link_values();
+        import(&mut store, &fixture.source, std::slice::from_ref(&imported));
+
+        let hits = store
+            .search(&fixture.source, &SearchQuery::new("serpent", 10).unwrap())
+            .unwrap();
+
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].page, imported.id);
+        assert_eq!(hits[0].title.as_str(), "Page 9");
+        assert_eq!(hits[0].revision.get(), 90);
+        assert_template_and_link_values(&hits[0].chunk);
     }
 
     #[test]
@@ -1112,6 +1337,22 @@ mod tests {
     }
 
     #[test]
+    fn sources_lists_every_source_that_imported_pages_in_order() {
+        let fixture = Fixture::new();
+        let other = SourceId::new(
+            "Other Wiki".to_owned(),
+            None,
+            "https://other.example/wiki/Main_Page".to_owned(),
+        )
+        .unwrap();
+        let mut store = fixture.open();
+        assert_eq!(store.sources().unwrap(), []);
+        import(&mut store, &fixture.source, &[page(1, 10, "mine")]);
+        import(&mut store, &other, &[page(1, 5, "theirs")]);
+        assert_eq!(store.sources().unwrap(), [fixture.source.clone(), other]);
+    }
+
+    #[test]
     fn an_unknown_source_or_page_reads_as_absent() {
         let fixture = Fixture::new();
         let store = fixture.open();
@@ -1171,5 +1412,86 @@ mod tests {
             .chunks(&fixture.source, PageId::new(1).unwrap())
             .unwrap_err();
         assert!(matches!(error, StoreError::Corrupt { what: "chunk kind" }));
+    }
+
+    /// Stores one page, then overwrites a column with a value the program
+    /// could not have written, and returns the store reopened.
+    fn store_corrupted_by(fixture: &Fixture, sql: &str) -> Store {
+        let mut store = fixture.open();
+        import(&mut store, &fixture.source, &[page(1, 10, "text")]);
+        drop(store);
+        // Foreign keys off, so a page id can change without its chunks.
+        Connection::open(fixture.path())
+            .unwrap()
+            .execute_batch(&format!("PRAGMA foreign_keys = OFF; {sql}"))
+            .unwrap();
+        fixture.open()
+    }
+
+    #[test]
+    fn invalid_stored_page_fields_are_corrupt_whichever_read_finds_them() {
+        let cases = [
+            ("UPDATE page SET title = ''", "title"),
+            ("UPDATE page SET revision_id = 0", "revision id"),
+            (
+                "UPDATE page SET revision_time = 'not a time'",
+                "revision time",
+            ),
+            ("UPDATE page SET redirect_target = ''", "redirect target"),
+        ];
+        for (sql, expected) in cases {
+            let fixture = Fixture::new();
+            let store = store_corrupted_by(&fixture, sql);
+
+            let error = store.page(&fixture.source, page_id(1)).unwrap_err();
+            assert!(
+                matches!(error, StoreError::Corrupt { what } if what == expected),
+                "{sql}: {error:?}"
+            );
+            if expected != "redirect target" {
+                // Search reads the same fields, and a redirect has no chunks.
+                let hits = store.search(&fixture.source, &SearchQuery::new("text", 10).unwrap());
+                assert!(
+                    matches!(hits, Err(StoreError::Corrupt { what }) if what == expected),
+                    "{sql}: {hits:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn stored_page_fields_are_checked_in_column_order() {
+        let reason = |sql: &str| {
+            let fixture = Fixture::new();
+            let store = store_corrupted_by(&fixture, sql);
+            match store.page(&fixture.source, page_id(1)) {
+                Err(StoreError::Corrupt { what }) => what,
+                other => panic!("expected a corrupt value, got {other:?}"),
+            }
+        };
+
+        assert_eq!(reason("UPDATE page SET namespace = -1"), "namespace");
+        assert_eq!(
+            reason("UPDATE page SET namespace = -1, title = '', revision_id = 0"),
+            "namespace"
+        );
+        assert_eq!(
+            reason("UPDATE page SET title = '', revision_id = 0, revision_time = 'x'"),
+            "title"
+        );
+        assert_eq!(
+            reason("UPDATE page SET revision_id = 0, revision_time = 'x', redirect_target = ''"),
+            "revision id"
+        );
+    }
+
+    #[test]
+    fn an_invalid_stored_page_id_is_corrupt_when_found_by_title() {
+        let fixture = Fixture::new();
+        let store = store_corrupted_by(&fixture, "UPDATE page SET page_id = -5");
+
+        let error = store.page_by_title(&fixture.source, "Page 1").unwrap_err();
+
+        assert!(matches!(error, StoreError::Corrupt { what: "page id" }));
     }
 }

@@ -32,6 +32,18 @@ Early development. A minimal read-only MCP server (`osrs-mcp serve`, stdio trans
 
 Read [AGENTS.md](AGENTS.md) for engineering conventions. Use a scoped [GitHub issue](https://github.com/whcas/OSRS-MCP/issues), a short-lived branch and a pull request into `main`. Human review and passing applicable checks are expected before merging. Record significant architectural decisions under [docs/adr](docs/adr/).
 
+## Local Wiki commands
+
+Offline commands work on a database built from manual `Special:Export` XML files; nothing is downloaded. Choose the database path with `--db` or `OSRS_MCP_WIKI_DB` (use an ignored location such as `data/`).
+
+```sh
+osrs-mcp wiki import exports/pages.xml --db data/wiki.sqlite   # whole file or nothing; repeat imports change nothing
+osrs-mcp wiki search fairy ring --limit 5 --db data/wiki.sqlite  # every word must match
+osrs-mcp wiki page "Dragon axe" --db data/wiki.sqlite            # follows redirects
+```
+
+`search` and `page` open the database read-only and never create, initialise or upgrade it. See [ADR-0005](docs/adr/0005-wiki-command-line.md) and [ADR-0004](docs/adr/0004-wiki-store-sqlite.md).
+
 ## Running the MCP server
 
 Build the binary (the pinned toolchain is installed by rustup automatically):
@@ -77,6 +89,7 @@ The `sleep` keeps stdin open long enough for the server to answer before it sees
 | `equipment_contents` | Read-only. Equipped items (slot, item id, quantity, optional name) from the local RuneLite Character Exporter `equipment.json`, with the exporter timestamp and import warnings. No prices or totals. Needs `OSRS_MCP_RUNELITE_EXPORT_DIR`; see [docs/local-exports.md](docs/local-exports.md). |
 | `item_search` | Read-only. Finds Hardcore items by id or name, with source and retrieval time. One request to the Hardcore prices API per call. See [docs/market-tools.md](docs/market-tools.md). |
 | `item_prices` | Read-only. Latest observed Hardcore instant-buy and instant-sell trades for one item id, each with price, trade time, age and per-side freshness, plus source and retrieval time. One request per call. See [docs/market-tools.md](docs/market-tools.md). |
+| `calculate_profit` | Read-only, no network. Deterministic profit, fees and ROI for a trade from explicit prices, quantity and an explicit fee policy. See [docs/calculate-profit.md](docs/calculate-profit.md). |
 
 ## Development
 
