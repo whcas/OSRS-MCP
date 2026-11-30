@@ -40,7 +40,10 @@ Offline commands work on a database built from manual `Special:Export` XML files
 osrs-mcp wiki import exports/pages.xml --db data/wiki.sqlite   # whole file or nothing; repeat imports change nothing
 osrs-mcp wiki search fairy ring --limit 5 --db data/wiki.sqlite  # every word must match
 osrs-mcp wiki page "Dragon axe" --db data/wiki.sqlite            # follows redirects
+osrs-mcp wiki eval --dataset eval/wiki-retrieval/dataset.v1.json --corpus-kind real --db data/wiki.sqlite
 ```
+
+`wiki eval` scores the strict keyword search against an evaluation dataset on your own imported corpus: it prints coverage-aware figures (all provisional while the grades are unreviewed) and, with `--missing-titles`, only the titles of pages the dataset expects but the corpus lacks, one per line, for you to export by hand. See the [evaluation README](eval/wiki-retrieval/README.md#running-the-evaluation).
 
 `search` and `page` open the database read-only and never create, initialise or upgrade it. See [ADR-0005](docs/adr/0005-wiki-command-line.md) and [ADR-0004](docs/adr/0004-wiki-store-sqlite.md).
 

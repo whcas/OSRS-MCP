@@ -350,3 +350,219 @@ fn querying_an_existing_empty_file_fails_and_leaves_it_unchanged() {
         "no journal or other file appeared"
     );
 }
+
+const EVAL_WORKSHOP: &str =
+    "== Tools ==\nHammers and saws live here.\n== Supplies ==\nNails, screws and glue.";
+const EVAL_GARDEN: &str = "== Planting ==\nSeeds go in the soil in spring.";
+
+fn eval_dataset() -> String {
+    let page = |title: &str, sections: &[&str]| {
+        serde_json::json!({
+            "title": title, "requested_as": [], "oldid": null, "last_modified": null,
+            "revision_basis": "not_observed", "headings_complete": true,
+            "observed_sections": sections, "note": null
+        })
+    };
+    let query = |id: &str, text: &str, judgements: &serde_json::Value| {
+        serde_json::json!({
+            "id": id, "category": "lookup", "mode": "mode_independent", "query": text,
+            "intent": "Exercise the evaluation command", "references": "verified",
+            "relevance": "provisional", "tags": [], "judgements": judgements,
+            "notes": "Synthetic independent judgements"
+        })
+    };
+    serde_json::json!({
+        "format_version": 1,
+        "dataset_id": "synthetic-cli",
+        "dataset_version": "1.0.0",
+        "created": "2026-01-01",
+        "source": {
+            "site": "https://workshop.example", "observed_on": "2026-01-01",
+            "method": "original fixture", "licence_note": "synthetic records"
+        },
+        "modes": {"mode_independent": "Independent"},
+        "grades": {"1": "Supporting", "2": "Essential"},
+        "pages": [
+            page("Workshop", &["Tools", "Supplies"]),
+            page("Garden", &["Planting"]),
+            page("Orchard", &["Overview"]),
+        ],
+        "queries": [
+            query("q001", "hammers saws", &serde_json::json!([
+                {"page": "Workshop", "section": "Tools", "grade": 2}
+            ])),
+            query("q002", "seeds spring", &serde_json::json!([
+                {"page": "Garden", "section": "Planting", "grade": 2},
+                {"page": "Orchard", "section": null, "grade": 2}
+            ])),
+        ],
+        "retired_query_ids": []
+    })
+    .to_string()
+}
+
+fn eval_workspace() -> (Workspace, PathBuf) {
+    let workspace = Workspace::new();
+    let export = workspace.export(
+        "eval.xml",
+        &[
+            Page(1, "Workshop", 7, None, EVAL_WORKSHOP),
+            Page(2, "Garden", 3, None, EVAL_GARDEN),
+        ],
+    );
+    assert_eq!(workspace.import(&export).code, Some(0));
+    let dataset = workspace.directory.path().join("dataset.json");
+    fs::write(&dataset, eval_dataset()).expect("write dataset");
+    (workspace, dataset)
+}
+
+#[test]
+fn eval_scores_a_synthetic_dataset_and_lists_the_pages_to_request() {
+    let (workspace, dataset) = eval_workspace();
+    let dataset = dataset.to_str().expect("UTF-8 path");
+    let args = [
+        "wiki",
+        "eval",
+        "--dataset",
+        dataset,
+        "--corpus-kind",
+        "synthetic",
+    ];
+
+    let report = workspace.run_with_db(&args);
+    assert_eq!(report.code, Some(0), "stderr: {}", report.stderr);
+    assert!(
+        report.stdout.starts_with(
+            "Retrieval evaluation: synthetic-cli 1.0.0\nCorpus: synthetic, source Example Wiki"
+        ),
+        "{}",
+        report.stdout
+    );
+    assert!(
+        report.stdout.contains("Provisional, overall: 2 queries"),
+        "{}",
+        report.stdout
+    );
+    assert!(
+        report
+            .stdout
+            .contains("Essential targets available: 2 of 3 (page missing 1,"),
+        "{}",
+        report.stdout
+    );
+    assert!(report.stdout.contains("q001 1 hits;"), "{}", report.stdout);
+    assert_eq!(report.stderr, "");
+
+    let mut titles = args.to_vec();
+    titles.push("--missing-titles");
+    let missing = workspace.run_with_db(&titles);
+    assert_eq!(missing.code, Some(0), "stderr: {}", missing.stderr);
+    assert_eq!(missing.stdout, "Orchard\n");
+}
+
+#[test]
+fn eval_never_changes_the_database() {
+    let (workspace, dataset) = eval_workspace();
+    let before = fs::read(workspace.database()).expect("read database");
+    let run = workspace.run_with_db(&[
+        "wiki",
+        "eval",
+        "--dataset",
+        dataset.to_str().expect("UTF-8 path"),
+        "--corpus-kind",
+        "real",
+    ]);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    assert!(run.stdout.contains("Corpus: real,"), "{}", run.stdout);
+    assert_eq!(
+        fs::read(workspace.database()).expect("read database"),
+        before
+    );
+}
+
+#[test]
+fn eval_failures_and_usage_errors_are_reported_on_stderr() {
+    let (workspace, dataset) = eval_workspace();
+    let dataset = dataset.to_str().expect("UTF-8 path");
+
+    for (args, code) in [
+        (vec!["wiki", "eval", "--dataset", dataset], 2),
+        (vec!["wiki", "eval", "--corpus-kind", "real"], 2),
+        (
+            vec![
+                "wiki",
+                "eval",
+                "--dataset",
+                dataset,
+                "--corpus-kind",
+                "real",
+                "--k",
+                "0",
+            ],
+            2,
+        ),
+        (
+            vec![
+                "wiki",
+                "eval",
+                "--dataset",
+                dataset,
+                "--corpus-kind",
+                "real",
+                "--k",
+                "51",
+            ],
+            2,
+        ),
+    ] {
+        let run = workspace.run_with_db(&args);
+        assert_eq!(run.code, Some(code), "{args:?}: {}", run.stderr);
+        assert_eq!(run.stdout, "", "{args:?}");
+        assert!(!run.stderr.is_empty(), "{args:?}");
+    }
+
+    let missing = workspace.directory.path().join("absent.json");
+    let run = workspace.run_with_db(&[
+        "wiki",
+        "eval",
+        "--dataset",
+        missing.to_str().expect("UTF-8 path"),
+        "--corpus-kind",
+        "real",
+    ]);
+    assert_eq!(run.code, Some(1));
+    assert_eq!(run.stdout, "");
+    assert!(
+        run.stderr.contains("dataset file could not be read"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn eval_on_an_empty_database_file_fails_and_leaves_it_unchanged() {
+    let workspace = Workspace::new();
+    let dataset = workspace.directory.path().join("dataset.json");
+    fs::write(&dataset, eval_dataset()).expect("write dataset");
+    fs::write(workspace.database(), b"").expect("write file");
+    let run = workspace.run_with_db(&[
+        "wiki",
+        "eval",
+        "--dataset",
+        dataset.to_str().expect("UTF-8 path"),
+        "--corpus-kind",
+        "real",
+    ]);
+    assert_eq!(run.code, Some(1));
+    assert!(
+        run.stderr.contains("not the current version"),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(
+        fs::metadata(workspace.database())
+            .expect("file remains")
+            .len(),
+        0
+    );
+}

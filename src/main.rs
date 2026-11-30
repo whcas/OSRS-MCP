@@ -11,7 +11,7 @@ use clap::Parser;
 use osrs_mcp::BuildInfo;
 use osrs_mcp::wiki::commands::{self, CommandError};
 
-use osrs_mcp::cli::{self, Cli, Command, WikiCommand};
+use osrs_mcp::cli::{self, Cli, Command, EvalOutput, WikiCommand};
 
 /// Exit code for incorrect command-line usage, which is also what the parser
 /// reports for its own errors.
@@ -95,6 +95,19 @@ fn run_wiki(command: WikiCommand) -> ExitCode {
                 ExitCode::from(USAGE_ERROR)
             }
         },
+        WikiCommand::Eval(args) => {
+            let output = args.output();
+            match args.request() {
+                Ok(request) => finish(commands::evaluate(&request).map(|report| match output {
+                    EvalOutput::Report => cli::render::eval(&report),
+                    EvalOutput::MissingTitles => cli::render::missing_titles(&report),
+                })),
+                Err(error) => {
+                    let _ = writeln!(io::stderr().lock(), "osrs-mcp: {error}");
+                    ExitCode::from(USAGE_ERROR)
+                }
+            }
+        }
         WikiCommand::Page(args) => match commands::page(&args.request()) {
             Ok(report) => match cli::render::page(&report) {
                 Ok(text) => print(&text),
