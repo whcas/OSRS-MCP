@@ -19,12 +19,11 @@ use serde::{Deserialize, Serialize};
 
 use super::OsrsMcpServer;
 use super::export_output::{
-    ExportFailure, ObservationTime, bounded, bounded_name, failure_for, into_result,
-    oversized_snapshot,
+    ExportFailure, ObservationTime, Page, bounded, bounded_name, oversized_snapshot,
 };
 use crate::domain::ItemId;
 use crate::runelite::{
-    ContainerKind, ContainerRow, ContainerSnapshot, ContainerWarning, ExportReadError,
+    ContainerKind, ContainerRow, ContainerSnapshot, ContainerWarning, container_file_name,
 };
 
 /// Rows returned when `limit` is not given.
@@ -65,13 +64,6 @@ struct BankInput {
     item_ids: Option<Vec<u32>>,
 }
 
-/// A validated page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Page {
-    offset: usize,
-    limit: usize,
-}
-
 /// A validated request: which rows, then which page of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Query {
@@ -82,22 +74,9 @@ struct Query {
 
 impl BankInput {
     fn into_query(self) -> Result<Query, String> {
-        let limit = match self.limit {
-            None => DEFAULT_LIMIT,
-            Some(limit) => usize::try_from(limit)
-                .ok()
-                .filter(|limit| (1..=MAX_LIMIT).contains(limit))
-                .ok_or_else(|| format!("limit must be between 1 and {MAX_LIMIT}"))?,
-        };
-        let offset = self
-            .offset
-            .map_or(Ok(0), usize::try_from)
-            .map_err(|_| "offset is too large".to_owned())?;
+        let page = Page::from_arguments(self.offset, self.limit, DEFAULT_LIMIT, MAX_LIMIT)?;
         let item_ids = self.item_ids.map(distinct_item_ids).transpose()?;
-        Ok(Query {
-            page: Page { offset, limit },
-            item_ids,
-        })
+        Ok(Query { page, item_ids })
     }
 }
 
@@ -327,9 +306,12 @@ impl OsrsMcpServer {
         kind: ContainerKind,
         query: Query,
     ) -> Result<CallToolResult, ErrorData> {
-        let snapshot = self.read_snapshot(kind).await?;
-        // One clock sample, taken after the read, serves both `read_at` and the age.
-        into_result(snapshot.map(|snapshot| contents(&snapshot, &query, Timestamp::now())))
+        self.read_export(
+            container_file_name(kind),
+            move |source| source.read_container(kind),
+            |snapshot, read_at| contents(snapshot, &query, read_at),
+        )
+        .await
     }
 
     /// Reads one container and returns every row, or fails if the snapshot has
@@ -340,29 +322,13 @@ impl OsrsMcpServer {
         kind: ContainerKind,
         max_rows: usize,
     ) -> Result<CallToolResult, ErrorData> {
-        let snapshot = self.read_snapshot(kind).await?;
-        into_result(
-            snapshot.and_then(|snapshot| whole_contents(&snapshot, max_rows, Timestamp::now())),
+        self.read_export_checked(
+            container_file_name(kind),
+            move |source| source.read_container(kind),
+            |snapshot, read_at| whole_contents(snapshot, max_rows, read_at),
         )
+        .await
     }
-
-    /// Reads one container off the async executor. A read failure is the
-    /// fixed failure naming the container's file.
-    async fn read_snapshot(
-        &self,
-        kind: ContainerKind,
-    ) -> Result<Result<ContainerSnapshot, ExportFailure>, ErrorData> {
-        let source = self.export_source.clone();
-        let read = tokio::task::spawn_blocking(move || source.read_container(kind))
-            .await
-            .map_err(|_| ErrorData::internal_error("the export read task failed", None))?;
-        Ok(read.map_err(|error| container_failure(&error, kind)))
-    }
-}
-
-/// The fixed failure for `kind`, naming its file.
-fn container_failure(error: &ExportReadError, kind: ContainerKind) -> ExportFailure {
-    failure_for(error, crate::runelite::container_file_name(kind))
 }
 
 /// Builds the response for a snapshot returned in one piece: all of its rows,
@@ -373,7 +339,7 @@ fn whole_contents(
     read_at: Timestamp,
 ) -> Result<ContainerContents, ExportFailure> {
     if snapshot.rows().len() > max_rows {
-        let file = crate::runelite::container_file_name(snapshot.kind());
+        let file = container_file_name(snapshot.kind());
         return Err(oversized_snapshot(file, max_rows));
     }
     let query = Query {
@@ -393,18 +359,13 @@ fn contents(snapshot: &ContainerSnapshot, query: &Query, read_at: Timestamp) -> 
     // on a later page can never be reported as absent.
     let matching = matching_rows(snapshot.rows(), query.item_ids.as_deref());
     let page = query.page;
-    let shown: Vec<ContainerRowOutput> = matching
-        .iter()
-        .skip(page.offset)
-        .take(page.limit)
-        .map(|row| row_output(row))
-        .collect();
+    let (shown, truncated) = page.select(&matching, |row| row_output(row));
 
     ContainerContents {
         status: ContentsStatus::Ok,
         container: container_output(snapshot.kind()),
         observed: ObservationTime::new(snapshot.exported_at(), snapshot.plugin_version(), read_at),
-        truncated: page.offset.saturating_add(shown.len()) < matching.len(),
+        truncated,
         rows: shown,
         total_rows: matching.len(),
         snapshot_rows: snapshot.rows().len(),
@@ -472,9 +433,9 @@ const fn warning_output(warning: &ContainerWarning) -> ContainerWarningOutput {
 
 #[cfg(test)]
 mod tests {
-    use super::super::export_output::FailureStatus;
+    use super::super::export_output::{FailureStatus, failure_for};
     use super::*;
-    use crate::runelite::parse_container_export;
+    use crate::runelite::{ExportReadError, parse_container_export};
 
     const BANK: &[u8] = include_bytes!("../../tests/fixtures/runelite_export/bank.synthetic.json");
 
@@ -813,7 +774,10 @@ mod tests {
 
     #[test]
     fn failures_name_the_requested_file_and_never_a_path() {
-        let failure = container_failure(&ExportReadError::FileNotFound, ContainerKind::Bank);
+        let failure = failure_for(
+            &ExportReadError::FileNotFound,
+            container_file_name(ContainerKind::Bank),
+        );
 
         assert!(failure.message.contains("bank.json"), "{}", failure.message);
     }
@@ -842,7 +806,10 @@ mod tests {
 
     #[test]
     fn equipment_failures_name_the_equipment_file() {
-        let failure = container_failure(&ExportReadError::FileNotFound, ContainerKind::Equipment);
+        let failure = failure_for(
+            &ExportReadError::FileNotFound,
+            container_file_name(ContainerKind::Equipment),
+        );
 
         assert!(
             failure.message.contains("equipment.json"),
