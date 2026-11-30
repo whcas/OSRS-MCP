@@ -102,6 +102,15 @@ Read-only. Reads `quests.json` on each call. Input (all optional): `state` (`fin
 
 Failures use the same fixed statuses as `character_summary`, with messages naming `quests.json`.
 
+## The `inventory_contents` tool
+
+Read-only, no input. Reads `inventory.json` on each call and returns the same row shape, timing fields, warnings and failure statuses as `bank_contents`.
+
+- **Whole snapshot or failure, at most 28 rows.** The tool has no paging arguments, so it returns every row or none, like `equipment_contents`. It accepts **at most 28 rows** (`INVENTORY_SLOTS`, the size of the game's inventory). A file with more rows is `invalid_export` with `retryable: false` and a fixed message naming `inventory.json` and the bound; it is never returned as a page with `truncated: true`, which would leave rows with no way to be fetched. The shared container parser still accepts up to 4,096 rows; this bound is the tool's own. The bound counts rows, not slot values. In an accepted snapshot `truncated` is always false and `limit` is 28.
+- An observed empty inventory is `status: ok` with no rows. A missing `inventory.json` is `file_not_found`, never "empty inventory".
+- The exporter throttles inventory writes to one per five seconds and does not reschedule a dropped one, so the file can be one change behind the game. `exported_at` is the file's own time of last change; the tool does not claim to show the current inventory, and it is not guaranteed consistent with the bank or equipment files.
+- No prices, valuation or totals; no account name, world, session id, path or raw JSON.
+
 ## The `diary_status` tool
 
 Read-only. Reads `diaries.json` on each call. Input (all optional): `area` (exact area name, ignoring case), `tier` (`easy`, `medium`, `hard` or `elite`), `include_tasks` (default false; **allowed only together with `area`**), `offset` (matching areas to skip, default 0) and `limit` (1 to 64, default 25). There is no path or file input.
