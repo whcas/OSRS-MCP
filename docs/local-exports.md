@@ -80,7 +80,10 @@ Failures use the same fixed statuses as `character_summary`, with messages namin
 
 ## The `equipment_contents` tool
 
-Read-only, no input. Reads `equipment.json` on each call and returns the same row shape, timing fields, warnings and failure statuses as `bank_contents`, without paging (a character has at most 14 equipment slots; `slot` is the exporter's index, and a row outside the documented 0 to 13 range produces an `unknown_equipment_slot` warning with the row's position).
+Read-only, no input. Reads `equipment.json` on each call and returns the same row shape, timing fields, warnings and failure statuses as `bank_contents`, without paging (`slot` is the exporter's index, and a row outside the documented 0 to 13 range produces an `unknown_equipment_slot` warning with the row's position).
+
+- **Whole snapshot or failure.** The tool has no paging arguments, so it returns every row or none. It accepts **at most 64 rows** (`MAX_EQUIPMENT_ROWS`; a character has 14 known slots, so this leaves room for slots a future exporter adds). A file with more rows is `invalid_export` with `retryable: false` and a fixed message naming `equipment.json` and the bound; it is never returned as a page with `truncated: true`, which would leave rows with no way to be fetched. The shared container parser still accepts up to 4,096 rows; this bound is the tool's own.
+- **Rows, not slot values.** The bound counts rows. A small snapshot may use any slot index, including one this server does not know, and is returned as listed with an `unknown_equipment_slot` warning. In an accepted snapshot `truncated` is always false and `limit` is the 64-row bound. Warnings are bounded separately (64 are returned): a snapshot of 64 unfamiliar slots whose `item_count` is also wrong has 65 warnings, so it returns all 64 rows with `warning_count: 65`, 64 warnings and `warnings_truncated: true`.
 
 - An observed empty equipment file is `status: ok` with no rows, which is a valid state. A missing `equipment.json` is `file_not_found`, never "nothing equipped".
 - Equipment is a separate observation with its own `exported_at`; it is not guaranteed consistent with the bank or inventory files.
