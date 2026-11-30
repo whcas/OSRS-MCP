@@ -895,7 +895,10 @@ mod tests {
 
     #[test]
     fn inventory_failures_name_the_inventory_file() {
-        let failure = container_failure(&ExportReadError::FileNotFound, ContainerKind::Inventory);
+        let failure = failure_for(
+            &ExportReadError::FileNotFound,
+            container_file_name(ContainerKind::Inventory),
+        );
 
         assert!(
             failure.message.contains("inventory.json"),
