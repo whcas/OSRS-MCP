@@ -20,12 +20,10 @@ use serde::{Deserialize, Serialize};
 
 use super::OsrsMcpServer;
 use super::containers::ContentsStatus;
-use super::export_output::{
-    ExportFailure, ObservationTime, bounded, bounded_name_to, failure_for, into_result,
-};
+use super::export_output::{ObservationTime, Page, bounded, bounded_name_to};
 use crate::runelite::{
     DIARY_FILE_NAME, DiaryArea, DiaryProgress, DiaryTask, DiaryTier, DiaryTierProgress,
-    DiaryWarning, ExportReadError,
+    DiaryWarning, LocalExportSource,
 };
 
 /// Areas returned when `limit` is not given.
@@ -91,8 +89,7 @@ struct Query {
     area: Option<String>,
     tier: Option<DiaryTierOutput>,
     include_tasks: bool,
-    offset: usize,
-    limit: usize,
+    page: Page,
 }
 
 impl DiaryStatusInput {
@@ -110,23 +107,12 @@ impl DiaryStatusInput {
         if include_tasks && area.is_none() {
             return Err("include_tasks requires area".to_owned());
         }
-        let limit = match self.limit {
-            None => DEFAULT_LIMIT,
-            Some(limit) => usize::try_from(limit)
-                .ok()
-                .filter(|limit| (1..=MAX_LIMIT).contains(limit))
-                .ok_or_else(|| format!("limit must be between 1 and {MAX_LIMIT}"))?,
-        };
-        let offset = self
-            .offset
-            .map_or(Ok(0), usize::try_from)
-            .map_err(|_| "offset is too large".to_owned())?;
+        let page = Page::from_arguments(self.offset, self.limit, DEFAULT_LIMIT, MAX_LIMIT)?;
         Ok(Query {
             area,
             tier: self.tier,
             include_tasks,
-            offset,
-            limit,
+            page,
         })
     }
 }
@@ -286,23 +272,13 @@ impl OsrsMcpServer {
             .into_query()
             .map_err(|message| ErrorData::invalid_params(message, None))?;
 
-        // The read is blocking file I/O, so it stays off the async executor.
-        let source = self.export_source.clone();
-        let read = tokio::task::spawn_blocking(move || source.read_diaries())
-            .await
-            .map_err(|_| ErrorData::internal_error("the export read task failed", None))?;
-
-        // One clock sample, taken after the read, serves both `read_at` and the age.
-        let outcome = read
-            .map(|progress| diary_status(&progress, &query, Timestamp::now()))
-            .map_err(|error| diary_failure(&error));
-        into_result(outcome)
+        self.read_export(
+            DIARY_FILE_NAME,
+            LocalExportSource::read_diaries,
+            |progress, read_at| diary_status(progress, &query, read_at),
+        )
+        .await
     }
-}
-
-/// The fixed failure for `diaries.json`.
-fn diary_failure(error: &ExportReadError) -> ExportFailure {
-    failure_for(error, DIARY_FILE_NAME)
 }
 
 /// Builds the response for a parsed export, read at `read_at`.
@@ -313,12 +289,9 @@ fn diary_status(progress: &DiaryProgress, query: &Query, read_at: Timestamp) -> 
         .iter()
         .filter(|(name, area)| matches_filters(name, area, query))
         .collect();
-    let shown: Vec<DiaryAreaOutput> = matching
-        .iter()
-        .skip(query.offset)
-        .take(query.limit)
-        .map(|(name, area)| area_output(name, area, query))
-        .collect();
+    let (shown, truncated) = query
+        .page
+        .select(&matching, |(name, area)| area_output(name, area, query));
     let area_names: Vec<&String> = progress.areas().keys().collect();
     let (warnings, warning_count) = bounded(progress.warnings(), MAX_WARNINGS, |warning| {
         warning_output(*warning, &area_names)
@@ -328,11 +301,11 @@ fn diary_status(progress: &DiaryProgress, query: &Query, read_at: Timestamp) -> 
         status: ContentsStatus::Ok,
         observed: ObservationTime::new(progress.exported_at(), progress.plugin_version(), read_at),
         counts: counts(progress),
-        truncated: query.offset.saturating_add(shown.len()) < matching.len(),
+        truncated,
         areas: shown,
         matched: matching.len(),
-        offset: query.offset,
-        limit: query.limit,
+        offset: query.page.offset,
+        limit: query.page.limit,
         warnings_truncated: warning_count > warnings.len(),
         warnings,
         warning_count,
@@ -447,8 +420,9 @@ fn warning_output(warning: DiaryWarning, area_names: &[&String]) -> DiaryWarning
 
 #[cfg(test)]
 mod tests {
+    use super::super::export_output::failure_for;
     use super::*;
-    use crate::runelite::parse_diary_export;
+    use crate::runelite::{ExportReadError, parse_diary_export};
 
     fn ts(text: &str) -> Timestamp {
         text.parse().unwrap()
@@ -479,8 +453,10 @@ mod tests {
             area: None,
             tier: None,
             include_tasks: false,
-            offset: 0,
-            limit: DEFAULT_LIMIT,
+            page: Page {
+                offset: 0,
+                limit: DEFAULT_LIMIT,
+            },
         }
     }
 
@@ -589,8 +565,7 @@ mod tests {
     fn areas_are_filtered_before_paging() {
         let easy = |offset, limit| Query {
             tier: Some(DiaryTierOutput::Easy),
-            offset,
-            limit,
+            page: Page { offset, limit },
             ..query()
         };
 
@@ -722,7 +697,7 @@ mod tests {
 
     #[test]
     fn failures_name_diaries_json_and_never_a_path() {
-        let failure = diary_failure(&ExportReadError::FileNotFound);
+        let failure = failure_for(&ExportReadError::FileNotFound, DIARY_FILE_NAME);
 
         assert!(
             failure.message.contains("diaries.json"),
