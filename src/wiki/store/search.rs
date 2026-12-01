@@ -38,6 +38,14 @@ pub const MAX_QUERY_TERMS: usize = 16;
 pub const MAX_RESULTS: usize = 50;
 /// The most content words a broadened search matches.
 pub const MAX_BROADENED_TERMS: usize = 8;
+/// The most hits a broadened search returns, whatever the query's limit.
+///
+/// Five, not ten, because on the real-corpus trial `q027` ("what happens to my
+/// character when I die on a hardcore world") had both of its judged sections
+/// (`Hardcore Worlds > Death > Reset` and `Death > Transfer`) at ranks 4 and 5,
+/// and cap 3 lost them; cap 5 kept all but one grade-2 section of cap 10 at
+/// about half the bytes. A measured choice on 18 queries, not a tuned optimum.
+pub const MAX_BROADENED_HITS: usize = 5;
 
 /// Function and question words that carry no topic. A broadened search drops
 /// them so a match on "the" or "how" cannot stand in for the topic.
@@ -217,8 +225,8 @@ impl Store {
 
     /// Like [`Store::search`], but when strict matching finds nothing and the
     /// query has content words, retries once matching any of them (at most
-    /// [`MAX_BROADENED_TERMS`], stopwords dropped), ordered by the same `bm25`
-    /// rank. A strict match is returned unchanged, so a query that already had
+    /// [`MAX_BROADENED_TERMS`], stopwords dropped, at most [`MAX_BROADENED_HITS`]
+    /// hits), ordered by the same `bm25` rank. A strict match is returned unchanged, so a query that already had
     /// hits keeps its results and order.
     ///
     /// # Errors
@@ -235,7 +243,7 @@ impl Store {
         }
         match &query.broadened {
             Some(expression) => Ok((
-                self.search_expression(source, expression, query.limit)?,
+                self.search_expression(source, expression, query.limit.min(MAX_BROADENED_HITS))?,
                 Matching::AnyContentWord,
             )),
             None => Ok((strict, Matching::AllWords)),

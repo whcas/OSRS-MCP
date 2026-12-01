@@ -33,8 +33,8 @@ pub use sections::{
     SectionId, SectionPath, prepare,
 };
 pub use store::{
-    ImportSession, ImportSummary, InvalidSearch, MAX_BROADENED_TERMS, MAX_QUERY_BYTES,
-    MAX_QUERY_TERMS, MAX_RESULTS, Matching, Operation, PageOutcome, Resolution, SearchHit,
-    SearchQuery, Store, StoreError, StoredChunk, StoredPage, TitleMatch,
+    ImportSession, ImportSummary, InvalidSearch, MAX_BROADENED_HITS, MAX_BROADENED_TERMS,
+    MAX_QUERY_BYTES, MAX_QUERY_TERMS, MAX_RESULTS, Matching, Operation, PageOutcome, Resolution,
+    SearchHit, SearchQuery, Store, StoreError, StoredChunk, StoredPage, TitleMatch,
 };
 pub use timestamp::{InvalidTimestamp, RevisionTimestamp};

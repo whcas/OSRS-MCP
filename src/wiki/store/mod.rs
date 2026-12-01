@@ -63,8 +63,8 @@ pub use error::{Operation, StoreError};
 use lookup::title_key;
 pub use lookup::{Resolution, TitleMatch};
 pub use search::{
-    InvalidSearch, MAX_BROADENED_TERMS, MAX_QUERY_BYTES, MAX_QUERY_TERMS, MAX_RESULTS, Matching,
-    SearchHit, SearchQuery,
+    InvalidSearch, MAX_BROADENED_HITS, MAX_BROADENED_TERMS, MAX_QUERY_BYTES, MAX_QUERY_TERMS,
+    MAX_RESULTS, Matching, SearchHit, SearchQuery,
 };
 
 /// Separates the entries of a list stored in one text column. None of the
@@ -1181,6 +1181,28 @@ mod tests {
         assert!(
             none.is_empty(),
             "a query of only stopwords has nothing to broaden"
+        );
+    }
+
+    #[test]
+    fn a_broadened_search_returns_at_most_its_own_cap() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        let pages: Vec<_> = (0..MAX_BROADENED_HITS as u64 + 3)
+            .map(|number| page(30 + number, 300 + number, "dragons roam here"))
+            .collect();
+        import(&mut store, &fixture.source, &pages);
+        let query = SearchQuery::new("lava dragons", 10).unwrap();
+
+        let (hits, matching) = store.search_broadening(&fixture.source, &query).unwrap();
+
+        assert_eq!(matching, Matching::AnyContentWord);
+        assert_eq!(hits.len(), MAX_BROADENED_HITS);
+        let strict = SearchQuery::new("dragons roam", 10).unwrap();
+        assert_eq!(
+            store.search(&fixture.source, &strict).unwrap().len(),
+            MAX_BROADENED_HITS + 3,
+            "strict search keeps the caller's limit"
         );
     }
 
