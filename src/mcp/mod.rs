@@ -22,6 +22,7 @@ mod quests;
 #[cfg(test)]
 mod test_support;
 mod wiki;
+mod wiki_page;
 
 use std::sync::Arc;
 
@@ -57,6 +58,10 @@ pub use wiki::{
     ChunkKindOutput, CitationOutput, ExcerptsOutput, LicenceOutput, LossOutput, WikiFailure,
     WikiFailureStatus, WikiHitOutput, WikiOk, WikiSearch, WikiSourceOutput, WikiSourceStatus,
     WikiStatus,
+};
+pub use wiki_page::{
+    PageChunkOutput, RESPONSE_BUDGET_BYTES as WIKI_PAGE_RESPONSE_BUDGET_BYTES, SectionOutlineEntry,
+    SelectionOutput, WikiPage,
 };
 
 /// A failed `character_summary` call; the failure shape is shared by all
@@ -108,7 +113,8 @@ impl OsrsMcpServer {
                 + Self::market_router()
                 + Self::prices_router()
                 + Self::profit_router()
-                + Self::wiki_router(),
+                + Self::wiki_router()
+                + Self::wiki_page_router(),
             market,
             export_source: LocalExportSource::unconfigured(),
             wiki_source: LocalWikiSource::unconfigured(),
