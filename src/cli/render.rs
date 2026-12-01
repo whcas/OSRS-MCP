@@ -52,7 +52,7 @@ pub fn search(report: &SearchReport) -> String {
     }
     let mut text = String::new();
     if report.matching == Matching::AnyContentWord {
-        text.push_str("No hit matched every word; showing hits that match any content word.\n");
+        text.push_str("No hit matched every word; showing hits that match any content word, one chunk per section.\n");
     }
     for (index, hit) in report.hits.iter().enumerate() {
         let _ = write!(text, "{}. ", index + 1);

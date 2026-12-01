@@ -63,8 +63,8 @@ pub use error::{Operation, StoreError};
 use lookup::title_key;
 pub use lookup::{Resolution, TitleMatch};
 pub use search::{
-    InvalidSearch, MAX_BROADENED_HITS, MAX_BROADENED_TERMS, MAX_QUERY_BYTES, MAX_QUERY_TERMS,
-    MAX_RESULTS, Matching, SearchHit, SearchQuery,
+    InvalidSearch, MAX_BROADENED_CANDIDATES, MAX_BROADENED_HITS, MAX_BROADENED_TERMS,
+    MAX_QUERY_BYTES, MAX_QUERY_TERMS, MAX_RESULTS, Matching, SearchHit, SearchQuery,
 };
 
 /// Separates the entries of a list stored in one text column. None of the
@@ -1203,6 +1203,118 @@ mod tests {
             store.search(&fixture.source, &strict).unwrap().len(),
             MAX_BROADENED_HITS + 3,
             "strict search keeps the caller's limit"
+        );
+    }
+
+    fn repeated(words: &str, bytes: usize) -> String {
+        let mut text = String::new();
+        while text.len() < bytes {
+            text.push_str(words);
+            text.push(' ');
+        }
+        text
+    }
+
+    #[test]
+    fn repeated_chunks_of_one_section_cannot_crowd_out_a_relevant_section() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        let crowd: Vec<String> = (0..12).map(|_| repeated("protect spells", 900)).collect();
+        let text = format!(
+            "== Monsters ==\n{}\n== Rules ==\nProtect and spells conflict, so only one is active.",
+            crowd.join("\n\n")
+        );
+        import(&mut store, &fixture.source, &[page(40, 400, &text)]);
+
+        // The precondition: ranked alone, one section fills every place.
+        let ranked = store
+            .search(
+                &fixture.source,
+                &SearchQuery::new("protect spells", MAX_BROADENED_HITS).unwrap(),
+            )
+            .unwrap();
+        assert!(
+            ranked
+                .iter()
+                .all(|hit| hit.chunk.section_path == ["Monsters"]),
+            "the crowded section takes every place of a plain top {MAX_BROADENED_HITS}"
+        );
+
+        // "interact" is on no page, so the strict search is empty and the
+        // broadened search runs.
+        let query = SearchQuery::new("how do protect spells interact", 10).unwrap();
+        let (hits, matching) = store.search_broadening(&fixture.source, &query).unwrap();
+
+        assert_eq!(matching, Matching::AnyContentWord);
+        let sections: Vec<_> = hits
+            .iter()
+            .map(|hit| hit.chunk.section_path.join(" > "))
+            .collect();
+        assert_eq!(sections.len(), 2, "{sections:?}");
+        assert!(sections.contains(&"Rules".to_owned()), "{sections:?}");
+        assert!(sections.contains(&"Monsters".to_owned()), "{sections:?}");
+    }
+
+    #[test]
+    fn a_page_is_diversified_by_section_path_not_by_heading_text_alone() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        let pages = [
+            page(41, 410, "== Notes ==\ndragons roam here"),
+            page(42, 420, "== Notes ==\ndragons roam there"),
+        ];
+        import(&mut store, &fixture.source, &pages);
+
+        let (hits, _) = store
+            .search_broadening(
+                &fixture.source,
+                &SearchQuery::new("absent dragons", 10).unwrap(),
+            )
+            .unwrap();
+
+        assert_eq!(
+            titles(&hits).len(),
+            2,
+            "same heading on two pages keeps both"
+        );
+    }
+
+    /// The cost of keeping one chunk per section: when two chunks share a
+    /// heading and only the lower-ranked one holds the fact, the client gets
+    /// the higher-ranked one and never sees the fact. A later strict search for
+    /// a word of the fact still finds it.
+    #[test]
+    fn the_lower_ranked_chunk_of_a_section_with_the_fact_is_not_returned() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        let text = format!(
+            "== Table ==\n{}\n\nThe code AJR leads to Rellekka. {}",
+            repeated("code destination", 1900),
+            repeated("filler words", 1400)
+        );
+        import(&mut store, &fixture.source, &[page(43, 430, &text)]);
+        let stored = store
+            .chunks(&fixture.source, PageId::new(43).unwrap())
+            .unwrap();
+        assert_eq!(stored.len(), 2, "one section, two chunks");
+        assert!(stored[1].text.contains("Rellekka") && !stored[0].text.contains("Rellekka"));
+
+        // "sorted" is on no page, so the strict search is empty.
+        let query = SearchQuery::new("which code destination sorted", 10).unwrap();
+        let (hits, matching) = store.search_broadening(&fixture.source, &query).unwrap();
+
+        assert_eq!(matching, Matching::AnyContentWord);
+        assert_eq!(hits.len(), 1);
+        assert!(
+            !hits[0].chunk.text.contains("Rellekka"),
+            "the client never sees the fact"
+        );
+        let strict = store
+            .search(&fixture.source, &SearchQuery::new("rellekka", 10).unwrap())
+            .unwrap();
+        assert!(
+            strict[0].chunk.text.contains("Rellekka"),
+            "a follow-up strict search finds it"
         );
     }
 
