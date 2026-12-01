@@ -456,3 +456,61 @@ fn an_unconfigured_or_missing_queue_is_a_failure_that_creates_nothing() {
     missing.finish();
     assert!(!queue.exists(), "reading never creates the queue file");
 }
+
+#[test]
+fn awkward_titles_and_notes_keep_the_listing_inside_its_size_bound_and_in_order() {
+    const BUDGET: usize = 64_000;
+    let directory = TempDir::new().unwrap();
+    let database = import(directory.path());
+    let queue = directory.path().join("queue.sqlite");
+
+    // Multibyte characters, quotes and backslashes: all valid, and all grow
+    // when JSON-escaped, which the text copy of the result does twice.
+    let title = |number: usize| format!("\"Q{number:02}\" {}", "😀".repeat(55));
+    let note = |tag: &str| format!("{tag}\"\\é😀{}", "\"\\😀é".repeat(30));
+    let titles: Vec<String> = (1..=30).map(title).collect();
+    for tag in ["a", "b"] {
+        let reason = note(tag);
+        let mut args = vec!["add"];
+        args.extend(titles.iter().map(String::as_str));
+        args.extend(["--reason", reason.as_str()]);
+        queue_cli(&args, &queue, &database);
+    }
+    // The most urgent page is the last title alphabetically.
+    let urgent = title(99);
+    queue_cli(
+        &["add", &urgent, "--reason", "urgent", "--priority", "9"],
+        &queue,
+        &database,
+    );
+
+    let mut server = Server::start_with_queue(&database, &queue, None);
+    server.initialise();
+    let (line, listing) = server.call(2, "wiki_requests", &json!({"limit": 25}));
+
+    assert!(line.len() <= BUDGET, "{} bytes on the wire", line.len());
+    assert_eq!(listing["outstanding_total"], 31);
+    let returned = listing["returned"].as_u64().unwrap();
+    assert!((1..=25).contains(&returned), "{returned}");
+    assert_eq!(listing["truncated"], true, "31 pages wait");
+    assert_eq!(
+        listing["cut_for_size"],
+        returned < 25,
+        "cut for size exactly when fewer than the limit came back"
+    );
+
+    // Priority order, and every title complete in both forms.
+    let mut expected = vec![urgent];
+    expected.extend(titles.iter().cloned());
+    expected.truncate(usize::try_from(returned).unwrap());
+    let shown: Vec<&str> = listing["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|page| page["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(shown, expected);
+    let pasted: Vec<&str> = listing["paste_text"].as_str().unwrap().lines().collect();
+    assert_eq!(pasted, expected);
+    server.finish();
+}

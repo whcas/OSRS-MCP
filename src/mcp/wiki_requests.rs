@@ -26,6 +26,7 @@ use super::wiki::{
     MAX_SITE_CHARS, MAX_TITLE_CHARS, WikiFailure, WikiFailureStatus, WikiOk, WikiSourceOutput,
     into_wiki_result, source_output,
 };
+use super::wiki_page::{RESPONSE_BUDGET_BYTES, RESULT_WRAPPER_BYTES, wire_len};
 use crate::wiki::queue_commands::{
     self, ExportEntry, ExportKind, ExportTitles, QueueCommandError, ReadRequest,
 };
@@ -33,8 +34,9 @@ use crate::wiki::request_store::RequestStoreError;
 
 /// Pages returned when `limit` is not given.
 const DEFAULT_LIMIT: usize = 20;
-/// Most pages one call returns. With the other bounds below, a result stays
-/// well inside the 64,000-byte wire budget the other Wiki tools keep.
+/// Most pages one call returns. The response is also held to the wire budget
+/// the other Wiki tools keep ([`RESPONSE_BUDGET_BYTES`]): fewer pages come back
+/// if the next one would not fit.
 const MAX_LIMIT: usize = 25;
 /// Most reasons shown per page.
 const MAX_REASONS: usize = 2;
@@ -148,6 +150,10 @@ pub struct WikiRequests {
     /// True if `outstanding_total` is more than `returned`: the list is cut,
     /// and the rest are less urgent than those shown.
     pub truncated: bool,
+    /// True if the list was cut short of `limit` because the next page would
+    /// have made the response too large (64,000 bytes on the wire, counting
+    /// both copies of the result). Titles are never cut.
+    pub cut_for_size: bool,
     /// The returned titles, one per line, and nothing else, ready to paste
     /// into `Special:Export`. Empty when no page is waiting.
     pub paste_text: String,
@@ -260,14 +266,13 @@ fn queue_failure(error: &QueueCommandError) -> WikiFailure {
     }
 }
 
+/// Builds the response from the most urgent pages that fit. The first page
+/// always goes in; each further one is measured as a client receives it (the
+/// JSON as structured content and again as the escaped text copy) and left out,
+/// with all that follow, if it would pass the budget.
 fn requests_output(export: &ExportTitles, limit: usize) -> WikiRequests {
     let outstanding_total = export.entries.len();
-    let shown = &export.entries[..outstanding_total.min(limit)];
-    let pages: Vec<ExportPageOutput> = shown
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| page_output(index + 1, entry))
-        .collect();
+    let candidates = outstanding_total.min(limit);
     let queue_state = if outstanding_total > 0 {
         QueueStateOutput::Outstanding
     } else if export.requests_on_file > 0 {
@@ -275,19 +280,39 @@ fn requests_output(export: &ExportTitles, limit: usize) -> WikiRequests {
     } else {
         QueueStateOutput::NoRequests
     };
-    WikiRequests {
+    let mut output = WikiRequests {
         status: WikiOk::Ok,
         untrusted_note: UNTRUSTED_NOTE.to_owned(),
         source: source_output(&export.source),
         queue_state,
         outstanding_total,
-        returned: pages.len(),
+        returned: 0,
         limit,
-        truncated: outstanding_total > pages.len(),
-        paste_text: paste_text(&pages),
-        pages,
+        truncated: outstanding_total > 0,
+        cut_for_size: false,
+        paste_text: String::new(),
+        pages: Vec::new(),
         next_steps: NEXT_STEPS.to_owned(),
+    };
+    for (index, entry) in export.entries.iter().take(candidates).enumerate() {
+        let mut next = output.clone();
+        next.pages.push(page_output(index + 1, entry));
+        settle(&mut next);
+        let too_large = wire_len(&next) + RESULT_WRAPPER_BYTES > RESPONSE_BUDGET_BYTES;
+        if index > 0 && too_large {
+            break;
+        }
+        output = next;
     }
+    output.cut_for_size = output.pages.len() < candidates;
+    output
+}
+
+/// Brings the counts and the paste-ready text in line with `pages`.
+fn settle(output: &mut WikiRequests) {
+    output.returned = output.pages.len();
+    output.truncated = output.outstanding_total > output.returned;
+    output.paste_text = paste_text(&output.pages);
 }
 
 /// The titles, one per line and nothing else.
@@ -416,28 +441,104 @@ mod tests {
         );
     }
 
+    /// The most awkward values the queue accepts: multibyte characters and the
+    /// quotes and backslashes that JSON escapes (twice, in the text copy).
+    fn awkward_entry(number: usize) -> ExportEntry {
+        // 4-byte characters keep a title at its 255-byte limit; a reason of
+        // 128 of them is 512 bytes.
+        let title = format!("\"Q{number:02}\" {}", "😀".repeat(55));
+        let reason = |tag: &str| format!("{tag}\"\\é😀{}", "\"\\😀é".repeat(30));
+        ExportEntry {
+            title: RequestTitle::parse(&title).unwrap(),
+            priority: 255 - u8::try_from(number).unwrap(),
+            kind: ExportKind::NewerRevision,
+            requested_as: (0..4)
+                .map(|alias| {
+                    RequestTitle::parse(&format!("\"A{alias}\" {}", "😀".repeat(55))).unwrap()
+                })
+                .collect(),
+            reasons: vec![reason("a"), reason("b"), reason("c")],
+        }
+    }
+
+    /// The JSON-RPC line a client receives for a successful result: the result
+    /// as structured content and as the escaped text copy, in an envelope.
+    fn wire_line(output: &WikiRequests) -> String {
+        let result = into_wiki_result(Ok(output.clone())).unwrap();
+        serde_json::to_string(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 18_446_744_073_709_551_615_u64,
+            "result": result,
+        }))
+        .unwrap()
+    }
+
     #[test]
-    fn the_largest_result_stays_inside_the_wire_budget() {
-        let long_title = format!("Pickaxe {}", "é".repeat(120));
-        let entries: Vec<ExportEntry> = (0..25)
-            .map(|index| {
-                let mut entry = entry(&format!("{long_title}{index}"), 255);
-                entry.requested_as = (0..8)
-                    .map(|alias| {
-                        RequestTitle::parse(&format!("{}{alias}", "a".repeat(250))).unwrap()
-                    })
-                    .collect();
-                entry.reasons = (0..8)
-                    .map(|reason| format!("{}{reason}", "r".repeat(500)))
-                    .collect();
-                entry
-            })
+    fn multibyte_and_escaped_text_never_pushes_the_result_past_the_budget() {
+        let entries: Vec<ExportEntry> = (0..25).map(awkward_entry).collect();
+        let export = export(entries.clone(), 1_000);
+        let result = requests_output(&export, MAX_LIMIT);
+
+        let line = wire_line(&result);
+        assert!(
+            line.len() <= RESPONSE_BUDGET_BYTES,
+            "{} bytes on the wire",
+            line.len()
+        );
+        // Both copies really are in what was measured.
+        assert_eq!(
+            line.matches("Q00").count(),
+            4,
+            "title in pages and paste_text, twice"
+        );
+
+        // The pages that fit are the most urgent ones, in order and whole.
+        assert!(result.cut_for_size);
+        assert!(result.truncated);
+        assert!((1..25).contains(&result.returned), "{}", result.returned);
+        assert_eq!(result.outstanding_total, 25);
+        assert_eq!(result.pages.len(), result.returned);
+        let expected: Vec<String> = entries
+            .iter()
+            .take(result.returned)
+            .map(|entry| entry.title.as_str().to_owned())
             .collect();
-        let result = requests_output(&export(entries, 1_000), 25);
-        let json = serde_json::to_string(&result).unwrap();
-        // The client receives the JSON as structured content and again as an
-        // escaped text copy.
-        let wire = json.len() + serde_json::to_string(&json).unwrap().len() + 1_000;
-        assert!(wire < 64_000, "{wire} bytes");
+        let shown: Vec<String> = result.pages.iter().map(|page| page.title.clone()).collect();
+        assert_eq!(shown, expected, "priority order, titles complete");
+        let pasted: Vec<&str> = result.paste_text.lines().collect();
+        assert_eq!(pasted, expected, "paste_text is exactly those titles");
+        assert!(result.paste_text.ends_with('\n'));
+
+        // One more page would not have fit.
+        let mut grown = result.clone();
+        grown
+            .pages
+            .push(page_output(result.returned + 1, &entries[result.returned]));
+        settle(&mut grown);
+        assert!(wire_len(&grown) + RESULT_WRAPPER_BYTES > RESPONSE_BUDGET_BYTES);
+    }
+
+    #[test]
+    fn a_result_that_fits_is_not_cut_for_size() {
+        let export = export(
+            (0..25).map(|n| entry(&format!("Page {n:02}"), 0)).collect(),
+            25,
+        );
+        let result = requests_output(&export, MAX_LIMIT);
+        assert_eq!(result.returned, 25);
+        assert!(!result.cut_for_size && !result.truncated);
+
+        let capped = requests_output(&export, 10);
+        assert_eq!(capped.returned, 10);
+        assert!(capped.truncated, "cut by the limit");
+        assert!(!capped.cut_for_size, "not by size");
+    }
+
+    #[test]
+    fn the_first_page_always_comes_back() {
+        let one = requests_output(&export(vec![awkward_entry(0)], 1), 1);
+        assert_eq!(one.returned, 1);
+        assert!(!one.truncated);
+        assert!(wire_line(&one).len() <= RESPONSE_BUDGET_BYTES);
     }
 }
