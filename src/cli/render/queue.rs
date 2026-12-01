@@ -121,9 +121,17 @@ fn status(status: &RequestStatus) -> String {
         RequestStatus::RefreshRequested(revision) => {
             format!("newer than revision {revision} requested")
         }
-        RequestStatus::UnresolvedTarget { target, .. } => {
-            format!("redirect destination {} is not imported", quoted(target))
-        }
+        RequestStatus::UnresolvedTarget {
+            target,
+            newer_than: None,
+        } => format!("redirect destination {} is not imported", quoted(target)),
+        RequestStatus::UnresolvedTarget {
+            target,
+            newer_than: Some(revision),
+        } => format!(
+            "redirect destination {} must be newer than revision {revision}",
+            quoted(target)
+        ),
     }
 }
 
@@ -246,6 +254,17 @@ mod tests {
         assert_eq!(
             status(&RequestStatus::RefreshRequested(revision(7))),
             "newer than revision 7 requested"
+        );
+    }
+
+    #[test]
+    fn a_refreshed_alias_names_its_destination_and_the_revision_to_beat() {
+        assert_eq!(
+            status(&RequestStatus::UnresolvedTarget {
+                target: title("Target"),
+                newer_than: Some(revision(10)),
+            }),
+            "redirect destination \"Target\" must be newer than revision 10"
         );
     }
 

@@ -187,26 +187,38 @@ pub fn add(request: &AddRequest) -> Result<QueueChange, QueueCommandError> {
     Ok(QueueChange { source, titles })
 }
 
-/// Requests a newer revision of a page that is already imported.
+/// Requests a newer revision of a page that is already imported, creating the
+/// queue file if this is its first request.
 ///
-/// The imported revision, or the revision of the page a redirect leads to, is
-/// the baseline: only a strictly newer import satisfies the request.
+/// The imported revision is the baseline: only a strictly newer import
+/// satisfies the request. A title that is a redirect asks for the page it leads
+/// to, since that is where the newer revision would come from; the request
+/// stays under the title given, and [`export_titles`] lists the destination.
 ///
 /// # Errors
 ///
-/// Fails if the title does not resolve to an imported page, the queue does not
-/// exist, or anything [`add`] can fail on.
+/// Fails if the title does not resolve to an imported page, or anything
+/// [`add`] can fail on. Nothing is created in that case.
 pub fn refresh(request: &RefreshRequest) -> Result<QueueChange, QueueCommandError> {
     let title = RequestTitle::parse(&request.title)?;
     let (corpus, source) = open_corpus(&request.target.corpus)?;
-    let Resolution::Found { page, .. } = corpus.resolve(&source, title.as_str())? else {
+    let Resolution::Found { page, redirects } = corpus.resolve(&source, title.as_str())? else {
         return Err(QueueCommandError::NothingToRefresh);
     };
     let known = page.revision.as_non_zero();
-    let mut store = open_for_update(&request.target.queue)?;
+    let destination = if redirects.is_empty() {
+        None
+    } else {
+        Some(RequestTitle::parse(page.title.as_str())?)
+    };
+    let mut store = RequestStore::open(&request.target.queue)?;
     let Motive { reason, priority } = &request.motive;
     store.update(&source, |queue| {
-        queue.request_refresh(title.clone(), reason, *priority, known)
+        queue.request_refresh(title.clone(), reason, *priority, known)?;
+        // The baseline carries over: the request is now for the destination.
+        destination.map_or(Ok(()), |destination| {
+            queue.mark_unresolved(&title, destination)
+        })
     })?;
     Ok(QueueChange {
         source,
@@ -806,6 +818,15 @@ mod tests {
         workspace.add(&["Hatchet"], "tool", None).unwrap();
         reconcile(&workspace.read()).unwrap();
         workspace.refresh("Hatchet").unwrap();
+        assert_eq!(
+            workspace.to_export(),
+            ["Axe"],
+            "a refresh of an alias exports the page it leads to"
+        );
+        assert_eq!(
+            workspace.listed(false),
+            [("Hatchet".to_owned(), 0, "unresolved Axe".to_owned())]
+        );
 
         // The redirect page itself is newer, but the destination is what counts.
         workspace.import(&[Page(2, "Hatchet", 99, Some("Axe"))]);
@@ -815,7 +836,39 @@ mod tests {
     }
 
     #[test]
-    fn a_refresh_needs_an_imported_page_and_an_existing_queue() {
+    fn a_first_request_refreshing_an_alias_asks_for_the_destination() {
+        let workspace = Workspace::with_pages(&[
+            Page(1, "Target", 10, None),
+            Page(2, "Alias", 20, Some("Target")),
+        ]);
+        workspace.refresh("alias").unwrap();
+        assert_eq!(workspace.to_export(), ["Target"]);
+
+        // Importing the alias alone does not help; a newer target does.
+        workspace.import(&[Page(2, "Alias", 21, Some("Target"))]);
+        let alias_only = reconcile(&workspace.read()).unwrap();
+        assert_eq!(alias_only.satisfied, []);
+        assert_eq!(alias_only.still_to_export, 1);
+        assert_eq!(workspace.to_export(), ["Target"]);
+
+        workspace.import(&[Page(1, "Target", 10, None)]);
+        assert_eq!(
+            reconcile(&workspace.read()).unwrap().satisfied,
+            [],
+            "same revision"
+        );
+        workspace.import(&[Page(1, "Target", 11, None)]);
+        let done = reconcile(&workspace.read()).unwrap();
+        assert_eq!(done.satisfied.len(), 1);
+        assert_eq!(workspace.to_export(), Vec::<String>::new());
+        assert_eq!(
+            workspace.listed(true),
+            [("Alias".to_owned(), 0, "satisfied 11".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_refresh_needs_an_imported_page_and_may_create_the_queue() {
         let workspace = base();
         workspace.add(&["Bank"], "bank", None).unwrap();
         assert!(matches!(
@@ -825,9 +878,19 @@ mod tests {
 
         let fresh = base();
         assert!(matches!(
-            fresh.refresh("Axe"),
-            Err(QueueCommandError::QueueMissing)
+            fresh.refresh("Mace"),
+            Err(QueueCommandError::NothingToRefresh)
         ));
+        assert!(
+            !fresh.queue_path().exists(),
+            "a refused refresh creates nothing"
+        );
+        fresh.refresh("Axe").unwrap();
+        assert_eq!(
+            fresh.to_export(),
+            ["Axe"],
+            "the first request may be a refresh"
+        );
     }
 
     #[test]

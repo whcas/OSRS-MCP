@@ -22,7 +22,10 @@ pub enum QueueCommand {
     /// Nothing is fetched. A request is only a note: export the pages by hand,
     /// import them, then run `reconcile`.
     Add(AddArgs),
-    /// Record that an imported page should be exported again for a newer revision.
+    /// Record that an imported page should be exported again for a newer
+    /// revision, creating the queue file if needed.
+    ///
+    /// For a redirect, the page it leads to is the one to export.
     Refresh(RefreshArgs),
     /// Drop requests that are no longer wanted. `add` reopens one.
     Dismiss(DismissArgs),
@@ -43,7 +46,7 @@ pub enum QueueCommand {
 /// Where the queue is, and the Wiki database that names the source it is for.
 #[derive(Debug, Args)]
 pub struct QueueArgs {
-    /// The queue file; it is created by `add`, never by another command.
+    /// The queue file; only `add` and `refresh` create it.
     #[arg(long, env = QUEUE_ENV, value_name = "PATH")]
     queue: PathBuf,
     #[command(flatten)]

@@ -204,3 +204,57 @@ fn the_queue_file_comes_from_the_environment_when_not_given() {
     assert_eq!(stdout(&run(&["titles"])), "Bank\n");
     assert!(Path::new(&queue).is_file());
 }
+
+#[test]
+fn refreshing_an_alias_exports_its_destination_until_a_newer_target_is_imported() {
+    let workspace = Workspace::new();
+    workspace.import(&[(1, "Target", 10, None), (2, "Alias", 20, Some("Target"))]);
+
+    // The first request against the corpus may be a refresh; it creates the queue.
+    assert!(!workspace.path("queue.sqlite").exists());
+    let refreshed = stdout(&workspace.queue(&["refresh", "alias", "--reason", "stale"]));
+    assert!(refreshed.starts_with("Requested a newer revision of 1 page"));
+    assert!(workspace.path("queue.sqlite").is_file());
+
+    // Each command below is a new process reading the queue file from disk.
+    let printed = stdout(&workspace.queue(&["titles"]));
+    assert_eq!(
+        printed, "Target\n",
+        "the alias asks for the page it leads to"
+    );
+    let listing = stdout(&workspace.queue(&["list"]));
+    assert!(
+        listing.contains("redirect destination \"Target\" must be newer than revision 10"),
+        "{listing}"
+    );
+
+    // Importing only the alias, even at a newer revision, does not settle it.
+    workspace.import(&[(2, "Alias", 21, Some("Target"))]);
+    let reconciled = stdout(&workspace.queue(&["reconcile"]));
+    assert!(reconciled.contains("Satisfied: 0"), "{reconciled}");
+    assert_eq!(stdout(&workspace.queue(&["titles"])), printed);
+
+    // A person exports exactly the titles that were printed, and the wiki has a
+    // strictly newer revision of each. The same revision would not count.
+    let page_id = |title: &str| match title {
+        "Target" => 1,
+        other => panic!("the command printed an unexpected title: {other}"),
+    };
+    let export = |revision: u64| -> Vec<(u64, &str, u64, Option<&str>)> {
+        printed
+            .lines()
+            .map(|title| (page_id(title), title, revision, None))
+            .collect()
+    };
+    workspace.import(&export(10));
+    let same = stdout(&workspace.queue(&["reconcile"]));
+    assert!(same.contains("Satisfied: 0"), "{same}");
+    assert_eq!(stdout(&workspace.queue(&["titles"])), printed);
+
+    workspace.import(&export(11));
+    let reconciled = stdout(&workspace.queue(&["reconcile"]));
+    assert!(reconciled.contains("Satisfied: 1\n  Alias"), "{reconciled}");
+    assert_eq!(stdout(&workspace.queue(&["titles"])), "");
+    let closed = stdout(&workspace.queue(&["list", "--all"]));
+    assert!(closed.contains("satisfied by revision 11"), "{closed}");
+}

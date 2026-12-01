@@ -69,17 +69,38 @@ request. If it holds several sources, add `--site "<site name>"`.
    Running it again changes nothing further. Nothing marks a request satisfied
    except `reconcile`, so an import alone never edits the queue.
 
+## Which request to make
+
+- **`add`: a page you do not have.** Use it for a page that is not imported,
+  including a dependency you know is missing: a page the text you are reading
+  links to or transcludes, or a redirect destination. Name that page by its
+  own title. A redirect you did request is followed for you: once `reconcile`
+  finds its destination missing, `titles` lists the destination.
+- **`refresh`: a page you have, in an older revision.** Use it when a page is
+  imported but you want a newer copy, for example after the Wiki has changed.
+  It needs the page to be imported, and it is satisfied only by a strictly
+  newer revision, so exporting the same revision again does not settle it.
+  `refresh` on a redirect asks for the page the redirect leads to, because
+  that is where a newer revision comes from. Exporting or importing only the
+  redirect page does not settle it, and `titles` prints the destination.
+
+Neither command can tell that an imported page is incomplete. The queue does
+not look at page text, so it cannot track template output, transcluded pages or
+other content that the local copy lacks (see the limitation below); a request
+is satisfied by a page or revision arriving, never by content being complete.
+
 ## Other commands
 
 | Command | What it does |
 | --- | --- |
 | `list [--all]` | The outstanding requests with status, priority and reasons, most urgent first; `--all` adds the satisfied and dismissed ones. |
-| `refresh <title> --reason <text>` | The page is imported but you want a newer revision. Satisfied only by a strictly newer revision than the imported one (for a redirect, the destination's). Needs the page to be imported. |
+| `refresh <title> --reason <text>` | A newer revision of an imported page; see above. The first request against a corpus may be a refresh and creates the queue file. |
 | `dismiss <title>...` | Drop requests you no longer want. All named titles must exist or none is dismissed. `add` reopens one. |
 
-`list`, `titles` and `reconcile` need the queue file to exist and never create
-it; only `add` does. Failure messages say what failed without quoting a title
-or a reason.
+`list`, `titles`, `dismiss` and `reconcile` need the queue file to exist and
+never create it; only `add` and `refresh` do (a refresh refused because the
+page is not imported creates nothing). Failure messages say what failed
+without quoting a title or a reason.
 
 ## Limits
 
@@ -90,5 +111,12 @@ or a reason.
 - A queue belongs to one source, identified by the export's site name,
   database name and base URL. The same title requested for two wikis is two
   requests.
+- **Unexpanded content is not tracked.** Wikitext in the local copy can call
+  templates or transclude pages whose rendered output is not there, and the
+  Wiki tools say when a chunk is template-only. The queue does not detect or
+  record that. If you know which page is missing, `add` that page by title; if
+  you only want a newer revision of a page you have, `refresh` it. Requesting
+  an imported page again with a reason does not track missing content: it is
+  satisfied by the page that is already imported.
 - A request is a note for a person. `reconcile` shows what the local database
   holds; it does not check that a newer revision exists on the Wiki.
