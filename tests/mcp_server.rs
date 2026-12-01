@@ -68,7 +68,9 @@ async fn tool_discovery_lists_only_described_read_only_tools_including_server_in
             "item_prices",
             "item_search",
             "quest_status",
-            "server_info"
+            "server_info",
+            "wiki_search",
+            "wiki_status"
         ],
         "tools: {tools:?}"
     );

@@ -11,16 +11,13 @@ pub mod render;
 use std::path::PathBuf;
 
 use crate::eval::run::{CorpusKind, RunConfig};
-use crate::wiki::commands::{Corpus, EvalRequest, ImportRequest, PageRequest, SearchRequest};
+use crate::wiki::commands::{
+    Corpus, DATABASE_ENV, EvalRequest, ImportRequest, PageRequest, SearchRequest,
+};
 use crate::wiki::{InvalidSearch, SearchQuery};
 use std::num::NonZeroU32;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-
-/// The environment variable that names the Wiki database when `--db` is not
-/// given. There is no default location: nothing is written unless the user
-/// chooses a path.
-const DATABASE_ENV: &str = "OSRS_MCP_WIKI_DB";
 
 /// Read-only advisory MCP server for Old School `RuneScape` Hardcore worlds, and
 /// local Wiki tools.
