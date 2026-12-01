@@ -286,7 +286,8 @@ fn title_outcome(resolution: Resolution, canonical: Option<PageId>) -> TitleOutc
 /// The content status of every section path that has chunks, and of every
 /// ancestor of one: a parent whose text lives in its subsections is still a
 /// section a hit can fall under. A section is template-only unless some chunk
-/// at or beneath it has prose.
+/// at or beneath it has prose. The lead, the text before the first heading, is
+/// the empty path; it has no ancestors and no descendants.
 fn section_contents(chunks: &[StoredChunk]) -> BTreeMap<String, SectionContent> {
     let mut contents: BTreeMap<String, SectionContent> = BTreeMap::new();
     for chunk in chunks {
@@ -294,8 +295,10 @@ fn section_contents(chunks: &[StoredChunk]) -> BTreeMap<String, SectionContent> 
             ChunkKind::Prose => SectionContent::Usable,
             ChunkKind::TemplateOnly => SectionContent::TemplateOnly,
         };
-        for depth in 1..=chunk.section_path.len() {
-            let path = chunk.section_path[..depth].join(SECTION_SEPARATOR);
+        let lead = chunk.section_path.is_empty().then(String::new);
+        let ancestors = (1..=chunk.section_path.len())
+            .map(|depth| chunk.section_path[..depth].join(SECTION_SEPARATOR));
+        for path in lead.into_iter().chain(ancestors) {
             let entry = contents.entry(path).or_insert(content);
             if content == SectionContent::Usable {
                 *entry = SectionContent::Usable;
@@ -775,8 +778,9 @@ pub(super) mod synthetic {
 #[cfg(test)]
 mod tests {
     use super::scorer::{Availability, RevisionMatch};
-    use super::synthetic::{config, corpus, dataset, pages};
+    use super::synthetic::{Page, config, corpus, dataset, pages};
     use super::*;
+    use serde_json::json;
 
     fn run_all(workshop_revision: u64, workshop_oldid: u64, k: u32) -> (Dataset, EvaluationRun) {
         let corpus = corpus(&pages(workshop_revision));
@@ -795,6 +799,59 @@ mod tests {
             .find(|entry| entry.k.get() == k)
             .unwrap()
             .score
+    }
+
+    /// A page with a lead, judged by two queries: `q001` finds it in the lead,
+    /// `q002` finds the same page only under a heading.
+    fn lead_run() -> EvaluationRun {
+        let corpus = corpus(&[Page(
+            1,
+            "Workshop",
+            7,
+            None,
+            "Sawdust drifts through the building.\n== Tools ==\nHammers and saws.",
+        )]);
+        let judged = |id: &str, text: &str| {
+            json!({
+                "id": id, "category": "lookup", "mode": "mode_independent", "query": text,
+                "intent": "Exercise the lead", "references": "verified", "relevance": "reviewed",
+                "tags": [], "judgements": [{"page": "Workshop", "section": "", "grade": 2}],
+                "notes": null
+            })
+        };
+        let data = json!({
+            "format_version": 1, "dataset_id": "synthetic-lead", "dataset_version": "1.0.0",
+            "created": "2026-01-01",
+            "source": {"site": "https://workshop.example", "observed_on": "2026-01-01",
+                       "method": "original fixture", "licence_note": "synthetic records"},
+            "modes": {"mode_independent": "Independent"},
+            "grades": {"1": "Supporting", "2": "Essential"},
+            "pages": [{"title": "Workshop", "requested_as": [], "oldid": null,
+                       "last_modified": null, "revision_basis": "not_observed",
+                       "headings_complete": true, "observed_sections": ["", "Tools"],
+                       "note": null}],
+            "queries": [judged("q001", "sawdust"), judged("q002", "hammers")],
+            "retired_query_ids": []
+        });
+        let dataset = Dataset::parse(&data.to_string()).unwrap();
+        run(&corpus.store, &corpus.source, &dataset, config(10)).unwrap()
+    }
+
+    #[test]
+    fn a_hit_in_the_lead_satisfies_a_lead_judgement_and_a_headed_hit_does_not() {
+        let run = lead_run();
+
+        let in_lead = query(&run, "q001");
+        assert_eq!(in_lead.hits[0].section(), None);
+        let found = at(in_lead, 10);
+        assert_eq!(found.assessments[0].availability, Availability::Available);
+        assert!(found.section.unwrap().end_to_end.hit);
+
+        let under_heading = query(&run, "q002");
+        assert_eq!(under_heading.hits[0].section(), Some("Tools"));
+        let missed = at(under_heading, 10);
+        assert!(missed.page.unwrap().end_to_end.hit, "page credit only");
+        assert!(!missed.section.unwrap().end_to_end.hit);
     }
 
     #[test]

@@ -148,7 +148,8 @@ impl Relevance {
 pub struct Judgement {
     /// Canonical page title.
     pub page: String,
-    /// Section path, or absent for a whole-page judgement.
+    /// Section path, the empty string for the lead (the text before the first
+    /// heading), or absent for a whole-page judgement.
     pub section: Option<String>,
     /// Relevance grade declared in the dataset.
     pub grade: u8,
@@ -476,10 +477,12 @@ fn has_text(text: Option<&str>) -> bool {
 }
 
 /// Whether the outer path covers the inner path, including whole-page paths.
+/// The empty path is the lead: a hit with no heading is in it, and it covers
+/// no headed section.
 fn covers(outer: Option<&str>, inner: Option<&str>) -> bool {
     match (outer, inner) {
         (None, _) => true,
-        (Some(_), None) => false,
+        (Some(outer), None) => outer.is_empty(),
         (Some(outer), Some(inner)) => {
             inner == outer
                 || inner
@@ -772,6 +775,58 @@ mod tests {
                 },
             );
         }
+    }
+
+    #[test]
+    fn the_lead_is_a_section_of_its_own() {
+        let mut data = fixture();
+        data["pages"][0]["observed_sections"] = json!(["", "Ink", "Ink > Colour"]);
+        data["queries"][0]["judgements"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"page": "Ledger", "section": "", "grade": 1}));
+        assert!(parse(&data).is_ok(), "a lead beside a heading is distinct");
+
+        data["queries"][0]["judgements"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"page": "Ledger", "section": null, "grade": 1}));
+        assert_eq!(
+            parse(&data).unwrap_err(),
+            DatasetError::Query {
+                index: 1,
+                rule: "overlapping judgements"
+            },
+            "a whole-page judgement covers the lead"
+        );
+    }
+
+    #[test]
+    fn a_lead_judgement_needs_an_observed_lead() {
+        let mut data = fixture();
+        data["queries"][0]["judgements"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"page": "Ledger", "section": "", "grade": 1}));
+        assert_eq!(
+            parse(&data).unwrap_err(),
+            DatasetError::Query {
+                index: 1,
+                rule: "judgement names an unobserved section"
+            },
+        );
+    }
+
+    #[test]
+    fn only_a_whole_page_or_the_lead_covers_the_lead() {
+        assert!(covers(None, Some("")), "whole page");
+        assert!(covers(Some(""), Some("")), "lead");
+        assert!(!covers(Some("Ink"), Some("")), "a heading is not the lead");
+        assert!(!covers(Some(""), Some("Ink")), "the lead is not a heading");
+        assert!(
+            covers(Some(""), None),
+            "a hit with no heading is in the lead"
+        );
     }
 
     #[test]
