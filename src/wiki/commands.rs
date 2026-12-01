@@ -23,7 +23,8 @@ use crate::eval::{Dataset, DatasetError};
 
 use super::{
     ExportError, ExportReader, ExportSummary, ImportIssue, ImportLimits, ImportSummary, PageTitle,
-    PrepareLimits, Resolution, SearchHit, SearchQuery, SourceId, Store, StoreError,
+    PrepareLimits, Resolution, SearchHit, SearchQuery, SourceId, SourceStats, Store, StoreError,
+    StoredChunk,
 };
 
 /// Why an operation failed. Messages are fixed text: they carry no path, title
@@ -63,6 +64,13 @@ pub enum CommandError {
     #[error("the database holds no source with that site name")]
     UnknownSite,
 }
+
+/// The environment variable that names the Wiki database.
+///
+/// Shared by the command line and the MCP server so one setting serves both.
+/// There is no default location: nothing is read or written unless the user
+/// chooses a path.
+pub const DATABASE_ENV: &str = "OSRS_MCP_WIKI_DB";
 
 /// A database to read, and which of its sources.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +127,16 @@ pub struct PageRequest {
     pub corpus: Corpus,
     /// The title to look up, in any spelling the store folds together.
     pub title: String,
+}
+
+/// Where a title led, with the chunks of the page it reached.
+#[derive(Debug)]
+pub struct PageChunksReport {
+    /// Where the title led.
+    pub page: PageReport,
+    /// The stored chunks of the page at the end of the chain, in document
+    /// order. Empty unless the title resolved to a page.
+    pub chunks: Vec<StoredChunk>,
 }
 
 /// Where a title led.
@@ -225,6 +243,35 @@ pub fn evaluate(request: &EvalRequest) -> Result<EvalReport, CommandError> {
     })
 }
 
+/// What a database holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusRequest {
+    /// The database file.
+    pub database: PathBuf,
+}
+
+/// The sources a database holds, with what each holds.
+#[derive(Debug)]
+pub struct StatusReport {
+    /// Every source, oldest first.
+    pub sources: Vec<(SourceId, SourceStats)>,
+}
+
+/// Reports the sources a database holds and their counts.
+///
+/// # Errors
+///
+/// See [`CommandError`]. A database without sources is an empty report.
+pub fn status(request: &StatusRequest) -> Result<StatusReport, CommandError> {
+    let store = open_existing(&request.database)?;
+    let sources = store
+        .sources()?
+        .into_iter()
+        .map(|source| store.stats(&source).map(|stats| (source, stats)))
+        .collect::<Result<_, _>>()?;
+    Ok(StatusReport { sources })
+}
+
 /// Imports an export in one transaction.
 ///
 /// A stream error, a stale or conflicting revision or a database failure
@@ -276,9 +323,38 @@ pub fn search(request: &SearchRequest) -> Result<SearchReport, CommandError> {
 /// See [`CommandError`]. A title that is missing, loops or is ambiguous is a
 /// [`Resolution`] in the report, not an error.
 pub fn page(request: &PageRequest) -> Result<PageReport, CommandError> {
-    let (store, source) = open_corpus(&request.corpus)?;
-    let resolution = store.resolve(&source, &request.title)?;
-    let redirects = redirect_titles(&store, &source, &resolution)?;
+    let store = open_existing(&request.corpus.database)?;
+    store.snapshot(|store| {
+        let source = choose_source(store.sources()?, request.corpus.site.as_deref())?;
+        resolve_page(store, source, &request.title)
+    })
+}
+
+/// Looks up a page by title, following redirects, and reads its stored chunks
+/// in document order.
+///
+/// # Errors
+///
+/// See [`CommandError`]. A title that is missing, loops or is ambiguous is a
+/// [`Resolution`] in the report, not an error, and has no chunks.
+pub fn page_chunks(request: &PageRequest) -> Result<PageChunksReport, CommandError> {
+    let store = open_existing(&request.corpus.database)?;
+    // One snapshot, so a concurrent import cannot give a page's chunks from a
+    // different revision than the page, its redirects or its citation.
+    store.snapshot(|store| {
+        let source = choose_source(store.sources()?, request.corpus.site.as_deref())?;
+        let page = resolve_page(store, source, &request.title)?;
+        let chunks = match &page.resolution {
+            Resolution::Found { page: found, .. } => store.chunks(&page.source, found.id)?,
+            _ => Vec::new(),
+        };
+        Ok(PageChunksReport { page, chunks })
+    })
+}
+
+fn resolve_page(store: &Store, source: SourceId, title: &str) -> Result<PageReport, CommandError> {
+    let resolution = store.resolve(&source, title)?;
+    let redirects = redirect_titles(store, &source, &resolution)?;
     Ok(PageReport {
         source,
         resolution,
@@ -306,11 +382,15 @@ fn redirect_titles(
         .collect()
 }
 
-pub(super) fn open_corpus(corpus: &Corpus) -> Result<(Store, SourceId), CommandError> {
-    if !Path::new(&corpus.database).is_file() {
+fn open_existing(database: &Path) -> Result<Store, CommandError> {
+    if !database.is_file() {
         return Err(CommandError::DatabaseMissing);
     }
-    let store = Store::open_existing(&corpus.database)?;
+    Ok(Store::open_existing(database)?)
+}
+
+pub(super) fn open_corpus(corpus: &Corpus) -> Result<(Store, SourceId), CommandError> {
+    let store = open_existing(&corpus.database)?;
     let source = choose_source(store.sources()?, corpus.site.as_deref())?;
     Ok((store, source))
 }
@@ -525,6 +605,112 @@ mod tests {
         assert_eq!(report.source.site_name(), "Example Wiki");
         assert_eq!(report.hits.len(), 1);
         assert_eq!(report.hits[0].title.as_str(), "Axe");
+    }
+
+    #[test]
+    fn status_lists_each_source_with_its_counts() {
+        let workspace = Workspace::new();
+        workspace.import("a.xml", &two_pages()).unwrap();
+        let report = status(&StatusRequest {
+            database: workspace.database(),
+        })
+        .unwrap();
+        assert_eq!(report.sources.len(), 1);
+        let (source, stats) = &report.sources[0];
+        assert_eq!(source.site_name(), "Example Wiki");
+        assert_eq!((stats.pages, stats.redirects), (1, 1));
+        assert!(stats.chunks >= 1);
+    }
+
+    #[test]
+    fn status_of_a_missing_database_fails_without_creating_it() {
+        let workspace = Workspace::new();
+        let request = StatusRequest {
+            database: workspace.database(),
+        };
+        assert!(matches!(
+            status(&request),
+            Err(CommandError::DatabaseMissing)
+        ));
+        assert!(!workspace.database().exists());
+    }
+
+    #[test]
+    fn page_chunks_reads_the_chunks_of_the_page_a_redirect_leads_to() {
+        let workspace = Workspace::new();
+        workspace.import("a.xml", &two_pages()).unwrap();
+        let request = |title: &str| PageRequest {
+            corpus: workspace.corpus(None),
+            title: title.to_owned(),
+        };
+        let report = page_chunks(&request("Hatchet")).unwrap();
+        assert_eq!(report.page.redirects.len(), 1);
+        assert_eq!(report.chunks.len(), 1);
+        assert_eq!(report.chunks[0].text, "Chops trees.");
+
+        let absent = page_chunks(&request("Nothing")).unwrap();
+        assert!(matches!(absent.page.resolution, Resolution::Absent));
+        assert_eq!(absent.chunks.len(), 0);
+    }
+
+    #[test]
+    fn page_chunks_never_pairs_a_revision_with_chunks_from_another_while_imports_run() {
+        let workspace = Workspace::new();
+        let revision_export = |revision: u64| {
+            export_xml(
+                "Example Wiki",
+                &[Page(
+                    1,
+                    "Axe",
+                    revision,
+                    None,
+                    Box::leak(format!("Text of revision {revision}.").into_boxed_str()),
+                )],
+            )
+        };
+        workspace.import("first.xml", &revision_export(1)).unwrap();
+        let later: Vec<PathBuf> = (2..=40)
+            .map(|revision| {
+                workspace.export(&format!("r{revision}.xml"), &revision_export(revision))
+            })
+            .collect();
+        let database = workspace.database();
+        let finished = std::sync::atomic::AtomicBool::new(false);
+        let imported = std::sync::atomic::AtomicUsize::new(0);
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for export in &later {
+                    // A failed import (the reader held the database) is fine:
+                    // the point is what the reader sees meanwhile.
+                    let stored = import(&ImportRequest {
+                        export: export.clone(),
+                        database: database.clone(),
+                    });
+                    if stored.is_ok() {
+                        imported.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                finished.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+            let mut reads = 0;
+            while reads < 20 || !finished.load(std::sync::atomic::Ordering::Relaxed) {
+                let report = page_chunks(&PageRequest {
+                    corpus: workspace.corpus(None),
+                    title: "Axe".to_owned(),
+                })
+                .unwrap();
+                let Resolution::Found { page, .. } = &report.page.resolution else {
+                    panic!("the page should resolve");
+                };
+                assert_eq!(
+                    report.chunks[0].text,
+                    format!("Text of revision {}.", page.revision.get())
+                );
+                reads += 1;
+            }
+        });
+        assert!(imported.load(std::sync::atomic::Ordering::Relaxed) > 0);
     }
 
     #[test]
