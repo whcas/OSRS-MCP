@@ -1,6 +1,6 @@
 # ADR-0006: Store the page request queue in its own SQLite file
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-01
 - Related issues or PRs: #35, #36, #78 (queue rules), ADR-0004 (Wiki store), ADR-0005 (Wiki commands)
 
@@ -31,6 +31,10 @@ database, with its own schema version starting at 1 (`wiki::request_store`).
   Table checks restrict each status to the columns it uses.
 - Reading opens the file read-only, never creates, initialises or upgrades it,
   and an absent source is an empty queue.
+- A queue belongs to a source, and a source is identified by the export's
+  header, so the first request against a corpus needs a page from that source
+  to have been imported. A new setup imports one export first; the queue never
+  guesses a source.
 - Whether a request is satisfied is recorded by applying committed import
   observations to the queue (a later change), not inferred while reading.
 
