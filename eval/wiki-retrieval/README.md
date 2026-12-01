@@ -65,7 +65,7 @@ A **section path** is heading texts from the top level down, joined by ` > `, fo
 **Two separate checks.** Existence and relevance are tracked apart because they have different evidence:
 
 - `references` records whether the page and section **exist**. `verified` means every judged page and section heading was seen in the page's verbatim contents block, even if the page's full heading list was not (`headings_complete: false`); `partial` means some judged headings were only inferred from a tool summary; `unverified` means none could be observed. For pages with `revision_basis: not_observed` (most of them), "verified" says the headings existed on the observation date, not which revision they came from.
-- `relevance` records whether the **grades are right**. The original queries (`q002` to `q030`) are `provisional`: they are the author's judgement from page and section titles, and no section text has been read or reviewed by a person. `reviewed` is reserved for a query whose grades a human has checked; the three queries added in 0.2.0 (`q031` to `q033`) are the only ones, and the revision the maintainer reviewed is unconfirmed. `ambiguous` means several answers are defensible or the answer lies in pages not checked. `unresolved` means no reference could be established.
+- `relevance` records whether the **grades are right**. The original queries (`q002` to `q030`) are `provisional`: they are the author's judgement from page and section titles, and no section text has been read or reviewed by a person. `reviewed` is reserved for a query whose grades a human has checked; the six queries added in 0.2.0 and 0.3.0 (`q031` to `q036`) are the only ones, and the revision the maintainer reviewed is unconfirmed. `ambiguous` means several answers are defensible or the answer lies in pages not checked. `unresolved` means no reference could be established.
 
 Provisional grades are not verified ground truth. Do not describe a score computed from them as a measure of correctness.
 
@@ -73,7 +73,7 @@ Provisional grades are not verified ground truth. Do not describe a score comput
 
 | `relevance` | `references` | How to report |
 | --- | --- | --- |
-| `reviewed` | `verified` | Headline figures (only `q031` to `q033` qualify) |
+| `reviewed` | `verified` | Headline figures (only `q031` to `q036` qualify) |
 | `reviewed` or `provisional` | `verified` or `partial` | Provisional figures, always labelled provisional and reported separately from reviewed ones |
 | `ambiguous` or `unresolved` | any | Excluded from scores; list them separately |
 
@@ -93,7 +93,7 @@ Report results for the `hardcore_worlds` queries separately, as well as overall,
 
 ### Coverage
 
-28 queries: 4 exact-name, 4 multi-entity, 5 game-mechanic, 3 quest, 2 skilling, 7 Hardcore safety and 3 money-making. By mode: 5 Hardcore Worlds, 2 Hardcore Ironman contrast and 21 mode-independent. By checks: 3 `verified`/`reviewed` (`q031` to `q033`, added in 0.2.0 with maintainer-reviewed expectations), 18 `verified`/`provisional`, 5 `partial`/`provisional`, 1 `ambiguous` (`q023`) and 1 `unresolved` (`q025`, the Hardcore Worlds economy, which has no dedicated section on the Hardcore Worlds page). Several queries deliberately test redirects (`fairy rings`), wording that avoids the page's own terms (`lexical_gap`) and answers spread over more than one page. `retired_query_ids` lists four earlier queries that were replaced by Hardcore Worlds queries to stay near 25.
+31 queries: 4 exact-name, 4 multi-entity, 5 game-mechanic, 4 quest, 3 skilling, 8 Hardcore safety and 3 money-making. By mode: 6 Hardcore Worlds, 2 Hardcore Ironman contrast and 23 mode-independent. By checks: 6 `verified`/`reviewed` (`q031` to `q033` added in 0.2.0 and `q034` to `q036` in 0.3.0, all with maintainer-reviewed expectations), 18 `verified`/`provisional`, 5 `partial`/`provisional`, 1 `ambiguous` (`q023`) and 1 `unresolved` (`q025`, the Hardcore Worlds economy, which has no dedicated section on the Hardcore Worlds page). Several queries deliberately test redirects (`fairy rings`), wording that avoids the page's own terms (`lexical_gap`) and answers spread over more than one page. `retired_query_ids` lists four earlier queries that were replaced by Hardcore Worlds queries to stay near 25.
 
 ## Matching rules
 
@@ -182,7 +182,7 @@ Rules:
 5. **Produce a missing-material report:** two separate parts, with no Wiki text.
    - *Missing pages:* the deduplicated titles behind every `redirect_target_missing` and `page_missing` state, plus any specific missing template or page that a `template_only` section depends on and that is known to be relevant. One title per line, paste-ready for a human. It may feed the demand-driven request list in the application, but the scorer only reports: it never fetches anything, never changes the queue, and never queues outgoing links recursively.
    - *Unsupported or unresolved content:* `template_only` sections whose page is already imported are listed separately, by page and section, as a rendering or expansion limitation. Re-exporting an article that is already in the corpus does not fix this, so these entries are not request titles.
-6. **Keep provisional labels.** Coverage figures count grade-2 judgements, whose grades are provisional for every query except `q031` to `q033` (see above), so every coverage, conditional and end-to-end figure is labelled provisional unless it covers only reviewed queries. Report the reviewed and provisional tiers separately.
+6. **Keep provisional labels.** Coverage figures count grade-2 judgements, whose grades are provisional for every query except `q031` to `q036` (see above), so every coverage, conditional and end-to-end figure is labelled provisional unless it covers only reviewed queries. Report the reviewed and provisional tiers separately.
 7. **Say what the corpus is.** Every run records whether the corpus is `real` or `synthetic`. A synthetic corpus needs its own ground truth and must not reuse these references. Real-corpus scoring is opt-in and subject to the permissions that apply to using Wiki content; nothing here acquires pages automatically or sends excerpts to hosted models.
 
 ### Coverage worked examples
@@ -251,13 +251,13 @@ Latency is one pass in one process, so it is not split into cold and warm runs, 
 - Record every judged page in `pages` with the title observed after redirects, and every judged section in `observed_sections`. If a section cannot be observed, set the query's `references` to `partial` or `unverified` (and `relevance` to `unresolved` if no reference exists) and explain why in `notes`. Grades start as `provisional`; use `reviewed` only after a person has read the section text.
 - Keep text short and original. Do not paste Wiki text into any field. The structural test rejects strings longer than 500 characters, but a length bound cannot show that a short string is not copied text, so a reviewer confirms originality by reading the diff.
 - Check references from manually supplied exports (where the licensing gate in [issue #6](https://github.com/whcas/OSRS-MCP/issues/6) allows it) or by a person reading the page. Do not fetch Wiki pages with scripts or tools, and do not contact the operator, in line with the human-only acquisition policy in the [investigation](../../docs/investigations/wiki-acquisition.md).
-- The 15 to 30 query range checked by the test describes the 0.1.0 and 0.2.0 benchmarks. It is not a limit of the format; larger datasets are fine, and the dataset-specific scope checks stay separate from format validation and scoring.
+- The 15 to 35 query range checked by the test describes the 0.1.0 to 0.3.0 benchmarks. It is not a limit of the format; larger datasets are fine, and the dataset-specific scope checks stay separate from format validation and scoring.
 
 ## Limitations
 
 - **Retrieval, not answers.** A system can retrieve the right section and still give bad advice, or retrieve nothing relevant and answer from memory. Answer quality needs a separate evaluation with human or model grading, which is out of scope here.
-- **Small and hand-built.** 28 queries, written by one author, cover a narrow slice of the Wiki. Differences between engines on a few queries are noise. Treat results as a smoke signal, not a ranking with statistical weight.
-- **Most grades are provisional.** The 25 original queries' grades come from page and section titles. No section text was read or human-reviewed for them, so a high score may reflect the author's title-based guesses. Only `q031` to `q033` were reviewed by the maintainer, against revisions that are unconfirmed, so even those are one person's judgement on three queries. Some page headings were also observed only partially (see `references: partial` and `headings_complete`).
+- **Small and hand-built.** 31 queries, written by one author, cover a narrow slice of the Wiki. Differences between engines on a few queries are noise. Treat results as a smoke signal, not a ranking with statistical weight.
+- **Most grades are provisional.** The 25 original queries' grades come from page and section titles. No section text was read or human-reviewed for them, so a high score may reflect the author's title-based guesses. Only `q031` to `q036` were reviewed by the maintainer, against revisions that are unconfirmed, so even those are one person's judgement on six queries. Some page headings were also observed only partially (see `references: partial` and `headings_complete`).
 - **Heading text drifts.** Section identity is heading text, which edits can change. Revision fields help but cover only some pages (`oldid` is `null` for several).
 - **Observed through a model-assisted fetch tool**, not by reading raw pages in a browser; re-verify before relying on any single reference.
 - **Relevance is not safety.** Grades measure whether a section is relevant to a query. Some relevant sections describe risky options (for example `q017` lists a Wilderness course as grade 2). Nothing here implies that retrieval should rank safe options first; advice on risk belongs to the advisor and the account's constraints.

@@ -1,12 +1,12 @@
 {
   "format_version": 1,
   "dataset_id": "osrs-wiki-retrieval",
-  "dataset_version": "0.2.0",
+  "dataset_version": "0.3.0",
   "created": "2026-11-26",
   "source": {
     "site": "https://oldschool.runescape.wiki",
     "observed_on": "2026-11-26",
-    "method": "q002 to q030: existence, redirects and headings read through a model-assisted fetch tool; grades are provisional author judgements from titles, with no section text read or reviewed. q031 to q033 (added 2026-12-01): grades reviewed by the maintainer and headings checked against a manually supplied export; the reviewed revision is unconfirmed and not recorded.",
+    "method": "q002 to q030: existence, redirects and headings read through a model-assisted fetch tool; grades are provisional author judgements from titles, no section text read. q031 to q036 (q031 to q033 added 2026-12-01, q034 to q036 the same day): grades reviewed by the maintainer; headings checked against a local snapshot or export; the revision the maintainer read is unconfirmed and not recorded.",
     "licence_note": "Contains only page titles, section heading names and revision identifiers from the OSRS Wiki, plus original queries. No Wiki prose is included."
   },
   "modes": {
@@ -415,6 +415,7 @@
         "Transportation",
         "History",
         "Unique mechanics",
+        "Unique mechanics > Wilderness levels",
         "Unique mechanics > Death mechanics",
         "Player killing",
         "Notable locations",
@@ -425,7 +426,7 @@
         "See also",
         "References"
       ],
-      "note": "Contents block read; page body not read in full."
+      "note": "Contents block read; page body not read in full. The judged headings Unique mechanics > Wilderness levels and Player killing were also checked in the local snapshot at revision 15414681 (2026-11-25); the revision the maintainer read from live Wiki links is unconfirmed."
     },
     {
       "title": "Safespot",
@@ -483,6 +484,61 @@
         "See also"
       ],
       "note": "Body beyond the first part of the page was not read, so further headings may exist. Individual methods live on subpages that were not checked."
+    },
+    {
+      "title": "Blast Furnace",
+      "requested_as": [],
+      "oldid": null,
+      "last_modified": null,
+      "revision_basis": "not_observed",
+      "headings_complete": true,
+      "observed_sections": [
+        "",
+        "Requirements",
+        "Transportation",
+        "Transportation > Bank chest",
+        "Official worlds",
+        "Money making",
+        "Experience rates",
+        "Collecting raw materials",
+        "Operating the Blast Furnace",
+        "Operating the Blast Furnace > Blast Furnace worlds",
+        "Operating the Blast Furnace > Manual operation",
+        "Operating the Blast Furnace > World hopping",
+        "Operating the Blast Furnace > Notes",
+        "Products",
+        "Ordan the Ore Seller",
+        "Ordan the Ore Seller > Stock",
+        "Changes",
+        "Gallery",
+        "Trivia",
+        "References"
+      ],
+      "note": "The empty path is the lead. The heading list was read from the local snapshot at revision 15404826 (2026-11-18). The revision the maintainer read from live Wiki links is unconfirmed."
+    },
+    {
+      "title": "Moons of Peril",
+      "requested_as": [],
+      "oldid": null,
+      "last_modified": null,
+      "revision_basis": "not_observed",
+      "headings_complete": true,
+      "observed_sections": [
+        "",
+        "Fight overview",
+        "Stat comparison",
+        "Money making",
+        "Rewards",
+        "Collection log",
+        "Combat Achievements",
+        "Gallery",
+        "Gallery > Concept art",
+        "Gallery > Animations",
+        "Changes",
+        "Trivia",
+        "References"
+      ],
+      "note": "The empty path is the lead. The heading list was read from the local snapshot at revision 15413268 (2026-11-23). The revision the maintainer read from live Wiki links is unconfirmed."
     }
   ],
   "queries": [
@@ -1146,6 +1202,75 @@
         }
       ],
       "notes": "Maintainer-reviewed expectation. A hit on another row of the same section satisfies the section metric without answering; check the returned chunk for the row. Headings verified against the revision 15397230 export."
+    },
+    {
+      "id": "q034",
+      "category": "skilling",
+      "mode": "mode_independent",
+      "query": "blast furnace without ice gloves",
+      "intent": "Two sections each answer the question on their own; finding either one is a complete answer.",
+      "references": "verified",
+      "relevance": "reviewed",
+      "tags": [
+        "alternative_sections"
+      ],
+      "judgements": [
+        {
+          "page": "Blast Furnace",
+          "section": "Operating the Blast Furnace > Blast Furnace worlds",
+          "grade": 2
+        },
+        {
+          "page": "Blast Furnace",
+          "section": "Requirements",
+          "grade": 2
+        }
+      ],
+      "notes": "Maintainer-reviewed expectation, read from live Wiki links (revision unconfirmed). Either section gives a complete answer (use a bucket of water); Requirements also explains that the bars can be left to cool. Section recall counts both sections, so use hit@k and the first grade-2 rank for whether the query was answered. Headings verified against the local snapshot at revision 15404826 of Blast Furnace (2026-11-18)."
+    },
+    {
+      "id": "q035",
+      "category": "quest",
+      "mode": "mode_independent",
+      "query": "skip blood moon after quest",
+      "intent": "The rewards section establishes that subduing one Moon is enough to open the Lunar Chest and that rewards depend on how many Moons were subdued.",
+      "references": "verified",
+      "relevance": "reviewed",
+      "tags": [],
+      "judgements": [
+        {
+          "page": "Moons of Peril",
+          "section": "Rewards",
+          "grade": 2
+        }
+      ],
+      "notes": "Maintainer-reviewed expectation, read from live Wiki links (revision unconfirmed). The section answers whether Blood Moon can be skipped and the chest still looted; exact drop rates are outside the question. Headings verified against the local snapshot at revision 15413268 of Moons of Peril (2026-11-23)."
+    },
+    {
+      "id": "q036",
+      "category": "hardcore_safety",
+      "mode": "hardcore_worlds",
+      "query": "hardcore main wilderness pvp",
+      "intent": "The primary answer is the combat-level range in which players can attack each other; the single-way and multicombat rules are supporting context. The query avoids the page's own headings.",
+      "references": "verified",
+      "relevance": "reviewed",
+      "tags": [
+        "lexical_gap",
+        "primary_and_supporting"
+      ],
+      "judgements": [
+        {
+          "page": "Wilderness",
+          "section": "Unique mechanics > Wilderness levels",
+          "grade": 2
+        },
+        {
+          "page": "Wilderness",
+          "section": "Player killing",
+          "grade": 1
+        }
+      ],
+      "notes": "Maintainer-reviewed expectation, read from live Wiki links (revision unconfirmed); the maintainer identified Wilderness as the target page. The mode label follows the query's wording, while the judged sections apply in every mode. Headings verified against the local snapshot at revision 15414681 of Wilderness (2026-11-25)."
     }
   ],
   "retired_query_ids": [
