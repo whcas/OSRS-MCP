@@ -19,6 +19,7 @@ pub mod commands;
 mod export;
 mod model;
 pub mod queue;
+pub mod request_store;
 mod sections;
 mod source;
 mod store;

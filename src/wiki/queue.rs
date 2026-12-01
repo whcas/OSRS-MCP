@@ -150,6 +150,10 @@ pub enum QueueError {
     /// The queue does not contain the requested title.
     #[error("unknown request")]
     UnknownRequest,
+    /// Stored requests cannot be a queue: a title is repeated, a request has
+    /// no reason, or a status contradicts its title.
+    #[error("stored requests are not a valid queue")]
+    InvalidStoredQueue,
     /// A redirect leads directly back to the request itself.
     #[error("request cannot redirect to itself")]
     RedirectCycle,
@@ -185,6 +189,18 @@ impl RequestStatus {
     }
 }
 
+/// One request as storage holds it: what [`RequestQueue::restore`] takes and
+/// what [`Request`] reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredRequest {
+    /// The reasons, in any order; repeats are merged.
+    pub reasons: Vec<String>,
+    /// The highest priority supplied.
+    pub priority: u8,
+    /// Where the request stands.
+    pub status: RequestStatus,
+}
+
 /// The reasons, priority and progress for one canonical title.
 pub struct Request {
     reasons: BTreeSet<String>,
@@ -208,6 +224,28 @@ impl Request {
     #[must_use]
     pub const fn status(&self) -> &RequestStatus {
         &self.status
+    }
+
+    fn restore(title: &RequestTitle, stored: StoredRequest) -> Result<Self, QueueError> {
+        let mut reasons = BTreeSet::new();
+        for reason in &stored.reasons {
+            reasons.insert(validated_reason(reason)?.to_owned());
+        }
+        if reasons.is_empty() {
+            return Err(QueueError::InvalidStoredQueue);
+        }
+        if reasons.len() > MAX_REASONS {
+            return Err(QueueError::TooManyReasons);
+        }
+        if matches!(&stored.status, RequestStatus::UnresolvedTarget { target, .. } if target == title)
+        {
+            return Err(QueueError::RedirectCycle);
+        }
+        Ok(Self {
+            reasons,
+            priority: stored.priority,
+            status: stored.status,
+        })
     }
 
     fn merge(&mut self, reason: &str, priority: u8) -> Result<(), QueueError> {
@@ -286,6 +324,31 @@ impl RequestQueue {
             status => *status = RequestStatus::RefreshRequested(baseline),
         }
         Ok(())
+    }
+
+    /// Rebuilds a queue from stored requests, checking every rule the queue
+    /// enforces as it goes, so storage cannot hold a state the queue could not
+    /// have reached.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a title is repeated, a request has no reason, an
+    /// invalid reason, more reasons than the limit, or a status that redirects
+    /// a title to itself, or if there are more requests than the limit.
+    pub fn restore(
+        requests: impl IntoIterator<Item = (RequestTitle, StoredRequest)>,
+    ) -> Result<Self, QueueError> {
+        let mut entries = BTreeMap::new();
+        for (title, stored) in requests {
+            if entries.len() >= MAX_REQUESTS {
+                return Err(QueueError::TooManyRequests);
+            }
+            let request = Request::restore(&title, stored)?;
+            if entries.insert(title, request).is_some() {
+                return Err(QueueError::InvalidStoredQueue);
+            }
+        }
+        Ok(Self { entries })
     }
 
     /// Returns the request for a canonical title.
@@ -630,5 +693,86 @@ mod tests {
             .request(page, "ExampleMarker\nreason", None)
             .unwrap_err();
         assert!(!format!("{error:?} {error}").contains("ExampleMarker"));
+    }
+
+    fn stored(reasons: &[&str], priority: u8, status: RequestStatus) -> StoredRequest {
+        StoredRequest {
+            reasons: reasons.iter().map(|reason| (*reason).to_owned()).collect(),
+            priority,
+            status,
+        }
+    }
+
+    #[test]
+    fn restore_rebuilds_what_the_queue_reports() {
+        let mut queue = RequestQueue::default();
+        queue.request(title("Axe"), "Needed", Some(3)).unwrap();
+        queue.request(title("Axe"), "Also needed", Some(1)).unwrap();
+        queue.dismiss(&title("Axe")).unwrap();
+        let rebuilt = RequestQueue::restore(queue.iter().map(|(title, request)| {
+            (
+                title.clone(),
+                StoredRequest {
+                    reasons: request.reasons().map(str::to_owned).collect(),
+                    priority: request.priority(),
+                    status: request.status().clone(),
+                },
+            )
+        }))
+        .unwrap();
+        let axe = rebuilt.get(&title("Axe")).unwrap();
+        assert_eq!(axe.reasons().collect::<Vec<_>>(), ["Also needed", "Needed"]);
+        assert_eq!(axe.priority(), 3);
+        assert_eq!(axe.status(), &RequestStatus::Dismissed);
+    }
+
+    #[test]
+    fn restore_applies_the_rules_the_queue_enforces() {
+        let one = |request: StoredRequest| RequestQueue::restore([(title("Axe"), request)]);
+        assert_eq!(
+            one(stored(&[], 0, RequestStatus::Requested)).unwrap_err(),
+            QueueError::InvalidStoredQueue
+        );
+        assert_eq!(
+            one(stored(&["line\nbreak"], 0, RequestStatus::Requested)).unwrap_err(),
+            QueueError::InvalidReason
+        );
+        let nine: Vec<String> = (0..=MAX_REASONS).map(|n| format!("Reason {n}")).collect();
+        let nine: Vec<&str> = nine.iter().map(String::as_str).collect();
+        assert_eq!(
+            one(stored(&nine, 0, RequestStatus::Requested)).unwrap_err(),
+            QueueError::TooManyReasons
+        );
+        let self_redirect = RequestStatus::UnresolvedTarget {
+            target: title("Axe"),
+            newer_than: None,
+        };
+        assert_eq!(
+            one(stored(&["Needed"], 0, self_redirect)).unwrap_err(),
+            QueueError::RedirectCycle
+        );
+        // Repeated reasons are one reason.
+        let merged = one(stored(&["Needed", "Needed"], 0, RequestStatus::Requested)).unwrap();
+        assert_eq!(merged.get(&title("Axe")).unwrap().reasons().len(), 1);
+    }
+
+    #[test]
+    fn restore_refuses_repeated_titles_and_too_many_requests() {
+        let request = || stored(&["Needed"], 0, RequestStatus::Requested);
+        assert_eq!(
+            RequestQueue::restore([(title("Axe"), request()), (title("Axe"), request())])
+                .unwrap_err(),
+            QueueError::InvalidStoredQueue
+        );
+        let many = (0..=MAX_REQUESTS).map(|n| (title(&format!("Page {n}")), request()));
+        assert_eq!(
+            RequestQueue::restore(many).unwrap_err(),
+            QueueError::TooManyRequests
+        );
+        let exact = (0..MAX_REQUESTS).map(|n| (title(&format!("Page {n}")), request()));
+        assert_eq!(
+            RequestQueue::restore(exact).unwrap().iter().len(),
+            MAX_REQUESTS
+        );
     }
 }
