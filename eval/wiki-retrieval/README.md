@@ -43,7 +43,7 @@ Top-level fields:
 | `observed_sections` | Section paths seen on the page |
 | `note` | Optional caveat |
 
-A **section path** is heading texts from the top level down, joined by ` > `, for example `Walkthrough > Preparing for the fight`. A section path names a section by heading text, which can change between revisions; the revision fields say which text was observed.
+A **section path** is heading texts from the top level down, joined by ` > `, for example `Walkthrough > Preparing for the fight`. A section path names a section by heading text, which can change between revisions; the revision fields say which text was observed. The empty string names the **lead**, the text before the first heading, so a lead can be judged apart from the sections below it; list it in `observed_sections` as `""` when judged.
 
 ### Query record
 
@@ -93,13 +93,13 @@ Report results for the `hardcore_worlds` queries separately, as well as overall,
 
 ### Coverage
 
-25 queries: 3 exact-name, 4 multi-entity, 4 game-mechanic, 2 quest, 2 skilling, 7 Hardcore safety and 3 money-making. By mode: 5 Hardcore Worlds, 2 Hardcore Ironman contrast and 18 mode-independent. By checks: 18 `verified`/`provisional`, 5 `partial`/`provisional`, 1 `ambiguous` (`q023`) and 1 `unresolved` (`q025`, the Hardcore Worlds economy, which has no dedicated section on the Hardcore Worlds page). Several queries deliberately test redirects (`fairy rings`), wording that avoids the page's own terms (`lexical_gap`) and answers spread over more than one page. `retired_query_ids` lists four earlier queries that were replaced by Hardcore Worlds queries to stay near 25.
+28 queries: 4 exact-name, 4 multi-entity, 5 game-mechanic, 3 quest, 2 skilling, 7 Hardcore safety and 3 money-making. By mode: 5 Hardcore Worlds, 2 Hardcore Ironman contrast and 21 mode-independent. By checks: 3 `verified`/`reviewed` (`q031` to `q033`, added in 0.2.0 with maintainer-reviewed expectations), 18 `verified`/`provisional`, 5 `partial`/`provisional`, 1 `ambiguous` (`q023`) and 1 `unresolved` (`q025`, the Hardcore Worlds economy, which has no dedicated section on the Hardcore Worlds page). Several queries deliberately test redirects (`fairy rings`), wording that avoids the page's own terms (`lexical_gap`) and answers spread over more than one page. `retired_query_ids` lists four earlier queries that were replaced by Hardcore Worlds queries to stay near 25.
 
 ## Matching rules
 
 A retrieval result is `(page, section path)`, with the page title resolved through redirects to the canonical title in the dataset.
 
-- **Section match:** the result matches a judgement if it is on the same page and its section path equals the judged path or is a descendant of it. A judgement whose `section` is `null` matches any section of that page.
+- **Section match:** the result matches a judgement if it is on the same page and its section path equals the judged path or is a descendant of it. A judgement whose `section` is `null` matches any section of that page, including the lead. A judgement whose `section` is `""` matches only results with no heading, and no headed section matches it.
 - **Whole-page judgements.** A judgement whose `section` is `null` is satisfied by any section of that page, so section recall on a query whose grade-2 judgements are all page-level is effectively page recall. Leave such queries out of section-level aggregates and report them at page level only.
 - **Page match:** the result is on the same page as the judgement, regardless of section. Use this for engines that return whole pages.
 - A result that is an ancestor of the judged section (a larger chunk containing it) counts as a page match only.
@@ -251,12 +251,12 @@ Latency is one pass in one process, so it is not split into cold and warm runs, 
 - Record every judged page in `pages` with the title observed after redirects, and every judged section in `observed_sections`. If a section cannot be observed, set the query's `references` to `partial` or `unverified` (and `relevance` to `unresolved` if no reference exists) and explain why in `notes`. Grades start as `provisional`; use `reviewed` only after a person has read the section text.
 - Keep text short and original. Do not paste Wiki text into any field. The structural test rejects strings longer than 500 characters, but a length bound cannot show that a short string is not copied text, so a reviewer confirms originality by reading the diff.
 - Check references from manually supplied exports (where the licensing gate in [issue #6](https://github.com/whcas/OSRS-MCP/issues/6) allows it) or by a person reading the page. Do not fetch Wiki pages with scripts or tools, and do not contact the operator, in line with the human-only acquisition policy in the [investigation](../../docs/investigations/wiki-acquisition.md).
-- The 15 to 25 query range checked by the test describes the initial 0.1.0 benchmark. It is not a limit of the format; larger datasets are fine, and the dataset-specific scope checks stay separate from format validation and scoring.
+- The 15 to 30 query range checked by the test describes the 0.1.0 and 0.2.0 benchmarks. It is not a limit of the format; larger datasets are fine, and the dataset-specific scope checks stay separate from format validation and scoring.
 
 ## Limitations
 
 - **Retrieval, not answers.** A system can retrieve the right section and still give bad advice, or retrieve nothing relevant and answer from memory. Answer quality needs a separate evaluation with human or model grading, which is out of scope here.
-- **Small and hand-built.** 25 queries, written by one author, cover a narrow slice of the Wiki. Differences between engines on a few queries are noise. Treat results as a smoke signal, not a ranking with statistical weight.
+- **Small and hand-built.** 28 queries, written by one author, cover a narrow slice of the Wiki. Differences between engines on a few queries are noise. Treat results as a smoke signal, not a ranking with statistical weight.
 - **Grades are provisional.** They come from page and section titles. No section text was read or human-reviewed, so a high score may reflect the author's title-based guesses. Some page headings were also observed only partially (see `references: partial` and `headings_complete`).
 - **Heading text drifts.** Section identity is heading text, which edits can change. Revision fields help but cover only some pages (`oldid` is `null` for several).
 - **Observed through a model-assisted fetch tool**, not by reading raw pages in a browser; re-verify before relying on any single reference.

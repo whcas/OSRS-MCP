@@ -1,12 +1,12 @@
 {
   "format_version": 1,
   "dataset_id": "osrs-wiki-retrieval",
-  "dataset_version": "0.1.0",
+  "dataset_version": "0.2.0",
   "created": "2026-11-26",
   "source": {
     "site": "https://oldschool.runescape.wiki",
     "observed_on": "2026-11-26",
-    "method": "Page existence, redirects and headings read through a model-assisted fetch tool; relevance grades are provisional author judgements from page and section titles; no section text has been read or reviewed.",
+    "method": "Page existence, redirects and headings read through a model-assisted fetch tool; relevance grades are provisional author judgements from page and section titles; no section text has been read or reviewed. Queries q031 to q033 were added on 2026-12-01: their page and section headings were checked against a manually supplied export, and their relevance was reviewed by the maintainer. The revision the maintainer reviewed is not recorded.",
     "licence_note": "Contains only page titles, section heading names and revision identifiers from the OSRS Wiki, plus original queries. No Wiki prose is included."
   },
   "modes": {
@@ -54,15 +54,23 @@
       "revision_basis": "not_observed",
       "headings_complete": true,
       "observed_sections": [
+        "",
         "Using fairy rings",
         "Closest points of interest to fairy rings",
         "Combinations",
+        "Combinations > \"A\" combinations",
+        "Combinations > \"B\" combinations",
+        "Combinations > \"C\" combinations",
+        "Combinations > \"D\" combinations",
+        "Combinations > Sequences",
+        "Combinations > Unused combinations",
         "Overview",
         "Changes",
         "Gallery",
         "Trivia",
         "References"
-      ]
+      ],
+      "note": "The empty path is the lead. The heading list was read from a manually supplied export of revision 15397230 (2026-11-09); the revision the maintainer reviewed is unconfirmed."
     },
     {
       "title": "Ironman Mode",
@@ -305,11 +313,19 @@
       "oldid": null,
       "last_modified": null,
       "revision_basis": "not_observed",
-      "headings_complete": false,
+      "headings_complete": true,
       "observed_sections": [
+        "",
         "Details",
         "Walkthrough",
+        "Walkthrough > Master Gardener",
+        "Walkthrough > Surprise!",
         "Walkthrough > Unlocking fairy rings",
+        "Walkthrough > Regrouping",
+        "Walkthrough > Magic essence",
+        "Walkthrough > Magic essence > Star flower",
+        "Walkthrough > Magic essence > Gorak claws",
+        "Walkthrough > The final scene",
         "Rewards",
         "Required for completing",
         "Transcript",
@@ -317,7 +333,7 @@
         "Changes",
         "Trivia"
       ],
-      "note": "Walkthrough sub-headings were only partly read from a fetch-tool summary."
+      "note": "The empty path is the lead. The heading list was read from a manually supplied export of revision 15372454 (2026-10-14); the revision the maintainer reviewed is unconfirmed. The Details section is a single infobox template call, so the scorer treats it as template-only."
     },
     {
       "title": "Pay-to-play Prayer training",
@@ -1065,6 +1081,72 @@
       ],
       "judgements": [],
       "notes": "The Hardcore Worlds page has no heading devoted to the economy (observed 2026-11-26); its lead text and change history may touch on it but that was not verified. Do not score until a reference is found."
+    },
+    {
+      "id": "q031",
+      "category": "game_mechanic",
+      "mode": "mode_independent",
+      "query": "fairy rings requirements",
+      "intent": "The lead of the Fairy ring page answers the unlock question directly; a hit elsewhere on the page is page credit only.",
+      "references": "verified",
+      "relevance": "reviewed",
+      "tags": [
+        "lead"
+      ],
+      "judgements": [
+        {
+          "page": "Fairy ring",
+          "section": "",
+          "grade": 2
+        }
+      ],
+      "notes": "Maintainer-reviewed expectation. The lead is judged as its own section (the empty path). Headings verified against the revision 15397230 export."
+    },
+    {
+      "id": "q032",
+      "category": "quest",
+      "mode": "mode_independent",
+      "query": "fairytale skill requirements",
+      "intent": "The note beside the skill requirements separates the levels needed to finish the quest from the progress needed to unlock the rings.",
+      "references": "verified",
+      "relevance": "reviewed",
+      "tags": [
+        "cross_page",
+        "primary_and_supporting"
+      ],
+      "judgements": [
+        {
+          "page": "Fairytale II - Cure a Queen",
+          "section": "Details",
+          "grade": 2
+        },
+        {
+          "page": "Fairytale II - Cure a Queen",
+          "section": "Walkthrough > Unlocking fairy rings",
+          "grade": 1
+        }
+      ],
+      "notes": "Maintainer-reviewed expectation. The primary target is the Requirements field within Details; the walkthrough section is the supporting target for the unlock steps. In the revision 15372454 export Details is one template call, so the scorer counts it as template-only and cannot credit it; the field's text is still stored and searchable. The walkthrough section sits beside Master Gardener, not under it."
+    },
+    {
+      "id": "q033",
+      "category": "exact_name",
+      "mode": "mode_independent",
+      "query": "AJR",
+      "intent": "The target is the table row for the code AJR, which must come back together with its destination.",
+      "references": "verified",
+      "relevance": "reviewed",
+      "tags": [
+        "table_row"
+      ],
+      "judgements": [
+        {
+          "page": "Fairy ring",
+          "section": "Combinations > \"A\" combinations",
+          "grade": 2
+        }
+      ],
+      "notes": "Maintainer-reviewed expectation. A hit on another row of the same section satisfies the section metric without answering; check the returned chunk for the row. Headings verified against the revision 15397230 export."
     }
   ],
   "retired_query_ids": [

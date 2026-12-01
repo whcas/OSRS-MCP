@@ -43,15 +43,15 @@ fn initial_benchmark_declares_its_identity_and_grades() {
     );
 }
 
-/// Scope check for the initial 0.1.0 benchmark only. The 15 to 25 range is not
+/// Scope check for the 0.1.0 and 0.2.0 benchmarks only. The 15 to 30 range is not
 /// a limit of the format: later dataset versions may be larger.
 #[test]
 fn initial_benchmark_query_count_and_categories_cover_the_planned_scope() {
     let dataset = load();
 
     assert!(
-        (15..=25).contains(&dataset.queries().len()),
-        "expected 15 to 25 queries, found {}",
+        (15..=30).contains(&dataset.queries().len()),
+        "expected 15 to 30 queries, found {}",
         dataset.queries().len()
     );
     for category in REQUIRED_CATEGORIES {
