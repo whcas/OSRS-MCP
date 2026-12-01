@@ -82,7 +82,10 @@ request. If it holds several sources, add `--site "<site name>"`.
   newer revision, so exporting the same revision again does not settle it.
   `refresh` on a redirect asks for the page the redirect leads to, because
   that is where a newer revision comes from. Exporting or importing only the
-  redirect page does not settle it, and `titles` prints the destination.
+  redirect page does not settle it, and `titles` prints the destination. The
+  request keeps waiting for that page even if the redirect later moves to
+  another one: a newer revision of some other page does not settle it, and only
+  a strictly newer import of the page `titles` printed does.
 
 Neither command can tell that an imported page is incomplete. The queue does
 not look at page text, so it cannot track template output, transcluded pages or

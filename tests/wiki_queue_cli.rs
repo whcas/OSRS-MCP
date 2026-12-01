@@ -258,3 +258,46 @@ fn refreshing_an_alias_exports_its_destination_until_a_newer_target_is_imported(
     let closed = stdout(&workspace.queue(&["list", "--all"]));
     assert!(closed.contains("satisfied by revision 11"), "{closed}");
 }
+
+#[test]
+fn a_redirect_that_moves_to_another_page_does_not_satisfy_a_refresh_of_the_old_one() {
+    let workspace = Workspace::new();
+    workspace.import(&[(1, "A", 10, None), (2, "Alias", 20, Some("A"))]);
+    stdout(&workspace.queue(&["refresh", "Alias", "--reason", "stale"]));
+    let printed = stdout(&workspace.queue(&["titles"]));
+    assert_eq!(printed, "A\n");
+
+    // The wiki moves the alias to B, and B's revision is far higher than A's.
+    // A itself is not touched.
+    workspace.import(&[(2, "Alias", 21, Some("B")), (3, "B", 500, None)]);
+    let reconciled = stdout(&workspace.queue(&["reconcile"]));
+    assert!(reconciled.contains("Satisfied: 0"), "{reconciled}");
+    assert!(reconciled.contains("Still to export: 1"), "{reconciled}");
+    assert_eq!(
+        stdout(&workspace.queue(&["titles"])),
+        printed,
+        "the request is still for a newer A"
+    );
+    let listing = stdout(&workspace.queue(&["list"]));
+    assert!(
+        listing.contains("redirect destination \"A\" must be newer than revision 10"),
+        "{listing}"
+    );
+
+    // A newer A, exported from the printed title, settles it even though the
+    // alias no longer leads there.
+    let page_id = |title: &str| match title {
+        "A" => 1,
+        other => panic!("the command printed an unexpected title: {other}"),
+    };
+    let export: Vec<(u64, &str, u64, Option<&str>)> = printed
+        .lines()
+        .map(|title| (page_id(title), title, 11, None))
+        .collect();
+    workspace.import(&export);
+    let reconciled = stdout(&workspace.queue(&["reconcile"]));
+    assert!(reconciled.contains("Satisfied: 1\n  Alias"), "{reconciled}");
+    assert_eq!(stdout(&workspace.queue(&["titles"])), "");
+    let closed = stdout(&workspace.queue(&["list", "--all"]));
+    assert!(closed.contains("satisfied by revision 11"), "{closed}");
+}

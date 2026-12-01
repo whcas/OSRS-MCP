@@ -24,7 +24,7 @@ use thiserror::Error;
 use super::commands::{CommandError, Corpus, open_corpus};
 use super::queue::{QueueError, RequestQueue, RequestStatus, RequestTitle};
 use super::request_store::{RequestStore, RequestStoreError};
-use super::{Resolution, SourceId, StoreError};
+use super::{Resolution, SourceId, Store, StoreError, TitleMatch};
 
 /// Why a queue operation failed.
 #[derive(Debug, Error)]
@@ -293,8 +293,8 @@ pub fn reconcile(request: &ReadRequest) -> Result<ReconcileReport, QueueCommandE
     let mut observations = Vec::new();
     for (title, entry) in store.load(&source)?.iter() {
         if exported_title(title, entry.status()).is_some() {
-            let resolution = corpus.resolve(&source, title.as_str())?;
-            observations.push((title.clone(), observe(&resolution)));
+            let observation = observe_request(&corpus, &source, title, entry.status())?;
+            observations.push((title.clone(), observation));
         }
     }
     let outcome = store.update(&source, |queue| Ok(apply(queue, observations)))?;
@@ -396,18 +396,86 @@ fn titles_to_export(queue: &RequestQueue) -> Vec<RequestTitle> {
 /// What the database says about one outstanding request.
 #[derive(Debug, PartialEq, Eq)]
 enum Observation {
-    /// The title leads to an imported page at this revision.
-    Imported(NonZeroU64),
+    /// A page was found. `page` is the title the page has, which the queue
+    /// compares with the title the request is waiting for before it looks at
+    /// the revision.
+    Imported {
+        page: RequestTitle,
+        revision: NonZeroU64,
+    },
     /// The title is a redirect whose destination is not imported.
     MissingTarget(RequestTitle),
     /// Nothing usable: not imported, a loop, too long a chain, ambiguous, or a
-    /// redirect target that is not a valid title.
+    /// title that is not a valid request title.
     Nothing,
 }
 
-fn observe(resolution: &Resolution) -> Observation {
+/// Looks at the page a request is waiting for.
+///
+/// A request that carries a baseline (a refresh) or names a destination waits
+/// for one particular page, so that page is read by its own title: the alias
+/// may since have moved to another page, and that page's revision says nothing
+/// about the one that was asked for. A plain request only needs its title to
+/// lead to an imported page, so it is followed through redirects.
+fn observe_request(
+    corpus: &Store,
+    source: &SourceId,
+    title: &RequestTitle,
+    status: &RequestStatus,
+) -> Result<Observation, StoreError> {
+    // A request with no baseline only needs its title to be usable, so an
+    // imported page at the end of the title's redirects meets it, whichever
+    // page that is; `meets` is the title the request is waiting for.
+    let followed = |meets: &RequestTitle| {
+        Ok(observe_resolution(
+            &corpus.resolve(source, title.as_str())?,
+            meets,
+        ))
+    };
+    match status {
+        RequestStatus::Requested => followed(title),
+        RequestStatus::RefreshRequested(_) => {
+            Ok(own_page(corpus, source, title)?.unwrap_or(Observation::Nothing))
+        }
+        RequestStatus::UnresolvedTarget { target, newer_than } => {
+            match own_page(corpus, source, target)? {
+                Some(found) => Ok(found),
+                // Not imported yet. Without a baseline the alias may have
+                // moved on, so follow it again; a refresh keeps waiting for
+                // its own page.
+                None if newer_than.is_none() => followed(target),
+                None => Ok(Observation::Nothing),
+            }
+        }
+        RequestStatus::Satisfied(_) | RequestStatus::Dismissed => Ok(Observation::Nothing),
+    }
+}
+
+/// The page stored under exactly this title, without following redirects.
+fn own_page(
+    corpus: &Store,
+    source: &SourceId,
+    title: &RequestTitle,
+) -> Result<Option<Observation>, StoreError> {
+    let TitleMatch::Unique(page) = corpus.page_by_title(source, title.as_str())? else {
+        return Ok(None);
+    };
+    Ok(RequestTitle::parse(page.title.as_str())
+        .ok()
+        .map(|found| Observation::Imported {
+            page: found,
+            revision: page.revision.as_non_zero(),
+        }))
+}
+
+/// What a title's redirect chain shows. A page found at its end meets the
+/// request, so it is reported under the title `meets` that the request waits for.
+fn observe_resolution(resolution: &Resolution, meets: &RequestTitle) -> Observation {
     match resolution {
-        Resolution::Found { page, .. } => Observation::Imported(page.revision.as_non_zero()),
+        Resolution::Found { page, .. } => Observation::Imported {
+            page: meets.clone(),
+            revision: page.revision.as_non_zero(),
+        },
         Resolution::MissingTarget { target, .. } => {
             // A redirect may name a section of the destination; the page is
             // what has to be exported.
@@ -433,16 +501,16 @@ fn apply(queue: &mut RequestQueue, observations: Vec<(RequestTitle, Observation)
     let mut satisfied = Vec::new();
     let mut awaiting_target = Vec::new();
     for (title, observation) in observations {
-        let Some(expected) = queue
+        if queue
             .get(&title)
             .and_then(|request| exported_title(&title, request.status()))
-            .cloned()
-        else {
+            .is_none()
+        {
             continue;
-        };
+        }
         match observation {
-            Observation::Imported(revision) => {
-                if queue.record_import(&title, &expected, revision) == Ok(true) {
+            Observation::Imported { page, revision } => {
+                if queue.record_import(&title, &page, revision) == Ok(true) {
                     satisfied.push(title);
                 }
             }
@@ -865,6 +933,52 @@ mod tests {
             workspace.listed(true),
             [("Alias".to_owned(), 0, "satisfied 11".to_owned())]
         );
+    }
+
+    #[test]
+    fn an_alias_that_moves_does_not_satisfy_a_refresh_of_its_old_destination() {
+        let workspace =
+            Workspace::with_pages(&[Page(1, "A", 10, None), Page(2, "Alias", 20, Some("A"))]);
+        workspace.refresh("Alias").unwrap();
+
+        workspace.import(&[Page(2, "Alias", 21, Some("B")), Page(3, "B", 500, None)]);
+        assert_eq!(reconcile(&workspace.read()).unwrap().satisfied, []);
+        assert_eq!(workspace.to_export(), ["A"]);
+        assert_eq!(
+            workspace.listed(false),
+            [("Alias".to_owned(), 0, "unresolved A".to_owned())]
+        );
+
+        workspace.import(&[Page(1, "A", 11, None)]);
+        assert_eq!(reconcile(&workspace.read()).unwrap().satisfied.len(), 1);
+        assert_eq!(workspace.to_export(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_refreshed_page_that_becomes_a_redirect_is_measured_by_its_own_revision() {
+        let workspace = Workspace::with_pages(&[Page(1, "Axe", 10, None)]);
+        workspace.refresh("Axe").unwrap();
+
+        // Axe now redirects to a page with a far higher revision.
+        workspace.import(&[Page(2, "Pickaxe", 900, None)]);
+        workspace.import(&[Page(1, "Axe", 10, Some("Pickaxe"))]);
+        assert_eq!(reconcile(&workspace.read()).unwrap().satisfied, []);
+        assert_eq!(workspace.to_export(), ["Axe"]);
+
+        workspace.import(&[Page(1, "Axe", 11, Some("Pickaxe"))]);
+        assert_eq!(reconcile(&workspace.read()).unwrap().satisfied.len(), 1);
+    }
+
+    #[test]
+    fn an_alias_waiting_for_a_missing_destination_is_met_if_it_moves_to_an_imported_page() {
+        let workspace = Workspace::with_pages(&[Page(2, "Alias", 20, Some("A"))]);
+        workspace.add(&["Alias"], "tool", None).unwrap();
+        reconcile(&workspace.read()).unwrap();
+        assert_eq!(workspace.to_export(), ["A"]);
+
+        workspace.import(&[Page(2, "Alias", 21, Some("B")), Page(3, "B", 5, None)]);
+        assert_eq!(reconcile(&workspace.read()).unwrap().satisfied.len(), 1);
+        assert_eq!(workspace.to_export(), Vec::<String>::new());
     }
 
     #[test]
