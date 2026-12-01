@@ -67,7 +67,7 @@ const MAX_REDIRECTS: usize = 10;
 /// importer can store.
 pub const RESPONSE_BUDGET_BYTES: usize = 64_000;
 /// Bytes of the result envelope around the two copies of the response.
-const RESULT_WRAPPER_BYTES: usize = 512;
+pub(super) const RESULT_WRAPPER_BYTES: usize = 512;
 /// Bytes of the budget kept for the outline once the first chunk is in, so a
 /// run of large chunks cannot crowd it out entirely.
 const OUTLINE_RESERVE_BYTES: usize = 12_000;
@@ -462,7 +462,7 @@ fn fit_to_budget(
 /// Bytes `value` adds to a result on the wire: its JSON, plus the same JSON
 /// again as the escaped string of the text copy. Large if it cannot be
 /// serialised, so a part that cannot be measured is left out.
-fn wire_len<T: Serialize>(value: &T) -> usize {
+pub(super) fn wire_len<T: Serialize>(value: &T) -> usize {
     serde_json::to_string(value)
         .and_then(|json| serde_json::to_string(&json).map(|escaped| json.len() + escaped.len()))
         .unwrap_or(usize::MAX / 4)

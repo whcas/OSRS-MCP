@@ -26,6 +26,11 @@ use super::queue::{QueueError, RequestQueue, RequestStatus, RequestTitle};
 use super::request_store::{RequestStore, RequestStoreError};
 use super::{Resolution, SourceId, Store, StoreError, TitleMatch};
 
+/// The environment variable that names the queue file when `--queue` is not
+/// given and that tells the MCP server where to read it. There is no default
+/// location.
+pub const QUEUE_ENV: &str = "OSRS_MCP_WIKI_QUEUE";
+
 /// Why a queue operation failed.
 #[derive(Debug, Error)]
 pub enum QueueCommandError {
@@ -133,13 +138,51 @@ pub struct QueueListing {
     pub entries: Vec<QueueEntry>,
 }
 
+/// Why a page is to be exported. Later variants take precedence when requests
+/// for one page disagree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ExportKind {
+    /// A redirect leads here and the page is not imported.
+    RedirectDestination,
+    /// The page is not imported.
+    MissingPage,
+    /// The page is imported and a strictly newer revision is wanted.
+    NewerRevision,
+}
+
+/// One page to export, with the requests that want it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportEntry {
+    /// The title to paste into `Special:Export`.
+    pub title: RequestTitle,
+    /// The highest priority among the requests that want it.
+    pub priority: u8,
+    /// Why it is wanted.
+    pub kind: ExportKind,
+    /// Requests made under another title that lead here, in title order: the
+    /// aliases whose destination this is.
+    pub requested_as: Vec<RequestTitle>,
+    /// The distinct reasons of all those requests, in lexical order.
+    pub reasons: Vec<String>,
+}
+
 /// The pages a person should export next.
 #[derive(Debug)]
 pub struct ExportTitles {
     /// The source they belong to.
     pub source: SourceId,
-    /// Distinct titles, most urgent first.
-    pub titles: Vec<RequestTitle>,
+    /// Distinct pages, most urgent first.
+    pub entries: Vec<ExportEntry>,
+    /// How many requests the queue holds in all, outstanding or closed, so an
+    /// empty queue can be told from one with nothing left to export.
+    pub requests_on_file: usize,
+}
+
+impl ExportTitles {
+    /// The titles, most urgent first.
+    pub fn titles(&self) -> impl ExactSizeIterator<Item = &RequestTitle> {
+        self.entries.iter().map(|entry| &entry.title)
+    }
 }
 
 /// What a change to the queue touched.
@@ -272,7 +315,8 @@ pub fn export_titles(request: &ReadRequest) -> Result<ExportTitles, QueueCommand
     let (source, queue) = read(&request.target)?;
     Ok(ExportTitles {
         source,
-        titles: titles_to_export(&queue),
+        entries: export_entries(&queue),
+        requests_on_file: queue.iter().len(),
     })
 }
 
@@ -372,25 +416,66 @@ fn entries(queue: &RequestQueue, include_closed: bool) -> Vec<QueueEntry> {
     entries.into_iter().map(|(_, entry)| entry).collect()
 }
 
-/// Distinct titles to export, most urgent first. A title wanted by several
-/// requests takes the highest priority among them.
-fn titles_to_export(queue: &RequestQueue) -> Vec<RequestTitle> {
-    let mut wanted: Vec<(&RequestTitle, u8)> = Vec::new();
+/// Distinct pages to export, most urgent first, then by title. A page wanted
+/// by several requests takes the highest priority among them.
+fn export_entries(queue: &RequestQueue) -> Vec<ExportEntry> {
+    let mut entries: Vec<ExportEntry> = Vec::new();
     for (title, request) in queue.iter() {
         let Some(page) = exported_title(title, request.status()) else {
             continue;
         };
-        match wanted.iter_mut().find(|(known, _)| *known == page) {
-            Some((_, priority)) => *priority = (*priority).max(request.priority()),
-            None => wanted.push((page, request.priority())),
+        let kind = export_kind(request.status());
+        let index = entries
+            .iter()
+            .position(|entry| entry.title == *page)
+            .unwrap_or_else(|| {
+                entries.push(ExportEntry {
+                    title: page.clone(),
+                    priority: 0,
+                    kind,
+                    requested_as: Vec::new(),
+                    reasons: Vec::new(),
+                });
+                entries.len() - 1
+            });
+        let entry = &mut entries[index];
+        entry.priority = entry.priority.max(request.priority());
+        entry.kind = entry.kind.max(kind);
+        if title != page {
+            entry.requested_as.push(title.clone());
+        }
+        for reason in request.reasons() {
+            if !entry.reasons.iter().any(|known| known == reason) {
+                entry.reasons.push(reason.to_owned());
+            }
         }
     }
-    wanted.sort_by(|(left, left_priority), (right, right_priority)| {
-        right_priority
-            .cmp(left_priority)
-            .then_with(|| left.cmp(right))
+    for entry in &mut entries {
+        entry.reasons.sort();
+    }
+    entries.sort_by(|left, right| {
+        right
+            .priority
+            .cmp(&left.priority)
+            .then_with(|| left.title.cmp(&right.title))
     });
-    wanted.into_iter().map(|(title, _)| title.clone()).collect()
+    entries
+}
+
+const fn export_kind(status: &RequestStatus) -> ExportKind {
+    match status {
+        RequestStatus::Requested | RequestStatus::Satisfied(_) | RequestStatus::Dismissed => {
+            ExportKind::MissingPage
+        }
+        RequestStatus::RefreshRequested(_)
+        | RequestStatus::UnresolvedTarget {
+            newer_than: Some(_),
+            ..
+        } => ExportKind::NewerRevision,
+        RequestStatus::UnresolvedTarget {
+            newer_than: None, ..
+        } => ExportKind::RedirectDestination,
+    }
 }
 
 /// What the database says about one outstanding request.
@@ -528,7 +613,7 @@ fn apply(queue: &mut RequestQueue, observations: Vec<(RequestTitle, Observation)
     Reconciled {
         satisfied,
         awaiting_target,
-        still_to_export: titles_to_export(queue).len(),
+        still_to_export: export_entries(queue).len(),
     }
 }
 
@@ -655,8 +740,7 @@ mod tests {
         fn to_export(&self) -> Vec<String> {
             export_titles(&self.read())
                 .unwrap()
-                .titles
-                .iter()
+                .titles()
                 .map(|title| title.as_str().to_owned())
                 .collect()
         }
@@ -774,6 +858,66 @@ mod tests {
         // Both redirects now ask for one destination, which appears once,
         // with the higher of their priorities.
         assert_eq!(workspace.to_export(), ["Zanaris", "Hand axe", "Bank"]);
+    }
+
+    #[test]
+    fn export_entries_say_why_each_page_is_wanted_and_for_whom() {
+        let workspace = Workspace::with_pages(&[
+            Page(1, "Axe", 10, None),
+            Page(2, "Hatchet", 20, Some("Hand axe")),
+            Page(3, "Pickaxe", 30, Some("Hand axe")),
+        ]);
+        workspace.add(&["Bank"], "fast travel", Some(2)).unwrap();
+        workspace.add(&["Hatchet"], "tool", None).unwrap();
+        workspace.add(&["Pickaxe"], "mining", None).unwrap();
+        reconcile(&workspace.read()).unwrap();
+        workspace.refresh("Axe").unwrap();
+
+        let export = export_titles(&workspace.read()).unwrap();
+        let shown: Vec<_> = export
+            .entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.title.as_str(),
+                    entry.priority,
+                    entry.kind,
+                    entry
+                        .requested_as
+                        .iter()
+                        .map(RequestTitle::as_str)
+                        .collect::<Vec<_>>(),
+                    entry.reasons.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    "Bank",
+                    2,
+                    ExportKind::MissingPage,
+                    vec![],
+                    vec!["fast travel".to_owned()]
+                ),
+                (
+                    "Axe",
+                    0,
+                    ExportKind::NewerRevision,
+                    vec![],
+                    vec!["newer please".to_owned()]
+                ),
+                (
+                    "Hand axe",
+                    0,
+                    ExportKind::RedirectDestination,
+                    vec!["Hatchet", "Pickaxe"],
+                    vec!["mining".to_owned(), "tool".to_owned()]
+                ),
+            ]
+        );
+        assert_eq!(export.requests_on_file, 4);
     }
 
     #[test]

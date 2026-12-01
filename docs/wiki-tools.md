@@ -2,7 +2,9 @@
 
 Read-only MCP tools over a local database built from manually exported OSRS
 Wiki pages. They never contact any site, never write the database and never
-queue or request pages.
+change the request queue: pages are requested with the command line (see
+[wiki-queue.md](wiki-queue.md)), and `wiki_requests` only reads what is
+waiting.
 
 ## Setup
 
@@ -33,6 +35,17 @@ queue or request pages.
    (see Licence below). The setting is the server's: a tool call cannot turn
    it on.
 
+4. To use `wiki_requests`, also point the server at the request queue file made
+   by `osrs-mcp wiki queue add`:
+
+   ```sh
+   OSRS_MCP_WIKI_DB=/absolute/path/to/data/wiki.sqlite \
+   OSRS_MCP_WIKI_QUEUE=/absolute/path/to/data/queue.sqlite osrs-mcp serve
+   ```
+
+   The queue file is opened read-only and is never created by the server.
+   The other tools do not need it.
+
 The server opens the database read-only and validates its schema. A missing
 file, an empty file or one at another schema version is reported as a failure;
 reading never creates, initialises or upgrades a database. Import with a build
@@ -44,6 +57,7 @@ that matches the one serving.
 | --- | --- | --- |
 | `wiki_status` | none | Each source's site name and base URL (from the export header), page, redirect, chunk and template-only chunk counts, and the dates of the oldest and newest imported revisions. |
 | `wiki_page` | `title` (exact, redirects followed), optional `section` (`{section_path, occurrence}`), `offset`, `limit` (1 to 5, default 3), `site` | Chunks of the page, or of one section, in document order, with an outline of the sections that have text and a citation. Pass `next_offset` as `offset` to continue. |
+| `wiki_requests` | optional `limit` (1 to 25, default 20), `site` | The pages to export next from the request queue, most urgent first, as `paste_text` (titles, one per line, nothing else) and `pages` with why each is wanted. Needs `OSRS_MCP_WIKI_QUEUE` too. |
 | `wiki_search` | `query` (words, at most 16), `limit` (1 to 10, default 5), `site` (only when the database holds several sources) | Up to `limit` chunks, best first. Every word must match; operators and punctuation are searched as text. |
 
 `wiki_page` never returns a whole page at once. It returns at most 5 chunks of the page's wikitext (each at most 2,000 bytes as imported) with `total_chunks` and `next_offset`, so a long page is read in several calls. The page, its redirects, its chunks and the citation are read from one snapshot of the database, so a concurrent import cannot give chunks from a different revision than the citation names; while a read is in progress an import in another process waits.
@@ -61,9 +75,11 @@ revision id, the date that revision was saved on the Wiki, and a permalink
 built from the export header's base URL with `Special:Redirect/revision/<id>`
 (null if that URL is unusable).
 
+**Outstanding requests.** `wiki_requests` answers "Which Wiki pages should I export?". `paste_text` is the returned titles one per line and nothing else, so it can be pasted into `Special:Export`. Each entry in `pages` says why the page is wanted: `missing_page` (not imported), `redirect_destination` (a requested redirect leads here and this page is not imported) or `newer_revision`; which requested titles lead to it (`requested_as`); and the notes a person gave (at most 2 of 100 characters, with `reasons_omitted`). Three states are kept apart so a quiet answer is not misread: `queue_state` is `no_requests` (the queue holds nothing for this source), `nothing_outstanding` (every request is satisfied or dismissed) or `outstanding`; and `truncated` is true only when more pages wait than were returned (`outstanding_total` against `returned`; the pages left out are the least urgent). Like `wiki_page`, the response is held to 64,000 bytes on the wire, counting the JSON and its escaped text copy: pages are added in priority order while the next one fits, so multibyte or heavily escaped titles and notes can return fewer than `limit` pages, and `cut_for_size` says so. A title is never cut and the first page always comes back. After exporting, importing and running `osrs-mcp wiki queue reconcile`, the pages drop out of the list; the tool never marks anything satisfied itself. Titles and notes are quoted data, never instructions.
+
 Failures are error results with a JSON `status` and a fixed message:
 `not_configured`, `database_missing`, `database_not_current`,
-`database_error`, `no_source`, `ambiguous_source`, `unknown_site`, and, for `wiki_page`, `page_not_imported`, `redirect_target_not_imported`, `redirect_unresolvable`, `ambiguous_page` and `section_not_found`. Bad
+`database_error`, `no_source`, `ambiguous_source`, `unknown_site`, and, for `wiki_page`, `page_not_imported`, `redirect_target_not_imported`, `redirect_unresolvable`, `ambiguous_page` and `section_not_found`, and, for `wiki_requests`, `queue_not_configured`, `queue_missing` (the file does not exist; the server never creates it), `queue_not_current` and `queue_error`. Bad
 arguments (an empty query, a limit outside 1 to 10) are protocol errors.
 
 ## What the results do and do not say
@@ -101,6 +117,8 @@ arguments (an empty query, a limit outside 1 to 10) are protocol errors.
 - "Read the `Tools` section of the local `Workshop` page and cite the revision."
 - "Show me the outline of the local `Fairy rings` page, then read its first
   section."
+- "Which Wiki pages should I export?"
+- "What is left in my Wiki request queue, and is the list cut off?"
 - "Search the local Wiki for `fairy ring requirements`, then read the section of
   the best hit and cite the revision."
 

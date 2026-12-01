@@ -94,6 +94,16 @@ not look at page text, so it cannot track template output, transcluded pages or
 other content that the local copy lacks (see the limitation below); a request
 is satisfied by a page or revision arriving, never by content being complete.
 
+## Asking an MCP client
+
+With `OSRS_MCP_WIKI_DB` and `OSRS_MCP_WIKI_QUEUE` set for the server, a client
+can answer "Which Wiki pages should I export?" with the read-only
+`wiki_requests` tool ([wiki-tools.md](wiki-tools.md)). It returns the same
+titles `titles` prints, at most 25 per call, most urgent first, as paste-ready
+text plus why each is wanted, and it tells an empty queue, a finished one and
+a cut list apart. It cannot add, dismiss, refresh or reconcile: queue changes
+stay explicit commands you run.
+
 ## Other commands
 
 | Command | What it does |

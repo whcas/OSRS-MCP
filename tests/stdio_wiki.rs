@@ -2,10 +2,14 @@
 //! an MCP client would use them: import a synthetic export with `osrs-mcp wiki
 //! import`, serve it with `osrs-mcp serve`, then go from a `wiki_search` hit to
 //! the hit's section in `wiki_page` and read the cited text, once with only the
-//! database configured (excerpts off) and once with excerpts turned on.
+//! database configured (excerpts off) and once with excerpts turned on. The
+//! request queue is checked the same way: a request made with the command line
+//! is listed by `wiki_requests`, settles once its page is imported and
+//! reconciled, and the page is then read through `wiki_page`.
 //!
 //! It uses no network and no real Wiki content.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -49,14 +53,26 @@ struct Server {
 
 impl Server {
     fn start(database: &Path, excerpts: Option<&str>) -> Self {
+        Self::spawn(database, None, excerpts)
+    }
+
+    fn start_with_queue(database: &Path, queue: &Path, excerpts: Option<&str>) -> Self {
+        Self::spawn(database, Some(queue), excerpts)
+    }
+
+    fn spawn(database: &Path, queue: Option<&Path>, excerpts: Option<&str>) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_osrs-mcp"));
         command
             .arg("serve")
             .env("OSRS_MCP_WIKI_DB", database)
+            .env_remove("OSRS_MCP_WIKI_QUEUE")
             .env_remove("OSRS_MCP_WIKI_EXCERPTS")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        if let Some(queue) = queue {
+            command.env("OSRS_MCP_WIKI_QUEUE", queue);
+        }
         if let Some(value) = excerpts {
             command.env("OSRS_MCP_WIKI_EXCERPTS", value);
         }
@@ -105,6 +121,20 @@ impl Server {
         assert_eq!(message["result"]["isError"], false, "{line}");
         let structured = message["result"]["structuredContent"].clone();
         (line, structured)
+    }
+
+    /// Calls a tool that is expected to fail and returns its failure JSON.
+    fn call_failing(&mut self, id: u64, tool: &str, arguments: &Value) -> Value {
+        let (line, message) = self.request(
+            id,
+            "tools/call",
+            &json!({"name": tool, "arguments": arguments}),
+        );
+        assert_eq!(message["result"]["isError"], true, "{line}");
+        let text = message["result"]["content"][0]["text"]
+            .as_str()
+            .expect("an error result carries text");
+        serde_json::from_str(text).expect("the failure is JSON")
     }
 
     fn initialise(&mut self) {
@@ -234,4 +264,253 @@ fn a_value_that_is_not_a_true_setting_leaves_excerpts_off() {
         assert_eq!(search["excerpts"], "withheld", "{value:?}");
         assert!(lines.iter().all(|line| !line.contains(MARKER)), "{value:?}");
     }
+}
+
+/// One synthetic page: id, title, revision and text.
+type Page<'a> = (u64, &'a str, u64, String);
+
+fn pages_xml(pages: &[Page<'_>]) -> String {
+    let mut body = String::new();
+    for (id, title, revision, text) in pages {
+        let _ = write!(
+            body,
+            "<page><title>{title}</title><ns>0</ns><id>{id}</id><revision><id>{revision}</id>\
+             <timestamp>2026-03-04T05:06:07Z</timestamp><model>wikitext</model>\
+             <format>text/x-wiki</format><text bytes=\"{}\" xml:space=\"preserve\">{text}</text>\
+             </revision></page>",
+            text.len()
+        );
+    }
+    format!(
+        "<mediawiki xmlns=\"{NAMESPACE}\" version=\"0.11\" xml:lang=\"en\">\
+         <siteinfo><sitename>Example Wiki</sitename><dbname>examplewiki</dbname>\
+         <base>https://wiki.example/w/Main_Page</base><generator>MediaWiki 1.45.3</generator>\
+         <case>first-letter</case><namespaces><namespace key=\"0\" case=\"first-letter\" />\
+         </namespaces></siteinfo>{body}</mediawiki>"
+    )
+}
+
+fn import_pages(directory: &Path, database: &Path, pages: &[Page<'_>]) {
+    let export = directory.join("more.xml");
+    fs::write(&export, pages_xml(pages)).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_osrs-mcp"))
+        .args(["wiki", "import"])
+        .arg(&export)
+        .arg("--db")
+        .arg(database)
+        .env_remove("OSRS_MCP_WIKI_DB")
+        .output()
+        .expect("import runs");
+    assert!(output.status.success(), "{output:?}");
+}
+
+/// Runs `osrs-mcp wiki queue <args>` against a queue and a database and
+/// returns its stdout.
+fn queue_cli(args: &[&str], queue: &Path, database: &Path) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_osrs-mcp"))
+        .args(["wiki", "queue"])
+        .args(args)
+        .arg("--queue")
+        .arg(queue)
+        .arg("--db")
+        .arg(database)
+        .env_remove("OSRS_MCP_WIKI_DB")
+        .env_remove("OSRS_MCP_WIKI_QUEUE")
+        .output()
+        .expect("queue command runs");
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn a_requested_page_is_listed_imported_reconciled_and_then_read() {
+    const OIL_MARKER: &str = "OIL-LAMP-MARKER-31c4";
+    let directory = TempDir::new().unwrap();
+    let database = import(directory.path());
+    let queue = directory.path().join("queue.sqlite");
+
+    // The page is missing; a person records the request with the command line.
+    queue_cli(
+        &["add", "oil_lamp", "--reason", "lighting", "--priority", "3"],
+        &queue,
+        &database,
+    );
+    let before = fs::read(&queue).unwrap();
+
+    let mut server = Server::start_with_queue(&database, &queue, Some("1"));
+    server.initialise();
+
+    let missing = server.call_failing(2, "wiki_page", &json!({"title": "Oil lamp"}));
+    assert_eq!(missing["status"], "page_not_imported");
+
+    let (_, waiting) = server.call(3, "wiki_requests", &json!({}));
+    assert_eq!(waiting["queue_state"], "outstanding");
+    assert_eq!(waiting["outstanding_total"], 1);
+    assert_eq!(waiting["truncated"], false);
+    assert_eq!(waiting["source"]["site_name"], "Example Wiki");
+    let printed = waiting["paste_text"].as_str().unwrap().to_owned();
+    assert_eq!(printed, "Oil lamp\n");
+    assert_eq!(waiting["pages"][0]["kind"], "missing_page");
+    assert_eq!(waiting["pages"][0]["priority"], 3);
+    assert_eq!(waiting["pages"][0]["reasons"], json!(["lighting"]));
+    assert_eq!(
+        fs::read(&queue).unwrap(),
+        before,
+        "reading the queue through MCP does not change it"
+    );
+
+    // A person exports exactly the printed titles and imports the file; the
+    // already running server sees it on its next read.
+    let pages: Vec<Page<'_>> = printed
+        .lines()
+        .map(|title| (8, title, 80, format!("A lit lamp {OIL_MARKER}.")))
+        .collect();
+    import_pages(directory.path(), &database, &pages);
+    let still_listed = server.call(4, "wiki_requests", &json!({})).1;
+    assert_eq!(
+        still_listed["paste_text"], "Oil lamp\n",
+        "importing alone does not settle a request"
+    );
+
+    let reconciled = queue_cli(&["reconcile"], &queue, &database);
+    assert!(reconciled.contains("Satisfied: 1"), "{reconciled}");
+
+    let (_, done) = server.call(5, "wiki_requests", &json!({}));
+    assert_eq!(done["queue_state"], "nothing_outstanding");
+    assert_eq!(done["outstanding_total"], 0);
+    assert_eq!(done["truncated"], false);
+    assert_eq!(done["paste_text"], "");
+    assert_eq!(done["pages"], json!([]));
+
+    let (_, page) = server.call(6, "wiki_page", &json!({"title": "Oil lamp"}));
+    assert_eq!(page["title"], "Oil lamp");
+    assert_eq!(page["citation"]["page_id"], 8);
+    assert_eq!(page["citation"]["revision_id"], 80);
+    assert!(
+        page["chunks"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains(OIL_MARKER),
+        "{page}"
+    );
+    server.finish();
+}
+
+#[test]
+fn a_long_queue_is_cut_and_says_so_while_an_empty_one_does_not() {
+    let directory = TempDir::new().unwrap();
+    let database = import(directory.path());
+    let queue = directory.path().join("queue.sqlite");
+    let titles: Vec<String> = (1..=30).map(|number| format!("Page {number:02}")).collect();
+    let mut args = vec!["add"];
+    args.extend(titles.iter().map(String::as_str));
+    args.extend(["--reason", "bulk"]);
+    queue_cli(&args, &queue, &database);
+
+    let mut server = Server::start_with_queue(&database, &queue, None);
+    server.initialise();
+
+    let (_, cut) = server.call(2, "wiki_requests", &json!({}));
+    assert_eq!(cut["queue_state"], "outstanding");
+    assert_eq!(cut["outstanding_total"], 30);
+    assert_eq!(cut["returned"], 20);
+    assert_eq!(cut["truncated"], true);
+    assert_eq!(cut["paste_text"].as_str().unwrap().lines().count(), 20);
+    assert_eq!(cut["pages"][0]["title"], "Page 01");
+
+    let (_, all) = server.call(3, "wiki_requests", &json!({"limit": 25}));
+    assert_eq!(all["returned"], 25);
+    assert_eq!(all["truncated"], true);
+
+    let (_, few) = server.call(4, "wiki_requests", &json!({"limit": 2}));
+    assert_eq!(few["paste_text"], "Page 01\nPage 02\n");
+    assert_eq!(few["truncated"], true);
+
+    // Dismiss everything: the queue is finished, not cut and not empty.
+    let mut dismiss = vec!["dismiss"];
+    dismiss.extend(titles.iter().map(String::as_str));
+    queue_cli(&dismiss, &queue, &database);
+    let (_, finished) = server.call(5, "wiki_requests", &json!({}));
+    assert_eq!(finished["queue_state"], "nothing_outstanding");
+    assert_eq!(finished["truncated"], false);
+    assert_eq!(finished["outstanding_total"], 0);
+    server.finish();
+}
+
+#[test]
+fn an_unconfigured_or_missing_queue_is_a_failure_that_creates_nothing() {
+    let directory = TempDir::new().unwrap();
+    let database = import(directory.path());
+
+    let mut unconfigured = Server::start(&database, None);
+    unconfigured.initialise();
+    let failure = unconfigured.call_failing(2, "wiki_requests", &json!({}));
+    assert_eq!(failure["status"], "queue_not_configured");
+    unconfigured.finish();
+
+    let queue = directory.path().join("absent.sqlite");
+    let mut missing = Server::start_with_queue(&database, &queue, None);
+    missing.initialise();
+    let failure = missing.call_failing(2, "wiki_requests", &json!({}));
+    assert_eq!(failure["status"], "queue_missing");
+    missing.finish();
+    assert!(!queue.exists(), "reading never creates the queue file");
+}
+
+#[test]
+fn awkward_titles_and_notes_keep_the_listing_inside_its_size_bound_and_in_order() {
+    const BUDGET: usize = 64_000;
+    let directory = TempDir::new().unwrap();
+    let database = import(directory.path());
+    let queue = directory.path().join("queue.sqlite");
+
+    // Multibyte characters, quotes and backslashes: all valid, and all grow
+    // when JSON-escaped, which the text copy of the result does twice.
+    let title = |number: usize| format!("\"Q{number:02}\" {}", "😀".repeat(55));
+    let note = |tag: &str| format!("{tag}\"\\é😀{}", "\"\\😀é".repeat(30));
+    let titles: Vec<String> = (1..=30).map(title).collect();
+    for tag in ["a", "b"] {
+        let reason = note(tag);
+        let mut args = vec!["add"];
+        args.extend(titles.iter().map(String::as_str));
+        args.extend(["--reason", reason.as_str()]);
+        queue_cli(&args, &queue, &database);
+    }
+    // The most urgent page is the last title alphabetically.
+    let urgent = title(99);
+    queue_cli(
+        &["add", &urgent, "--reason", "urgent", "--priority", "9"],
+        &queue,
+        &database,
+    );
+
+    let mut server = Server::start_with_queue(&database, &queue, None);
+    server.initialise();
+    let (line, listing) = server.call(2, "wiki_requests", &json!({"limit": 25}));
+
+    assert!(line.len() <= BUDGET, "{} bytes on the wire", line.len());
+    assert_eq!(listing["outstanding_total"], 31);
+    let returned = listing["returned"].as_u64().unwrap();
+    assert!((1..=25).contains(&returned), "{returned}");
+    assert_eq!(listing["truncated"], true, "31 pages wait");
+    assert_eq!(
+        listing["cut_for_size"],
+        returned < 25,
+        "cut for size exactly when fewer than the limit came back"
+    );
+
+    // Priority order, and every title complete in both forms.
+    let mut expected = vec![urgent];
+    expected.extend(titles.iter().cloned());
+    expected.truncate(usize::try_from(returned).unwrap());
+    let shown: Vec<&str> = listing["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|page| page["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(shown, expected);
+    let pasted: Vec<&str> = listing["paste_text"].as_str().unwrap().lines().collect();
+    assert_eq!(pasted, expected);
+    server.finish();
 }

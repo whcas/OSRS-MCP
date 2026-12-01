@@ -1,12 +1,13 @@
-//! Where the Wiki database is, and whether the MCP server may return passages
-//! of it, for the MCP server: the same database the command line builds, found
-//! through [`DATABASE_ENV`].
+//! Where the Wiki database and the request queue are, and whether the MCP
+//! server may return passages of Wiki text, for the MCP server: the same files
+//! the command line builds, found through [`DATABASE_ENV`] and [`QUEUE_ENV`].
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::PathBuf;
 
 use super::commands::{Corpus, DATABASE_ENV, StatusRequest};
+use super::queue_commands::{QUEUE_ENV, QueueTarget, ReadRequest};
 
 /// The environment variable that lets the MCP server return passages of Wiki
 /// text. Unset, empty and every value but `1`, `true`, `on` or `yes` (in any
@@ -50,20 +51,22 @@ impl ExcerptSetting {
     }
 }
 
-/// The Wiki database the server reads, if one is configured, and whether it
-/// may return passages of it.
+/// The Wiki database and request queue the server reads, if configured, and
+/// whether it may return passages of Wiki text.
 #[derive(Clone)]
 pub struct LocalWikiSource {
     database: Option<PathBuf>,
+    queue: Option<PathBuf>,
     excerpts: ExcerptSetting,
 }
 
-/// Prints only whether a database is configured: the path is personal.
+/// Prints only whether each file is configured: the paths are personal.
 impl fmt::Debug for LocalWikiSource {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("LocalWikiSource")
             .field("configured", &self.database.is_some())
+            .field("queue_configured", &self.queue.is_some())
             .field("excerpts", &self.excerpts)
             .finish()
     }
@@ -76,6 +79,7 @@ impl LocalWikiSource {
     pub const fn new(database: PathBuf) -> Self {
         Self {
             database: Some(database),
+            queue: None,
             excerpts: ExcerptSetting::Off,
         }
     }
@@ -85,6 +89,7 @@ impl LocalWikiSource {
     pub const fn unconfigured() -> Self {
         Self {
             database: None,
+            queue: None,
             excerpts: ExcerptSetting::Off,
         }
     }
@@ -93,6 +98,14 @@ impl LocalWikiSource {
     #[must_use]
     pub const fn with_excerpts(mut self, excerpts: ExcerptSetting) -> Self {
         self.excerpts = excerpts;
+        self
+    }
+
+    /// Sets the request queue file the outstanding-requests tool reads. It is
+    /// only read: the server never writes it.
+    #[must_use]
+    pub fn with_queue(mut self, queue: PathBuf) -> Self {
+        self.queue = Some(queue);
         self
     }
 
@@ -109,13 +122,34 @@ impl LocalWikiSource {
         }
     }
 
-    /// Builds the source from [`DATABASE_ENV`] (unset or empty means not
-    /// configured) and [`EXCERPTS_ENV`] (off unless set to a true value).
+    /// Builds the source from [`DATABASE_ENV`] and [`QUEUE_ENV`] (unset or
+    /// empty means not configured) and [`EXCERPTS_ENV`] (off unless set to a
+    /// true value).
     #[must_use]
     pub fn from_env() -> Self {
-        Self::from_env_value(std::env::var_os(DATABASE_ENV)).with_excerpts(
+        let source = Self::from_env_value(std::env::var_os(DATABASE_ENV)).with_excerpts(
             ExcerptSetting::from_env_value(std::env::var_os(EXCERPTS_ENV).as_deref()),
-        )
+        );
+        source.with_queue_value(std::env::var_os(QUEUE_ENV))
+    }
+
+    fn with_queue_value(self, value: Option<OsString>) -> Self {
+        match value {
+            Some(path) if !path.is_empty() => self.with_queue(PathBuf::from(path)),
+            _ => self,
+        }
+    }
+
+    /// The queue to read for `site`, or `None` unless both the database and the
+    /// queue file are configured. The database names which source the queue
+    /// belongs to.
+    #[must_use]
+    pub fn queue_request(&self, site: Option<String>) -> Option<ReadRequest> {
+        let corpus = self.corpus(site)?;
+        let queue = self.queue.clone()?;
+        Some(ReadRequest {
+            target: QueueTarget { queue, corpus },
+        })
     }
 
     /// The corpus to read for `site`, or `None` if nothing is configured.
@@ -178,12 +212,35 @@ mod tests {
     }
 
     #[test]
-    fn debug_output_does_not_contain_the_path() {
+    fn the_queue_needs_both_the_database_and_its_own_file() {
+        let queue = || Some(OsString::from("queue.sqlite"));
+        let only_database = LocalWikiSource::new(PathBuf::from("wiki.sqlite"));
+        assert!(only_database.queue_request(None).is_none());
+
+        let only_queue = LocalWikiSource::unconfigured().with_queue_value(queue());
+        assert!(only_queue.queue_request(None).is_none());
+
+        let both = LocalWikiSource::new(PathBuf::from("wiki.sqlite")).with_queue_value(queue());
+        let request = both.queue_request(Some("Example".to_owned())).unwrap();
+        assert_eq!(request.target.queue, PathBuf::from("queue.sqlite"));
+        assert_eq!(request.target.corpus.database, PathBuf::from("wiki.sqlite"));
+        assert_eq!(request.target.corpus.site.as_deref(), Some("Example"));
+
+        for empty in [None, Some(OsString::new())] {
+            let source = LocalWikiSource::new(PathBuf::from("wiki.sqlite")).with_queue_value(empty);
+            assert!(source.queue_request(None).is_none());
+        }
+    }
+
+    #[test]
+    fn debug_output_does_not_contain_the_paths() {
         let text = format!(
             "{:?}",
             LocalWikiSource::new(PathBuf::from("private-name.sqlite"))
+                .with_queue(PathBuf::from("private-queue.sqlite"))
         );
-        assert!(!text.contains("private-name"), "{text}");
+        assert!(!text.contains("private-"), "{text}");
         assert!(text.contains("configured: true"), "{text}");
+        assert!(text.contains("queue_configured: true"), "{text}");
     }
 }
