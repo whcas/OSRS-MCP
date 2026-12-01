@@ -24,6 +24,7 @@ use crate::eval::{Dataset, DatasetError};
 use super::{
     ExportError, ExportReader, ExportSummary, ImportIssue, ImportLimits, ImportSummary, PageTitle,
     PrepareLimits, Resolution, SearchHit, SearchQuery, SourceId, SourceStats, Store, StoreError,
+    StoredChunk,
 };
 
 /// Why an operation failed. Messages are fixed text: they carry no path, title
@@ -126,6 +127,16 @@ pub struct PageRequest {
     pub corpus: Corpus,
     /// The title to look up, in any spelling the store folds together.
     pub title: String,
+}
+
+/// Where a title led, with the chunks of the page it reached.
+#[derive(Debug)]
+pub struct PageChunksReport {
+    /// Where the title led.
+    pub page: PageReport,
+    /// The stored chunks of the page at the end of the chain, in document
+    /// order. Empty unless the title resolved to a page.
+    pub chunks: Vec<StoredChunk>,
 }
 
 /// Where a title led.
@@ -313,8 +324,29 @@ pub fn search(request: &SearchRequest) -> Result<SearchReport, CommandError> {
 /// [`Resolution`] in the report, not an error.
 pub fn page(request: &PageRequest) -> Result<PageReport, CommandError> {
     let (store, source) = open_corpus(&request.corpus)?;
-    let resolution = store.resolve(&source, &request.title)?;
-    let redirects = redirect_titles(&store, &source, &resolution)?;
+    resolve_page(&store, source, &request.title)
+}
+
+/// Looks up a page by title, following redirects, and reads its stored chunks
+/// in document order.
+///
+/// # Errors
+///
+/// See [`CommandError`]. A title that is missing, loops or is ambiguous is a
+/// [`Resolution`] in the report, not an error, and has no chunks.
+pub fn page_chunks(request: &PageRequest) -> Result<PageChunksReport, CommandError> {
+    let (store, source) = open_corpus(&request.corpus)?;
+    let page = resolve_page(&store, source, &request.title)?;
+    let chunks = match &page.resolution {
+        Resolution::Found { page: found, .. } => store.chunks(&page.source, found.id)?,
+        _ => Vec::new(),
+    };
+    Ok(PageChunksReport { page, chunks })
+}
+
+fn resolve_page(store: &Store, source: SourceId, title: &str) -> Result<PageReport, CommandError> {
+    let resolution = store.resolve(&source, title)?;
+    let redirects = redirect_titles(store, &source, &resolution)?;
     Ok(PageReport {
         source,
         resolution,
@@ -593,6 +625,24 @@ mod tests {
             Err(CommandError::DatabaseMissing)
         ));
         assert!(!workspace.database().exists());
+    }
+
+    #[test]
+    fn page_chunks_reads_the_chunks_of_the_page_a_redirect_leads_to() {
+        let workspace = Workspace::new();
+        workspace.import("a.xml", &two_pages()).unwrap();
+        let request = |title: &str| PageRequest {
+            corpus: workspace.corpus(None),
+            title: title.to_owned(),
+        };
+        let report = page_chunks(&request("Hatchet")).unwrap();
+        assert_eq!(report.page.redirects.len(), 1);
+        assert_eq!(report.chunks.len(), 1);
+        assert_eq!(report.chunks[0].text, "Chops trees.");
+
+        let absent = page_chunks(&request("Nothing")).unwrap();
+        assert!(matches!(absent.page.resolution, Resolution::Absent));
+        assert_eq!(absent.chunks.len(), 0);
     }
 
     #[test]
