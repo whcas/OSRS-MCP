@@ -180,6 +180,14 @@ def table_survival(ctx: Context, run: dict) -> list[str]:
         if pair:
             ok.append(f"cross-encoder {'yes' if needed <= pair['retained_chars'] else 'NO'}")
         lines.append(f"| {label} | {emb['tokens']} | {needed} | {emb['retained_chars']} | {reads_pair} | {'; '.join(ok)} |")
+    lines += ["", "A table without a known answer row, for context (how much of the chunk each model read):", "",
+              "| Case | Chunk tokens | Chunk characters in model input | Embedder reads | Cross-encoder reads |", "|---|---|---|---|---|"]
+    for chunk in ctx.chunks.values():
+        if chunk.title == "Prayer" and chunk.section_path == "Conflicting prayers":
+            document = chunk.model_document()[0]
+            emb = truncation["embedder_chunks"][str(chunk.id)]
+            pair = truncation["reranker_pairs"].get(f"q005:{chunk.id}")
+            lines.append(f"| q005 Prayer > Conflicting prayers | {emb['tokens']} | {len(document)} | {emb['retained_chars']} ({100 * emb['retained_chars'] // len(document)}%) | {pair['retained_chars'] if pair else 'not scored'} ({100 * pair['retained_chars'] // len(document) if pair else 0}%) |")
     return lines
 
 
