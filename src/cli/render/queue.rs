@@ -79,7 +79,7 @@ pub fn list(listing: &QueueListing) -> String {
 #[must_use]
 pub fn titles(export: &ExportTitles) -> String {
     let mut text = String::new();
-    for title in &export.titles {
+    for title in export.titles() {
         let _ = writeln!(text, "{}", plain(title.as_str()));
     }
     text
@@ -153,7 +153,7 @@ mod tests {
 
     use super::*;
     use crate::wiki::SourceId;
-    use crate::wiki::queue_commands::QueueEntry;
+    use crate::wiki::queue_commands::{ExportEntry, ExportKind, QueueEntry};
 
     fn source() -> SourceId {
         SourceId::new(
@@ -177,6 +177,16 @@ mod tests {
         }
     }
 
+    fn export_entry(name: &str) -> ExportEntry {
+        ExportEntry {
+            title: title(name),
+            priority: 0,
+            kind: ExportKind::MissingPage,
+            requested_as: Vec::new(),
+            reasons: Vec::new(),
+        }
+    }
+
     fn revision(number: u64) -> NonZeroU64 {
         NonZeroU64::new(number).unwrap()
     }
@@ -185,12 +195,14 @@ mod tests {
     fn titles_are_bare_lines_with_no_commentary_and_none_when_empty() {
         let export = ExportTitles {
             source: source(),
-            titles: vec![title("Fairy rings"), title("Hand axe")],
+            entries: vec![export_entry("Fairy rings"), export_entry("Hand axe")],
+            requests_on_file: 2,
         };
         assert_eq!(titles(&export), "Fairy rings\nHand axe\n");
         let empty = ExportTitles {
             source: source(),
-            titles: Vec::new(),
+            entries: Vec::new(),
+            requests_on_file: 0,
         };
         assert_eq!(titles(&empty), "");
     }

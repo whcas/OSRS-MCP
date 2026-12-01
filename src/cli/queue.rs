@@ -7,12 +7,8 @@ use clap::{Args, Subcommand};
 
 use super::{DatabaseArgs, SiteArgs, corpus};
 use crate::wiki::queue_commands::{
-    AddRequest, DismissRequest, Motive, QueueTarget, ReadRequest, RefreshRequest,
+    AddRequest, DismissRequest, Motive, QUEUE_ENV, QueueTarget, ReadRequest, RefreshRequest,
 };
-
-/// The environment variable that names the queue file when `--queue` is not
-/// given. There is no default location.
-const QUEUE_ENV: &str = "OSRS_MCP_WIKI_QUEUE";
 
 /// A `wiki queue` command: a list of pages a person has still to export by hand.
 #[derive(Debug, Subcommand)]
