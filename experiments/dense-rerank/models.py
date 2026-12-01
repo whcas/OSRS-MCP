@@ -14,9 +14,18 @@ import torch
 from huggingface_hub import snapshot_download
 from transformers import AutoModel, AutoModelForSequenceClassification, AutoTokenizer
 
+from pins import PINNED_REVISIONS
+
 QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: "
 MAX_LENGTH = 512
 _WEIGHT_PATTERNS = ["*.json", "*.txt", "model.safetensors", "*.model", "tokenizer*", "sentencepiece*"]
+
+
+def local_snapshot(repo: str) -> str:
+    """Path of the pinned revision of `repo`, downloading it first if it is not cached."""
+    if repo not in PINNED_REVISIONS:
+        raise SystemExit(f"{repo} has no pinned revision in pins.PINNED_REVISIONS")
+    return snapshot_download(repo, revision=PINNED_REVISIONS[repo], allow_patterns=_WEIGHT_PATTERNS)
 
 
 def pick_device(name: str) -> torch.device:
@@ -31,7 +40,7 @@ def synchronise(device: torch.device) -> None:
 
 
 def model_revision(repo: str) -> str:
-    return snapshot_download(repo, allow_patterns=_WEIGHT_PATTERNS).rstrip("/").split("/")[-1]
+    return local_snapshot(repo).rstrip("/").split("/")[-1]
 
 
 @dataclass
@@ -64,7 +73,7 @@ def retention(tokenizer, passage: str, query: str | None = None) -> Retention:
 class Embedder:
     def __init__(self, repo: str, device: torch.device) -> None:
         self.repo, self.device = repo, device
-        path = snapshot_download(repo, allow_patterns=_WEIGHT_PATTERNS)
+        path = local_snapshot(repo)
         self.tokenizer = AutoTokenizer.from_pretrained(path)
         self.model = AutoModel.from_pretrained(path).to(device).eval()
         self.dimension = self.model.config.hidden_size
@@ -88,7 +97,7 @@ class Embedder:
 class Reranker:
     def __init__(self, repo: str, device: torch.device) -> None:
         self.repo, self.device = repo, device
-        path = snapshot_download(repo, allow_patterns=_WEIGHT_PATTERNS)
+        path = local_snapshot(repo)
         self.tokenizer = AutoTokenizer.from_pretrained(path)
         self.model = AutoModelForSequenceClassification.from_pretrained(path).to(device).eval()
 
@@ -106,3 +115,9 @@ def timed(function, *args):
     start = time.perf_counter()
     result = function(*args)
     return result, (time.perf_counter() - start) * 1000.0
+
+
+if __name__ == "__main__":
+    # `python models.py` downloads (or verifies the cache of) every pinned model; run it online once.
+    for pinned in PINNED_REVISIONS:
+        print(pinned, local_snapshot(pinned))

@@ -30,6 +30,7 @@ PROCESS_START = time.perf_counter()
 import numpy as np  # noqa: E402
 
 import lexical  # noqa: E402
+from pins import DEFAULT_EMBEDDER, DEFAULT_RERANKER  # noqa: E402
 from corpus import Chunk, connect_read_only, load_chunks  # noqa: E402
 
 CELLS_BY_PROFILE = {
@@ -208,8 +209,8 @@ def main() -> None:
     parser.add_argument("--heldout")
     parser.add_argument("--profile", choices=CELLS_BY_PROFILE, required=True)
     parser.add_argument("--device", default="mps", choices=["mps", "cpu"])
-    parser.add_argument("--embedder", default="BAAI/bge-base-en-v1.5")
-    parser.add_argument("--reranker", default="BAAI/bge-reranker-base")
+    parser.add_argument("--embedder", default=None)
+    parser.add_argument("--reranker", default=None)
     parser.add_argument("--depth", type=int, default=20)
     parser.add_argument("--reps", type=int, default=5)
     parser.add_argument("--warmups", type=int, default=1)
@@ -218,6 +219,8 @@ def main() -> None:
     args = parser.parse_args()
 
     cells = CELLS_BY_PROFILE[args.profile]
+    args.embedder = args.embedder or DEFAULT_EMBEDDER
+    args.reranker = args.reranker or DEFAULT_RERANKER
     timings: dict = {}
     memory: dict = {}
     result: dict = {"profile": args.profile, "cells": cells, "depth": args.depth}
