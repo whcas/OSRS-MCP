@@ -1049,3 +1049,71 @@ async fn the_largest_chunks_leave_room_for_the_first_chunk_in_every_configuratio
         shut_down(client, server).await;
     }
 }
+
+// ---- wiki_requests ----
+
+async fn requests(client: &Client, arguments: Value) -> CallToolResult {
+    call(client, "wiki_requests", arguments).await
+}
+
+#[tokio::test]
+async fn wiki_requests_is_listed_read_only_with_an_output_schema() {
+    let (client, server) = connect(LocalWikiSource::unconfigured()).await;
+    let tools = client.list_all_tools().await.expect("tools list");
+    let tool = tools
+        .iter()
+        .find(|tool| tool.name == "wiki_requests")
+        .unwrap();
+    let annotations = tool.annotations.as_ref().expect("annotations");
+    assert_eq!(annotations.read_only_hint, Some(true));
+    assert_eq!(annotations.destructive_hint, Some(false));
+    assert_eq!(annotations.idempotent_hint, Some(true));
+    assert_eq!(annotations.open_world_hint, Some(false));
+    assert!(tool.output_schema.is_some());
+    // No tool of this server changes the queue: there is no request tool.
+    let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
+    assert!(
+        names.iter().all(|name| !name.contains("request_wiki")),
+        "{names:?}"
+    );
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn wiki_requests_names_the_missing_configuration() {
+    let (client, server) = connect(LocalWikiSource::unconfigured()).await;
+    let failure = failure_json(&requests(&client, json!({})).await);
+    assert_eq!(failure["status"], "not_configured");
+    shut_down(client, server).await;
+
+    let (_directory, database) = guide_database();
+    let (client, server) = connect(configured(&database)).await;
+    let failure = failure_json(&requests(&client, json!({})).await);
+    assert_eq!(failure["status"], "queue_not_configured");
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn invalid_requests_arguments_are_refused_before_any_read() {
+    let (_directory, database) = guide_database();
+    let (client, server) = connect(configured(&database)).await;
+    for arguments in [
+        json!({"limit": 0}),
+        json!({"limit": 26}),
+        json!({"site": "x".repeat(201)}),
+    ] {
+        let attempt = client
+            .call_tool(
+                CallToolRequestParams::new("wiki_requests")
+                    .with_arguments(arguments.as_object().cloned().unwrap()),
+            )
+            .await;
+        assert!(attempt.is_err(), "should be refused: {arguments}");
+    }
+    for arguments in [json!({"titles": ["Bank"]}), json!({"limit": "ten"})] {
+        let result = requests(&client, arguments).await;
+        assert_eq!(result.is_error, Some(true));
+        assert!(result.structured_content.is_none());
+    }
+    shut_down(client, server).await;
+}

@@ -92,6 +92,16 @@ pub enum WikiFailureStatus {
     AmbiguousPage,
     /// The page has no stored text under the requested section.
     SectionNotFound,
+    /// `OSRS_MCP_WIKI_QUEUE` is unset or empty, so there is no request queue
+    /// to read.
+    QueueNotConfigured,
+    /// The configured request queue file does not exist: no request has been
+    /// recorded there yet, or the path is wrong. Reading never creates it.
+    QueueMissing,
+    /// The queue file is not at the version this server reads.
+    QueueNotCurrent,
+    /// The queue file could not be read.
+    QueueError,
 }
 
 /// A failed Wiki tool call, sent as the text of an error result.
