@@ -65,7 +65,7 @@ A **section path** is heading texts from the top level down, joined by ` > `, fo
 **Two separate checks.** Existence and relevance are tracked apart because they have different evidence:
 
 - `references` records whether the page and section **exist**. `verified` means every judged page and section heading was seen in the page's verbatim contents block, even if the page's full heading list was not (`headings_complete: false`); `partial` means some judged headings were only inferred from a tool summary; `unverified` means none could be observed. For pages with `revision_basis: not_observed` (most of them), "verified" says the headings existed on the observation date, not which revision they came from.
-- `relevance` records whether the **grades are right**. Every grade in the current dataset is `provisional`: it is the author's judgement from page and section titles, and no section text has been read or reviewed by a person. `reviewed` is reserved for a query whose grades a human has checked against the section text (none yet). `ambiguous` means several answers are defensible or the answer lies in pages not checked. `unresolved` means no reference could be established.
+- `relevance` records whether the **grades are right**. The original queries (`q002` to `q030`) are `provisional`: they are the author's judgement from page and section titles, and no section text has been read or reviewed by a person. `reviewed` is reserved for a query whose grades a human has checked; the three queries added in 0.2.0 (`q031` to `q033`) are the only ones, and the revision the maintainer reviewed is unconfirmed. `ambiguous` means several answers are defensible or the answer lies in pages not checked. `unresolved` means no reference could be established.
 
 Provisional grades are not verified ground truth. Do not describe a score computed from them as a measure of correctness.
 
@@ -73,11 +73,11 @@ Provisional grades are not verified ground truth. Do not describe a score comput
 
 | `relevance` | `references` | How to report |
 | --- | --- | --- |
-| `reviewed` | `verified` | Headline figures (no query qualifies yet) |
+| `reviewed` | `verified` | Headline figures (only `q031` to `q033` qualify) |
 | `reviewed` or `provisional` | `verified` or `partial` | Provisional figures, always labelled provisional and reported separately from reviewed ones |
 | `ambiguous` or `unresolved` | any | Excluded from scores; list them separately |
 
-Until human review happens, every score from this dataset is provisional.
+Only the three reviewed queries can produce headline figures; every other score from this dataset is provisional.
 
 Ambiguous and unresolved queries are kept so the gaps stay visible, rather than inventing ground truth.
 
@@ -182,7 +182,7 @@ Rules:
 5. **Produce a missing-material report:** two separate parts, with no Wiki text.
    - *Missing pages:* the deduplicated titles behind every `redirect_target_missing` and `page_missing` state, plus any specific missing template or page that a `template_only` section depends on and that is known to be relevant. One title per line, paste-ready for a human. It may feed the demand-driven request list in the application, but the scorer only reports: it never fetches anything, never changes the queue, and never queues outgoing links recursively.
    - *Unsupported or unresolved content:* `template_only` sections whose page is already imported are listed separately, by page and section, as a rendering or expansion limitation. Re-exporting an article that is already in the corpus does not fix this, so these entries are not request titles.
-6. **Keep provisional labels.** Coverage figures count grade-2 judgements, whose grades are provisional (see above), so every coverage, conditional and end-to-end figure is labelled provisional until the relevant queries are `reviewed`.
+6. **Keep provisional labels.** Coverage figures count grade-2 judgements, whose grades are provisional for every query except `q031` to `q033` (see above), so every coverage, conditional and end-to-end figure is labelled provisional unless it covers only reviewed queries. Report the reviewed and provisional tiers separately.
 7. **Say what the corpus is.** Every run records whether the corpus is `real` or `synthetic`. A synthetic corpus needs its own ground truth and must not reuse these references. Real-corpus scoring is opt-in and subject to the permissions that apply to using Wiki content; nothing here acquires pages automatically or sends excerpts to hosted models.
 
 ### Coverage worked examples
@@ -200,7 +200,7 @@ Rankings and corpora below are invented to show the counting rules.
 1. Build or load the engine's index from a corpus whose kind (`real` or `synthetic`) and import date are recorded. Do not use the benchmark pages to tune the engine and then report the same queries as the result; keep a held-out split if tuning begins.
 2. Resolve each query's `query` text through the engine's public retrieval entry point, with a fixed result limit (use 10).
 3. Write a run file (below), including timing.
-4. Score with the rules above. Assign an availability state to each judgement first, and report coverage, conditional and end-to-end figures together. Exclude `ambiguous` and `unresolved` queries, list them separately, and label every figure provisional while no query has `relevance: reviewed`.
+4. Score with the rules above. Assign an availability state to each judgement first, and report coverage, conditional and end-to-end figures together. Exclude `ambiguous` and `unresolved` queries, list them separately, and label every figure provisional unless it covers only queries with `relevance: reviewed`.
 5. Record the engine version, the corpus date, the dataset version and the machine.
 
 Because the Wiki changes with game updates, a judged section may be renamed or removed. A section that is absent from the corpus is reported as `section_missing`, not as a ranking failure. If it was renamed, update the dataset (new `dataset_version`) and keep the old query id's meaning unchanged.
@@ -257,7 +257,7 @@ Latency is one pass in one process, so it is not split into cold and warm runs, 
 
 - **Retrieval, not answers.** A system can retrieve the right section and still give bad advice, or retrieve nothing relevant and answer from memory. Answer quality needs a separate evaluation with human or model grading, which is out of scope here.
 - **Small and hand-built.** 28 queries, written by one author, cover a narrow slice of the Wiki. Differences between engines on a few queries are noise. Treat results as a smoke signal, not a ranking with statistical weight.
-- **Grades are provisional.** They come from page and section titles. No section text was read or human-reviewed, so a high score may reflect the author's title-based guesses. Some page headings were also observed only partially (see `references: partial` and `headings_complete`).
+- **Most grades are provisional.** The 25 original queries' grades come from page and section titles. No section text was read or human-reviewed for them, so a high score may reflect the author's title-based guesses. Only `q031` to `q033` were reviewed by the maintainer, against revisions that are unconfirmed, so even those are one person's judgement on three queries. Some page headings were also observed only partially (see `references: partial` and `headings_complete`).
 - **Heading text drifts.** Section identity is heading text, which edits can change. Revision fields help but cover only some pages (`oldid` is `null` for several).
 - **Observed through a model-assisted fetch tool**, not by reading raw pages in a browser; re-verify before relying on any single reference.
 - **Relevance is not safety.** Grades measure whether a section is relevant to a query. Some relevant sections describe risky options (for example `q017` lists a Wilderness course as grade 2). Nothing here implies that retrieval should rank safe options first; advice on risk belongs to the advisor and the account's constraints.

@@ -6,7 +6,7 @@
   "source": {
     "site": "https://oldschool.runescape.wiki",
     "observed_on": "2026-11-26",
-    "method": "Page existence, redirects and headings read through a model-assisted fetch tool; relevance grades are provisional author judgements from page and section titles; no section text has been read or reviewed. Queries q031 to q033 were added on 2026-12-01: their page and section headings were checked against a manually supplied export, and their relevance was reviewed by the maintainer. The revision the maintainer reviewed is not recorded.",
+    "method": "q002 to q030: existence, redirects and headings read through a model-assisted fetch tool; grades are provisional author judgements from titles, with no section text read or reviewed. q031 to q033 (added 2026-12-01): grades reviewed by the maintainer and headings checked against a manually supplied export; the reviewed revision is unconfirmed and not recorded.",
     "licence_note": "Contains only page titles, section heading names and revision identifiers from the OSRS Wiki, plus original queries. No Wiki prose is included."
   },
   "modes": {
@@ -1111,7 +1111,6 @@
       "references": "verified",
       "relevance": "reviewed",
       "tags": [
-        "cross_page",
         "primary_and_supporting"
       ],
       "judgements": [
