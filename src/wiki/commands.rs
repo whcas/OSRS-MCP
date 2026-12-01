@@ -306,7 +306,7 @@ fn redirect_titles(
         .collect()
 }
 
-fn open_corpus(corpus: &Corpus) -> Result<(Store, SourceId), CommandError> {
+pub(super) fn open_corpus(corpus: &Corpus) -> Result<(Store, SourceId), CommandError> {
     if !Path::new(&corpus.database).is_file() {
         return Err(CommandError::DatabaseMissing);
     }
