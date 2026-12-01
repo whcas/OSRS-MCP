@@ -22,8 +22,8 @@ use crate::eval::summary::{self, Summary};
 use crate::eval::{Dataset, DatasetError};
 
 use super::{
-    ExportError, ExportReader, ExportSummary, ImportIssue, ImportLimits, ImportSummary, PageTitle,
-    PrepareLimits, Resolution, SearchHit, SearchQuery, SourceId, Store, StoreError,
+    ExportError, ExportReader, ExportSummary, ImportIssue, ImportLimits, ImportSummary, Matching,
+    PageTitle, PrepareLimits, Resolution, SearchHit, SearchQuery, SourceId, Store, StoreError,
 };
 
 /// Why an operation failed. Messages are fixed text: they carry no path, title
@@ -101,6 +101,8 @@ pub struct SearchRequest {
     pub corpus: Corpus,
     /// The validated words and limit.
     pub query: SearchQuery,
+    /// Retry with any of the content words when every word finds nothing.
+    pub broaden_on_zero_hits: bool,
 }
 
 /// The hits of a search, best first.
@@ -110,6 +112,8 @@ pub struct SearchReport {
     pub source: SourceId,
     /// The matching chunks.
     pub hits: Vec<SearchHit>,
+    /// Whether every word matched or the broader retry was used.
+    pub matching: Matching,
 }
 
 /// A page to show, following redirects.
@@ -159,6 +163,8 @@ pub struct QueryLine {
     pub page_recall: Option<f64>,
     /// End-to-end section recall at `k`, when the query judges sections.
     pub section_recall: Option<f64>,
+    /// Whether the hits came from the broader retry.
+    pub broadened: bool,
 }
 
 /// The results of an evaluation. Every figure is provisional unless it is in
@@ -197,6 +203,7 @@ fn query_lines(evaluation: &EvaluationRun) -> Vec<QueryLine> {
                 hits: query.hits.len(),
                 page_recall: at_k.score.page.map(|view| view.end_to_end.recall),
                 section_recall: at_k.score.section.map(|view| view.end_to_end.recall),
+                broadened: query.broadened,
             })
         })
         .collect()
@@ -265,8 +272,16 @@ pub fn import(request: &ImportRequest) -> Result<ImportReport, CommandError> {
 /// See [`CommandError`]. A search with no matches is an empty report.
 pub fn search(request: &SearchRequest) -> Result<SearchReport, CommandError> {
     let (store, source) = open_corpus(&request.corpus)?;
-    let hits = store.search(&source, &request.query)?;
-    Ok(SearchReport { source, hits })
+    let (hits, matching) = if request.broaden_on_zero_hits {
+        store.search_broadening(&source, &request.query)?
+    } else {
+        (store.search(&source, &request.query)?, Matching::AllWords)
+    };
+    Ok(SearchReport {
+        source,
+        hits,
+        matching,
+    })
 }
 
 /// Looks up a page by title, following redirects.
@@ -411,6 +426,7 @@ mod tests {
             search(&SearchRequest {
                 corpus: self.corpus(None),
                 query,
+                broaden_on_zero_hits: false,
             })
         }
 
@@ -714,12 +730,14 @@ mod tests {
         let chosen = search(&SearchRequest {
             corpus: workspace.corpus(Some("Other Wiki")),
             query: SearchQuery::new("elsewhere", 10).unwrap(),
+            broaden_on_zero_hits: false,
         })
         .unwrap();
         assert_eq!(chosen.hits.len(), 1);
         let unknown = search(&SearchRequest {
             corpus: workspace.corpus(Some("Nope")),
             query: SearchQuery::new("trees", 10).unwrap(),
+            broaden_on_zero_hits: false,
         });
         assert!(matches!(unknown, Err(CommandError::UnknownSite)));
     }

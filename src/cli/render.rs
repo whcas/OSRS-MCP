@@ -14,7 +14,7 @@ use crate::eval::summary::{
     Costs, Coverage, CutoffSummary, Group, GroupSummary, Means, TitleResolution, ViewMeans,
 };
 use crate::wiki::commands::{EvalReport, ImportReport, PageReport, SearchReport};
-use crate::wiki::{ChunkKind, Loss, Resolution, SearchHit, StoredPage};
+use crate::wiki::{ChunkKind, Loss, Matching, Resolution, SearchHit, StoredPage};
 
 /// How many characters of a chunk a search hit shows.
 const SNIPPET_CHARS: usize = 240;
@@ -51,11 +51,32 @@ pub fn search(report: &SearchReport) -> String {
         return "No matches.\n".to_owned();
     }
     let mut text = String::new();
+    if report.matching == Matching::AnyContentWord {
+        text.push_str("No hit matched every word; showing hits that match any content word, one chunk per section.\n");
+    }
     for (index, hit) in report.hits.iter().enumerate() {
         let _ = write!(text, "{}. ", index + 1);
         write_hit(&mut text, hit);
+        if report.matching == Matching::AnyContentWord {
+            write_section_identity(&mut text, hit);
+        }
     }
     text
+}
+
+/// Where a broadened hit sits, and how many matching chunks of its section were
+/// left out, so a reader can go back for the rest of the section.
+fn write_section_identity(text: &mut String, hit: &SearchHit) {
+    let _ = writeln!(
+        text,
+        "   section #{} (occurrence {}), chunk {}, source bytes {}..{}; {} more matching chunk(s) of this section seen but not shown",
+        hit.chunk.section,
+        hit.chunk.section_occurrence,
+        hit.chunk.index,
+        hit.chunk.source.start,
+        hit.chunk.source.end,
+        hit.additional_matching_chunks_seen,
+    );
 }
 
 fn write_hit(text: &mut String, hit: &SearchHit) {
@@ -138,12 +159,17 @@ fn eval_header(report: &EvalReport) -> String {
     format!(
         "Retrieval evaluation: {} {}\n\
          Corpus: {kind}, source {}\n\
-         Search: strict AND over literal words; top {} hits per query\n\
+         Search: strict AND over literal words{}; top {} hits per query\n\
          Figures are provisional unless listed under Reviewed: grades come from the dataset \
          author and are not human-checked.\n",
         plain(&report.dataset_id),
         plain(&report.dataset_version),
         plain(report.source.site_name()),
+        if report.config.zero_hit_fallback() {
+            ", then OR over content words when strict finds nothing"
+        } else {
+            ""
+        },
         report.config.k(),
     )
 }
@@ -288,6 +314,7 @@ fn write_query_lines(text: &mut String, report: &EvalReport) {
         let state = match (line.tier, line.search) {
             (ScoringTier::Excluded, _) => "not scored".to_owned(),
             (_, SearchOutcome::Rejected(_)) => "unsearchable".to_owned(),
+            _ if line.broadened => format!("{} hits (broadened)", line.hits),
             _ => format!("{} hits", line.hits),
         };
         let _ = writeln!(
@@ -432,6 +459,7 @@ mod tests {
             title: title("Axe"),
             revision: RevisionId::new(70).unwrap(),
             timestamp: RevisionTimestamp::parse("2026-03-04T05:06:07Z").unwrap(),
+            additional_matching_chunks_seen: 0,
             chunk: StoredChunk {
                 section: 1,
                 section_path: vec!["Uses".to_owned(), "Trees".to_owned()],
@@ -461,10 +489,32 @@ mod tests {
         let report = SearchReport {
             source: source(),
             hits: vec![hit(ChunkKind::Prose, Vec::new(), "Chops\ntrees.")],
+            matching: Matching::AllWords,
         };
         assert_eq!(
             search(&report),
             "1. Axe > Uses > Trees\n   page 7, revision 70, 2026-03-04T05:06:07Z\n   Chops trees.\n"
+        );
+    }
+
+    #[test]
+    fn a_broadened_hit_names_its_section_and_the_chunks_left_out() {
+        let mut shown = hit(ChunkKind::Prose, Vec::new(), "Chops trees.");
+        shown.additional_matching_chunks_seen = 3;
+        let report = SearchReport {
+            source: source(),
+            hits: vec![shown],
+            matching: Matching::AnyContentWord,
+        };
+
+        let text = search(&report);
+
+        assert!(text.starts_with("No hit matched every word"), "{text}");
+        assert!(
+            text.contains(
+                "section #1 (occurrence 1), chunk 0, source bytes 0..12; 3 more matching chunk(s)"
+            ),
+            "{text}"
         );
     }
 
@@ -477,6 +527,7 @@ mod tests {
                 vec![Loss::SplitTable, Loss::SplitCaveat],
                 "{{Infobox}}",
             )],
+            matching: Matching::AllWords,
         };
         let text = search(&report);
         assert!(
@@ -490,6 +541,7 @@ mod tests {
         let report = SearchReport {
             source: source(),
             hits: Vec::new(),
+            matching: Matching::AllWords,
         };
         assert_eq!(search(&report), "No matches.\n");
     }
@@ -663,6 +715,7 @@ mod tests {
                 hits: 3,
                 page_recall: Some(1.0),
                 section_recall: None,
+                broadened: false,
             }],
         }
     }

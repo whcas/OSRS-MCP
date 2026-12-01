@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use super::scorer::{self, CorpusTitle, Hit, QueryScore, ScoringTier, SectionContent};
 use super::{Dataset, Query};
 use crate::wiki::{
-    ChunkKind, InvalidSearch, MAX_RESULTS, PageId, Resolution, SearchHit, SearchQuery, SourceId,
-    Store, StoreError, StoredChunk,
+    ChunkKind, InvalidSearch, MAX_RESULTS, Matching, PageId, Resolution, SearchHit, SearchQuery,
+    SourceId, Store, StoreError, StoredChunk,
 };
 
 /// Rank cutoffs reported next to the run's own `k`, where they fit within it.
@@ -39,6 +39,7 @@ pub enum CorpusKind {
 pub struct RunConfig {
     k: NonZeroU32,
     corpus_kind: CorpusKind,
+    zero_hit_fallback: bool,
 }
 
 impl RunConfig {
@@ -51,7 +52,25 @@ impl RunConfig {
         if usize::try_from(k.get()).map_or(true, |limit| limit > MAX_RESULTS) {
             return Err(InvalidSearch::LimitTooLarge);
         }
-        Ok(Self { k, corpus_kind })
+        Ok(Self {
+            k,
+            corpus_kind,
+            zero_hit_fallback: false,
+        })
+    }
+
+    /// Retry a query with any of its content words when every word finds
+    /// nothing.
+    #[must_use]
+    pub const fn with_zero_hit_fallback(mut self, enabled: bool) -> Self {
+        self.zero_hit_fallback = enabled;
+        self
+    }
+
+    /// Whether a query with no hits is retried more broadly.
+    #[must_use]
+    pub const fn zero_hit_fallback(self) -> bool {
+        self.zero_hit_fallback
     }
 
     /// The number of hits kept per query.
@@ -382,6 +401,8 @@ pub struct QueryRun {
     pub hits: Vec<RankedHit>,
     /// Wall-clock time of the search call alone.
     pub latency: Duration,
+    /// Whether the hits came from the broader retry.
+    pub broadened: bool,
     /// The query's scores at each reported cutoff, smallest first. Empty
     /// when the query is unknown to the scorer.
     pub scores: Vec<CutoffScore>,
@@ -495,17 +516,19 @@ fn run_query(
     config: RunConfig,
     query: &Query,
 ) -> Result<QueryRun, StoreError> {
-    let (search, hits, latency) = if ScoringTier::from_query(query) == ScoringTier::Excluded {
-        (SearchOutcome::NotRun, Vec::new(), Duration::ZERO)
-    } else {
-        search_query(store, source, observations, config, query)?
-    };
+    let (search, hits, latency, broadened) =
+        if ScoringTier::from_query(query) == ScoringTier::Excluded {
+            (SearchOutcome::NotRun, Vec::new(), Duration::ZERO, false)
+        } else {
+            search_query(store, source, observations, config, query)?
+        };
     let scores = score_at_cutoffs(dataset, observations, config, query, &hits);
     Ok(QueryRun {
         id: query.id.clone(),
         search,
         hits,
         latency,
+        broadened,
         scores,
     })
 }
@@ -516,17 +539,33 @@ fn search_query(
     observations: &CorpusObservations,
     config: RunConfig,
     query: &Query,
-) -> Result<(SearchOutcome, Vec<RankedHit>, Duration), StoreError> {
+) -> Result<(SearchOutcome, Vec<RankedHit>, Duration, bool), StoreError> {
     let limit = usize::try_from(config.k.get()).map_err(|_| StoreError::IdentifierTooLarge)?;
     let search = match SearchQuery::new(&query.text, limit) {
         Ok(search) => search,
-        Err(invalid) => return Ok((SearchOutcome::Rejected(invalid), Vec::new(), Duration::ZERO)),
+        Err(invalid) => {
+            return Ok((
+                SearchOutcome::Rejected(invalid),
+                Vec::new(),
+                Duration::ZERO,
+                false,
+            ));
+        }
     };
     let started = Instant::now();
-    let found = store.search(source, &search)?;
+    let (found, matching) = if config.zero_hit_fallback {
+        store.search_broadening(source, &search)?
+    } else {
+        (store.search(source, &search)?, Matching::AllWords)
+    };
     let latency = started.elapsed();
     let hits = rank_hits(observations, query, found);
-    Ok((SearchOutcome::Searched, hits, latency))
+    Ok((
+        SearchOutcome::Searched,
+        hits,
+        latency,
+        matching == Matching::AnyContentWord,
+    ))
 }
 
 /// Maps hits onto the titles the query's judgements use. A search only
