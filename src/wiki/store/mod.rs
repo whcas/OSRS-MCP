@@ -1253,6 +1253,95 @@ mod tests {
         assert_eq!(sections.len(), 2, "{sections:?}");
         assert!(sections.contains(&"Rules".to_owned()), "{sections:?}");
         assert!(sections.contains(&"Monsters".to_owned()), "{sections:?}");
+        let crowded = hits
+            .iter()
+            .find(|hit| hit.chunk.section_path == ["Monsters"])
+            .unwrap();
+        assert!(
+            crowded.additional_matching_chunks_seen > 0,
+            "the suppressed chunks are counted"
+        );
+    }
+
+    #[test]
+    fn two_sections_with_one_name_are_kept_apart_and_count_their_own_suppressed_chunks() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        let crowd: Vec<String> = (0..6).map(|_| repeated("protect spells", 900)).collect();
+        let text = format!(
+            "== Notes ==\n{}\n== Notes ==\nProtect and spells conflict, so only one is active.",
+            crowd.join("\n\n")
+        );
+        import(&mut store, &fixture.source, &[page(44, 440, &text)]);
+        let stored = store
+            .chunks(&fixture.source, PageId::new(44).unwrap())
+            .unwrap();
+        let first_chunks = stored
+            .iter()
+            .filter(|chunk| chunk.section_occurrence == 0)
+            .count();
+        assert!(
+            first_chunks > 2,
+            "the first Notes has several matching chunks"
+        );
+
+        // "interact" is on no page, so the strict search is empty.
+        let query = SearchQuery::new("how do protect spells interact", 10).unwrap();
+        let (hits, matching) = store.search_broadening(&fixture.source, &query).unwrap();
+
+        assert_eq!(matching, Matching::AnyContentWord);
+        assert_eq!(hits.len(), 2, "one hit for each Notes section");
+        let by_occurrence = |occurrence: u32| {
+            hits.iter()
+                .find(|hit| hit.chunk.section_occurrence == occurrence)
+                .unwrap()
+        };
+        let (first, second) = (by_occurrence(0), by_occurrence(1));
+        assert_eq!(first.chunk.section_path, ["Notes"]);
+        assert_eq!(second.chunk.section_path, ["Notes"]);
+        assert_ne!(
+            first.chunk.section, second.chunk.section,
+            "a follow-up can tell them apart"
+        );
+        assert_eq!(first.additional_matching_chunks_seen, first_chunks - 1);
+        assert_eq!(second.additional_matching_chunks_seen, 0);
+    }
+
+    #[test]
+    fn a_strict_hit_reports_no_suppressed_chunks() {
+        let (fixture, store) = broadening_fixture();
+        let hits = store
+            .search(
+                &fixture.source,
+                &SearchQuery::new("lava dragons", 10).unwrap(),
+            )
+            .unwrap();
+        assert!(
+            hits.iter()
+                .all(|hit| hit.additional_matching_chunks_seen == 0)
+        );
+    }
+
+    #[test]
+    fn without_versus_and_vs_stay_query_terms_when_the_search_broadens() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        let pages = [
+            page(45, 450, "travel without fear"),
+            page(46, 460, "knights versus dragons"),
+            page(47, 470, "light vs dark"),
+        ];
+        import(&mut store, &fixture.source, &pages);
+        for (word, expected) in [
+            ("without", "Page 45"),
+            ("versus", "Page 46"),
+            ("vs", "Page 47"),
+        ] {
+            let query = SearchQuery::new(&format!("absent {word}"), 10).unwrap();
+            let (hits, matching) = store.search_broadening(&fixture.source, &query).unwrap();
+            assert_eq!(matching, Matching::AnyContentWord, "{word}");
+            assert_eq!(titles(&hits), [expected], "{word}");
+        }
     }
 
     #[test]

@@ -21,7 +21,7 @@
 //! rankings, as the evaluation runner does, use a database that holds only the
 //! source under test, and keep it fixed between runs.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use rusqlite::params;
 use thiserror::Error;
@@ -58,12 +58,12 @@ pub const MAX_BROADENED_CANDIDATES: usize = MAX_RESULTS;
 
 /// Function and question words that carry no topic. A broadened search drops
 /// them so a match on "the" or "how" cannot stand in for the topic.
-const STOPWORDS: [&str; 56] = [
+const STOPWORDS: [&str; 53] = [
     "a", "an", "the", "of", "to", "in", "on", "at", "for", "and", "or", "but", "is", "are", "was",
     "were", "be", "do", "does", "did", "how", "what", "which", "when", "where", "why", "who",
     "can", "could", "should", "would", "will", "i", "my", "me", "we", "you", "your", "it", "its",
-    "that", "this", "with", "without", "by", "from", "as", "if", "so", "than", "then", "about",
-    "versus", "vs", "each", "into",
+    "that", "this", "with", "by", "from", "as", "if", "so", "than", "then", "about", "each",
+    "into",
 ];
 
 /// How a search matched its hits.
@@ -185,13 +185,27 @@ fn broadened_expression(words: &[&str]) -> Option<String> {
     Some(terms.join(" OR "))
 }
 
-/// Keeps the first, so highest-ranked, hit of each page and full section path,
-/// in rank order.
+/// Keeps the first, so highest-ranked, hit of each section, in rank order. A
+/// section is a page and a full section path, told apart from another section
+/// with the same path by its occurrence. Each kept hit counts the later hits it
+/// replaced.
 fn best_chunk_per_section(hits: Vec<SearchHit>) -> Vec<SearchHit> {
-    let mut seen = HashSet::new();
-    hits.into_iter()
-        .filter(|hit| seen.insert((hit.page, hit.chunk.section_path.clone())))
-        .collect()
+    let mut position: HashMap<(PageId, Vec<String>, u32), usize> = HashMap::new();
+    let mut kept: Vec<SearchHit> = Vec::new();
+    for hit in hits {
+        let section = (
+            hit.page,
+            hit.chunk.section_path.clone(),
+            hit.chunk.section_occurrence,
+        );
+        if let Some(&index) = position.get(&section) {
+            kept[index].additional_matching_chunks_seen += 1;
+        } else {
+            position.insert(section, kept.len());
+            kept.push(hit);
+        }
+    }
+    kept
 }
 
 /// A word as a literal phrase: wrapped in quotes, with quotes inside doubled.
@@ -211,6 +225,12 @@ pub struct SearchHit {
     pub timestamp: RevisionTimestamp,
     /// The chunk, with its section, source range and losses.
     pub chunk: StoredChunk,
+    /// Further matching chunks of this hit's section that a diversified
+    /// search examined and left out, within its candidate window. Zero for a
+    /// strict search, which returns every matching chunk it ranks. The count
+    /// covers only the examined candidates, so it can understate the section's
+    /// matches.
+    pub additional_matching_chunks_seen: usize,
 }
 
 impl std::fmt::Debug for SearchHit {
@@ -248,7 +268,10 @@ impl Store {
     ///
     /// The retry examines the best [`MAX_BROADENED_CANDIDATES`] chunks, keeps
     /// only the highest-ranked chunk of each section (a page and its full
-    /// section path), and then returns at most [`MAX_BROADENED_HITS`] of those.
+    /// section path, and which of several sections with that path it is), and
+    /// then returns at most [`MAX_BROADENED_HITS`] of those. Each hit reports in
+    /// [`SearchHit::additional_matching_chunks_seen`] how many more chunks of
+    /// its section it replaced.
     /// Diversifying before the cap stops one long section from taking every
     /// place; the cost is that a lower-ranked chunk of a kept section, which may
     /// be the one holding the answer, is not returned.
@@ -340,6 +363,7 @@ fn hit(columns: HitColumns) -> Result<SearchHit, StoreError> {
         revision: stored_revision_id(columns.revision_id)?,
         timestamp: stored_revision_time(&columns.revision_time)?,
         chunk: stored_chunk(columns.chunk)?,
+        additional_matching_chunks_seen: 0,
     })
 }
 

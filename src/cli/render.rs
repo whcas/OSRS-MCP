@@ -57,8 +57,26 @@ pub fn search(report: &SearchReport) -> String {
     for (index, hit) in report.hits.iter().enumerate() {
         let _ = write!(text, "{}. ", index + 1);
         write_hit(&mut text, hit);
+        if report.matching == Matching::AnyContentWord {
+            write_section_identity(&mut text, hit);
+        }
     }
     text
+}
+
+/// Where a broadened hit sits, and how many matching chunks of its section were
+/// left out, so a reader can go back for the rest of the section.
+fn write_section_identity(text: &mut String, hit: &SearchHit) {
+    let _ = writeln!(
+        text,
+        "   section #{} (occurrence {}), chunk {}, source bytes {}..{}; {} more matching chunk(s) of this section seen but not shown",
+        hit.chunk.section,
+        hit.chunk.section_occurrence,
+        hit.chunk.index,
+        hit.chunk.source.start,
+        hit.chunk.source.end,
+        hit.additional_matching_chunks_seen,
+    );
 }
 
 fn write_hit(text: &mut String, hit: &SearchHit) {
@@ -441,6 +459,7 @@ mod tests {
             title: title("Axe"),
             revision: RevisionId::new(70).unwrap(),
             timestamp: RevisionTimestamp::parse("2026-03-04T05:06:07Z").unwrap(),
+            additional_matching_chunks_seen: 0,
             chunk: StoredChunk {
                 section: 1,
                 section_path: vec!["Uses".to_owned(), "Trees".to_owned()],
@@ -475,6 +494,27 @@ mod tests {
         assert_eq!(
             search(&report),
             "1. Axe > Uses > Trees\n   page 7, revision 70, 2026-03-04T05:06:07Z\n   Chops trees.\n"
+        );
+    }
+
+    #[test]
+    fn a_broadened_hit_names_its_section_and_the_chunks_left_out() {
+        let mut shown = hit(ChunkKind::Prose, Vec::new(), "Chops trees.");
+        shown.additional_matching_chunks_seen = 3;
+        let report = SearchReport {
+            source: source(),
+            hits: vec![shown],
+            matching: Matching::AnyContentWord,
+        };
+
+        let text = search(&report);
+
+        assert!(text.starts_with("No hit matched every word"), "{text}");
+        assert!(
+            text.contains(
+                "section #1 (occurrence 1), chunk 0, source bytes 0..12; 3 more matching chunk(s)"
+            ),
+            "{text}"
         );
     }
 
