@@ -42,6 +42,12 @@ macro_rules! positive_id {
             pub const fn get(self) -> u64 {
                 self.0.get()
             }
+
+            /// Returns the identifier as the non-zero integer it wraps.
+            #[must_use]
+            pub const fn as_non_zero(self) -> NonZeroU64 {
+                self.0
+            }
         }
     };
 }

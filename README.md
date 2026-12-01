@@ -45,6 +45,8 @@ osrs-mcp wiki eval --dataset eval/wiki-retrieval/dataset.v1.json --corpus-kind r
 
 `wiki eval` scores the strict keyword search against an evaluation dataset on your own imported corpus: it prints coverage-aware figures (all provisional while the grades are unreviewed) and, with `--missing-titles`, only the titles of pages the dataset expects but the corpus lacks, one per line, for you to export by hand. See the [evaluation README](eval/wiki-retrieval/README.md#running-the-evaluation).
 
+A manual page request queue (`osrs-mcp wiki queue add|list|titles|refresh|dismiss|reconcile`) keeps track of pages to export by hand and prints paste-ready titles for `Special:Export`; see [docs/wiki-queue.md](docs/wiki-queue.md).
+
 `search` and `page` open the database read-only and never create, initialise or upgrade it. The MCP server's [Wiki tools](docs/wiki-tools.md) read the same database through `OSRS_MCP_WIKI_DB`. See [ADR-0005](docs/adr/0005-wiki-command-line.md) and [ADR-0004](docs/adr/0004-wiki-store-sqlite.md).
 
 ## Running the MCP server

@@ -10,6 +10,8 @@
 //! - `model`: plain types for a page and its provenance ([`ImportedPage`],
 //!   [`SourceId`]).
 //! - `queue`: rules for the manual page request queue ([`queue::RequestQueue`]).
+//! - `request_store`: the queue's own `SQLite` file; `queue_commands`: the
+//!   operations the command line runs over them.
 //! - `sections`: section paths and bounded chunks for retrieval ([`prepare`]).
 //! - `timestamp`: the export's fixed-shape revision timestamp.
 //!
@@ -19,6 +21,7 @@ pub mod commands;
 mod export;
 mod model;
 pub mod queue;
+pub mod queue_commands;
 pub mod request_store;
 mod sections;
 mod source;

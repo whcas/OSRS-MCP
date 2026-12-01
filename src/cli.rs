@@ -6,6 +6,7 @@
 //! nothing about databases, printing or exit codes, and no `clap` type leaves
 //! it.
 
+pub mod queue;
 pub mod render;
 
 use std::path::PathBuf;
@@ -18,6 +19,8 @@ use crate::wiki::{InvalidSearch, SearchQuery};
 use std::num::NonZeroU32;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+
+pub use queue::QueueCommand;
 
 /// Read-only advisory MCP server for Old School `RuneScape` Hardcore worlds, and
 /// local Wiki tools.
@@ -42,7 +45,8 @@ pub enum Command {
     },
 }
 
-/// A Wiki command. All of them are offline; only `import` writes.
+/// A Wiki command. All of them are offline; `import` and `queue` write, each
+/// only its own file.
 #[derive(Debug, Subcommand)]
 pub enum WikiCommand {
     /// Import a Special:Export XML file into the database, creating it if needed.
@@ -60,6 +64,15 @@ pub enum WikiCommand {
     /// unless the dataset's queries were reviewed. Nothing is fetched,
     /// queued or written.
     Eval(EvalArgs),
+    /// Keep a list of pages to export by hand, in a file of its own.
+    ///
+    /// Nothing is fetched: the queue only records what to export. Only `add`,
+    /// `refresh`, `dismiss` and `reconcile` write, and only the queue file.
+    Queue {
+        /// The queue command to run.
+        #[command(subcommand)]
+        command: QueueCommand,
+    },
 }
 
 /// Which database to use.

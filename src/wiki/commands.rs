@@ -389,7 +389,7 @@ fn open_existing(database: &Path) -> Result<Store, CommandError> {
     Ok(Store::open_existing(database)?)
 }
 
-fn open_corpus(corpus: &Corpus) -> Result<(Store, SourceId), CommandError> {
+pub(super) fn open_corpus(corpus: &Corpus) -> Result<(Store, SourceId), CommandError> {
     let store = open_existing(&corpus.database)?;
     let source = choose_source(store.sources()?, corpus.site.as_deref())?;
     Ok((store, source))
