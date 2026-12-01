@@ -33,7 +33,10 @@ that matches the one serving.
 | Tool | Input | Result |
 | --- | --- | --- |
 | `wiki_status` | none | Each source's site name and base URL (from the export header), page, redirect, chunk and template-only chunk counts, and the dates of the oldest and newest imported revisions. |
+| `wiki_page` | `title` (exact, redirects followed), optional `section`, `occurrence`, `offset`, `limit` (1 to 5, default 3), `site` | Chunks of the page, or of one section, in document order, with an outline of the sections that have text and a citation. Pass `next_offset` as `offset` to continue. |
 | `wiki_search` | `query` (words, at most 16), `limit` (1 to 10, default 5), `site` (only when the database holds several sources) | Up to `limit` chunks, best first. Every word must match; operators and punctuation are searched as text. |
+
+`wiki_page` never returns a whole page at once. It returns at most 5 chunks of the page's wikitext (each at most 2,000 bytes as imported) with `total_chunks` and `next_offset`, so a long page is read in several calls. `section` names heading levels from the outermost down, separated by `>`, exactly as the `outline` lists them (for example `Walkthrough > Unlocking fairy rings`), or `(lead)` for text before the first heading; `occurrence` picks among repeated headings. A section returns only its own text: its subsections are separate outline entries, and a heading with no text of its own is not listed. The outline marks how many of each section's chunks are template-only, so a caller can tell a section whose text is only template calls from one with prose. A title that is not imported, a redirect to a page that is not imported (its `missing_title` is returned so it can be requested later), looping redirects, an ambiguous title and an unknown section each have their own failure status.
 
 Each `wiki_search` hit has a rank, the page title, the section path, a bounded
 excerpt of the chunk's **wikitext** (not rendered), whether it is prose or only
@@ -44,7 +47,7 @@ built from the export header's base URL with `Special:Redirect/revision/<id>`
 
 Failures are error results with a JSON `status` and a fixed message:
 `not_configured`, `database_missing`, `database_not_current`,
-`database_error`, `no_source`, `ambiguous_source` and `unknown_site`. Bad
+`database_error`, `no_source`, `ambiguous_source`, `unknown_site`, and, for `wiki_page`, `page_not_imported`, `redirect_target_not_imported`, `redirect_unresolvable`, `ambiguous_page` and `section_not_found`. Bad
 arguments (an empty query, a limit outside 1 to 10) are protocol errors.
 
 ## What the results do and do not say
@@ -72,12 +75,16 @@ arguments (an empty query, a limit outside 1 to 10) are protocol errors.
 
 - "What does my local Wiki database hold, and how recent are its revisions?"
 - "Search the local Wiki for `fairy ring` and cite the page and revision."
-- "Find the section about `Tools` in the local copy, then tell me what it says
-  and which revision you read."
+- "Read the `Tools` section of the local `Workshop` page and cite the revision."
+- "Show me the outline of the local `Fairy rings` page, then read its first
+  section."
 
 ## Limits
 
 `wiki_search` is strict keyword matching over the imported chunks; it does not
 rank by meaning, correct spelling or fall back to looser matching, and it
-cannot return a page that was not imported. Exact page and section retrieval
-is a separate tool still to come.
+cannot return a page that was not imported. `wiki_page` matches titles and
+heading names exactly (after folding the title's first letter, spaces and
+underscores); it does not suggest near matches. The outline and chunk text
+bound each name and chunk, not the total: a page with very many sections lists
+at most 60.

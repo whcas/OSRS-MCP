@@ -400,3 +400,286 @@ async fn the_database_is_never_modified_by_either_tool() {
     shut_down(client, server).await;
     assert_eq!(fs::read(&database).unwrap(), before);
 }
+
+// ---- wiki_page ----
+
+fn guide_text() -> String {
+    let mut text = String::from("The guide opens here.\n\n== Tools ==\n");
+    for line in 0..60 {
+        let _ = writeln!(
+            text,
+            "Line {line:02} of the tools section keeps the chunk count above one for paging."
+        );
+    }
+    text.push_str(
+        "\n== Notes ==\nfirst note\n\n== Notes ==\nsecond note\n\n=== Sub ===\nsub text\n",
+    );
+    text.push_str("\n== Hours ==\n{{Hours|open=dawn}}\n");
+    text
+}
+
+fn guide_database() -> (TempDir, PathBuf) {
+    let directory = TempDir::with_prefix("osrs-mcp-wiki-page-").unwrap();
+    let text = guide_text();
+    let static_text: &'static str = Box::leak(text.into_boxed_str());
+    let database = import_pages(
+        directory.path(),
+        "Example Wiki",
+        "https://wiki.example/w/Main_Page",
+        &[
+            Page(10, "Guide", 101, None, static_text),
+            Page(11, "Handbook", 111, Some("Guide"), "#REDIRECT [[Guide]]"),
+            Page(
+                12,
+                "Orphan",
+                121,
+                Some("Missing page"),
+                "#REDIRECT [[Missing page]]",
+            ),
+            Page(13, "Loop A", 131, Some("Loop B"), "#REDIRECT [[Loop B]]"),
+            Page(14, "Loop B", 141, Some("Loop A"), "#REDIRECT [[Loop A]]"),
+        ],
+    );
+    (directory, database)
+}
+
+fn titles(path: &Value) -> Vec<&str> {
+    path.as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn wiki_page_is_listed_read_only_with_an_output_schema() {
+    let (client, server) = connect(LocalWikiSource::unconfigured()).await;
+    let tools = client.list_all_tools().await.expect("tools list");
+    let tool = tools.iter().find(|tool| tool.name == "wiki_page").unwrap();
+    let annotations = tool.annotations.as_ref().expect("annotations");
+    assert_eq!(annotations.read_only_hint, Some(true));
+    assert_eq!(annotations.destructive_hint, Some(false));
+    assert_eq!(annotations.idempotent_hint, Some(true));
+    assert_eq!(annotations.open_world_hint, Some(false));
+    assert!(tool.output_schema.is_some());
+    let failure = failure_json(&call(&client, "wiki_page", json!({"title": "Guide"})).await);
+    assert_eq!(failure["status"], "not_configured");
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn a_page_is_returned_in_cited_chunks_with_an_outline_and_paging() {
+    let (_directory, database) = guide_database();
+    let (client, server) = connect(configured(&database)).await;
+    let result = call(&client, "wiki_page", json!({"title": "guide"})).await;
+    let page = success(&result);
+    assert_eq!(page["status"], "ok");
+    assert_eq!(page["title"], "Guide");
+    assert_eq!(page["selection"], "page");
+    assert_eq!(page["redirects_followed"], json!([]));
+    assert_eq!(page["licence"]["terms_verified"], false);
+    assert!(
+        page["content_notice"]
+            .as_str()
+            .unwrap()
+            .contains("untrusted")
+    );
+    assert_eq!(page["citation"]["page_id"], 10);
+    assert_eq!(page["citation"]["revision_id"], 101);
+    assert_eq!(
+        page["citation"]["revision_url"],
+        "https://wiki.example/w/Special:Redirect/revision/101"
+    );
+    let total = page["total_chunks"].as_u64().unwrap();
+    assert!(total > 3, "{total}");
+    assert_eq!(page["chunks"].as_array().unwrap().len(), 3);
+    assert_eq!(page["chunks"][0]["position"], 0);
+    assert_eq!(page["chunks"][0]["section_path"], json!([]));
+    assert_eq!(page["next_offset"], 3);
+
+    let outline = page["outline"].as_array().unwrap();
+    let paths: Vec<Vec<&str>> = outline
+        .iter()
+        .map(|entry| titles(&entry["section_path"]))
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            vec![],
+            vec!["Tools"],
+            vec!["Notes"],
+            vec!["Notes"],
+            vec!["Notes", "Sub"],
+            vec!["Hours"],
+        ]
+    );
+    assert_eq!(outline[2]["occurrence"], 0);
+    assert_eq!(outline[3]["occurrence"], 1);
+    assert_eq!(outline[5]["template_only_chunks"], 1);
+    assert_eq!(page["outline_truncated"], false);
+
+    // Following next_offset to the end returns every chunk once.
+    let mut seen = 3_u64;
+    let mut offset = page["next_offset"].as_u64();
+    while let Some(next) = offset {
+        let result = call(
+            &client,
+            "wiki_page",
+            json!({"title": "Guide", "offset": next, "limit": 5}),
+        )
+        .await;
+        let more = success(&result);
+        seen += more["chunks"].as_array().unwrap().len() as u64;
+        assert_eq!(more["chunks"][0]["position"], next);
+        offset = more["next_offset"].as_u64();
+    }
+    assert_eq!(seen, total);
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn a_section_returns_only_its_own_text_and_honours_occurrence() {
+    let (_directory, database) = guide_database();
+    let (client, server) = connect(configured(&database)).await;
+
+    let result = call(
+        &client,
+        "wiki_page",
+        json!({"title": "Guide", "section": "Notes", "occurrence": 1}),
+    )
+    .await;
+    let page = success(&result);
+    assert_eq!(page["selection"], "section");
+    assert_eq!(page["total_chunks"], 1);
+    assert_eq!(page["next_offset"], Value::Null);
+    let chunk = &page["chunks"][0];
+    assert!(chunk["text"].as_str().unwrap().contains("second note"));
+    assert!(!chunk["text"].as_str().unwrap().contains("sub text"));
+    assert_eq!(chunk["occurrence"], 1);
+
+    let result = call(
+        &client,
+        "wiki_page",
+        json!({"title": "Guide", "section": " Notes > Sub "}),
+    )
+    .await;
+    assert!(
+        success(&result)["chunks"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("sub text")
+    );
+
+    let result = call(
+        &client,
+        "wiki_page",
+        json!({"title": "Guide", "section": "(lead)"}),
+    )
+    .await;
+    assert!(
+        success(&result)["chunks"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("opens here")
+    );
+
+    let result = call(
+        &client,
+        "wiki_page",
+        json!({"title": "Guide", "section": "Hours"}),
+    )
+    .await;
+    let chunk = &success(&result)["chunks"][0];
+    assert_eq!(chunk["chunk_kind"], "template_only");
+    assert!(chunk["content_note"].as_str().unwrap().contains("template"));
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn an_unknown_section_or_occurrence_is_a_section_failure() {
+    let (_directory, database) = guide_database();
+    let (client, server) = connect(configured(&database)).await;
+    for arguments in [
+        json!({"title": "Guide", "section": "Nowhere"}),
+        json!({"title": "Guide", "section": "Notes", "occurrence": 2}),
+        json!({"title": "Guide", "section": "Sub"}),
+    ] {
+        let failure = failure_json(&call(&client, "wiki_page", arguments).await);
+        assert_eq!(failure["status"], "section_not_found");
+    }
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn redirects_are_followed_and_reported() {
+    let (_directory, database) = guide_database();
+    let (client, server) = connect(configured(&database)).await;
+    let result = call(&client, "wiki_page", json!({"title": "Handbook"})).await;
+    let page = success(&result);
+    assert_eq!(page["title"], "Guide");
+    assert_eq!(page["redirects_followed"], json!(["Handbook"]));
+    assert_eq!(page["citation"]["page_id"], 10);
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn pages_that_cannot_be_read_say_why_without_claiming_the_wiki_lacks_them() {
+    let (_directory, database) = guide_database();
+    let (client, server) = connect(configured(&database)).await;
+
+    let failure = failure_json(&call(&client, "wiki_page", json!({"title": "Dragon"})).await);
+    assert_eq!(failure["status"], "page_not_imported");
+    assert!(
+        failure["message"]
+            .as_str()
+            .unwrap()
+            .contains("not imported")
+    );
+    assert!(failure.get("missing_title").is_none());
+
+    let failure = failure_json(&call(&client, "wiki_page", json!({"title": "Orphan"})).await);
+    assert_eq!(failure["status"], "redirect_target_not_imported");
+    assert_eq!(failure["missing_title"], "Missing page");
+
+    let failure = failure_json(&call(&client, "wiki_page", json!({"title": "Loop A"})).await);
+    assert_eq!(failure["status"], "redirect_unresolvable");
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn invalid_page_arguments_are_refused_before_any_read() {
+    let (_directory, database) = guide_database();
+    let (client, server) = connect(configured(&database)).await;
+    for arguments in [
+        json!({"title": ""}),
+        json!({"title": "  "}),
+        json!({"title": "x".repeat(301)}),
+        json!({"title": "Guide", "limit": 0}),
+        json!({"title": "Guide", "limit": 6}),
+        json!({"title": "Guide", "occurrence": 1}),
+        json!({"title": "Guide", "section": ""}),
+        json!({"title": "Guide", "section": "A > > B"}),
+        json!({"title": "Guide", "section": "x".repeat(601)}),
+        json!({"title": "Guide", "site": "x".repeat(201)}),
+    ] {
+        let attempt = client
+            .call_tool(
+                CallToolRequestParams::new("wiki_page")
+                    .with_arguments(arguments.as_object().cloned().unwrap()),
+            )
+            .await;
+        assert!(attempt.is_err(), "should be refused: {arguments}");
+    }
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn page_reads_never_modify_the_database() {
+    let (_directory, database) = guide_database();
+    let before = fs::read(&database).unwrap();
+    let (client, server) = connect(configured(&database)).await;
+    call(&client, "wiki_page", json!({"title": "Guide"})).await;
+    call(&client, "wiki_page", json!({"title": "Nope"})).await;
+    shut_down(client, server).await;
+    assert_eq!(fs::read(&database).unwrap(), before);
+}
