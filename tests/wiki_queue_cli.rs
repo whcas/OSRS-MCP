@@ -1,0 +1,206 @@
+//! The `wiki queue` commands through the built binary: record requests,
+//! print the titles to export, import them by hand and reconcile. Everything
+//! is local, with synthetic pages.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use tempfile::TempDir;
+
+const NAMESPACE: &str = "http://www.mediawiki.org/xml/export-0.11/";
+
+fn export_xml(pages: &[(u64, &str, u64, Option<&str>)]) -> String {
+    let mut body = String::new();
+    for (id, title, revision, redirect) in pages {
+        let redirect = redirect.map_or_else(String::new, |target| {
+            format!("<redirect title=\"{target}\" />")
+        });
+        let _ = write!(
+            body,
+            "<page><title>{title}</title><ns>0</ns><id>{id}</id>{redirect}<revision>\
+             <id>{revision}</id><timestamp>2026-03-04T05:06:07Z</timestamp>\
+             <model>wikitext</model><format>text/x-wiki</format>\
+             <text bytes=\"5\" xml:space=\"preserve\">Words</text></revision></page>"
+        );
+    }
+    format!(
+        "<mediawiki xmlns=\"{NAMESPACE}\" version=\"0.11\" xml:lang=\"en\">\
+         <siteinfo><sitename>Example Wiki</sitename><dbname>db</dbname>\
+         <base>https://wiki.example/w/Main_Page</base><generator>MediaWiki 1.45.3</generator>\
+         <case>first-letter</case><namespaces><namespace key=\"0\" case=\"first-letter\" />\
+         </namespaces></siteinfo>{body}</mediawiki>"
+    )
+}
+
+struct Workspace {
+    directory: TempDir,
+}
+
+impl Workspace {
+    fn new() -> Self {
+        Self {
+            directory: TempDir::new().unwrap(),
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.directory.path().join(name)
+    }
+
+    fn run(args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_osrs-mcp"))
+            .args(args)
+            .env_remove("OSRS_MCP_WIKI_DB")
+            .env_remove("OSRS_MCP_WIKI_QUEUE")
+            .output()
+            .expect("binary runs")
+    }
+
+    fn import(&self, pages: &[(u64, &str, u64, Option<&str>)]) {
+        let export = self.path("export.xml");
+        fs::write(&export, export_xml(pages)).unwrap();
+        let output = Self::run(&[
+            "wiki",
+            "import",
+            export.to_str().unwrap(),
+            "--db",
+            self.path("wiki.sqlite").to_str().unwrap(),
+        ]);
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    fn queue(&self, args: &[&str]) -> Output {
+        let queue = self.path("queue.sqlite");
+        let database = self.path("wiki.sqlite");
+        let mut all = vec!["wiki", "queue"];
+        all.extend_from_slice(args);
+        all.extend(["--queue", queue.to_str().unwrap()]);
+        all.extend(["--db", database.to_str().unwrap()]);
+        Self::run(&all)
+    }
+}
+
+fn stdout(output: &Output) -> String {
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+
+fn stderr(output: &Output) -> String {
+    assert!(!output.status.success());
+    String::from_utf8(output.stderr.clone()).unwrap()
+}
+
+#[test]
+fn requests_are_recorded_exported_by_hand_imported_and_reconciled() {
+    let workspace = Workspace::new();
+    workspace.import(&[(1, "Axe", 10, None), (2, "Hatchet", 20, Some("Hand axe"))]);
+
+    let added = workspace.queue(&[
+        "add",
+        "fairy_rings",
+        "Hatchet",
+        "Bank",
+        "--reason",
+        "fast travel",
+        "--priority",
+        "5",
+    ]);
+    assert_eq!(
+        stdout(&added),
+        "Requested 3 pages for Example Wiki:\n  Fairy rings\n  Hatchet\n  Bank\n"
+    );
+    workspace.queue(&["add", "Bank", "--reason", "banking"]);
+
+    // Paste-ready: titles only, most urgent first.
+    assert_eq!(
+        stdout(&workspace.queue(&["titles"])),
+        "Bank\nFairy rings\nHatchet\n"
+    );
+
+    // The redirect's destination replaces the redirect in the list.
+    let reconciled = stdout(&workspace.queue(&["reconcile"]));
+    assert!(reconciled.contains("Hatchet -> Hand axe"), "{reconciled}");
+    assert_eq!(
+        stdout(&workspace.queue(&["titles"])),
+        "Bank\nFairy rings\nHand axe\n"
+    );
+
+    // A person exports those pages and imports the file.
+    workspace.import(&[
+        (3, "Fairy rings", 30, None),
+        (4, "Hand axe", 40, None),
+        (5, "Bank", 50, None),
+    ]);
+    let reconciled = stdout(&workspace.queue(&["reconcile"]));
+    assert!(reconciled.contains("Satisfied: 3"), "{reconciled}");
+    assert!(reconciled.contains("Still to export: 0"), "{reconciled}");
+    assert_eq!(stdout(&workspace.queue(&["titles"])), "");
+
+    let listing = stdout(&workspace.queue(&["list", "--all"]));
+    assert!(listing.contains("3 requests for Example Wiki"), "{listing}");
+    assert!(listing.contains("satisfied by revision 50"), "{listing}");
+    assert!(listing.contains("reason: banking"), "{listing}");
+    assert_eq!(
+        stdout(&workspace.queue(&["list"])),
+        "No requests.\n",
+        "closed requests are hidden unless asked for"
+    );
+}
+
+#[test]
+fn a_refresh_and_a_dismissal_change_what_is_to_be_exported() {
+    let workspace = Workspace::new();
+    workspace.import(&[(1, "Axe", 10, None)]);
+    workspace.queue(&["add", "Bank", "Mace", "--reason", "wanted"]);
+
+    let refreshed = stdout(&workspace.queue(&["refresh", "axe", "--reason", "stale"]));
+    assert!(refreshed.starts_with("Requested a newer revision of 1 page"));
+    let dismissed = stdout(&workspace.queue(&["dismiss", "Mace"]));
+    assert!(dismissed.starts_with("Dismissed 1 request"));
+    assert_eq!(stdout(&workspace.queue(&["titles"])), "Axe\nBank\n");
+
+    workspace.import(&[(1, "Axe", 11, None)]);
+    stdout(&workspace.queue(&["reconcile"]));
+    assert_eq!(stdout(&workspace.queue(&["titles"])), "Bank\n");
+}
+
+#[test]
+fn reading_commands_never_create_the_queue_and_failures_name_no_title() {
+    let workspace = Workspace::new();
+    workspace.import(&[(1, "Axe", 10, None)]);
+
+    for command in ["list", "titles", "reconcile"] {
+        let message = stderr(&workspace.queue(&[command]));
+        assert!(message.contains("queue file does not exist"), "{message}");
+    }
+    assert!(!workspace.path("queue.sqlite").exists());
+
+    let refused = stderr(&workspace.queue(&["add", "Secret[title]", "--reason", "private"]));
+    assert!(
+        !refused.contains("Secret") && !refused.contains("private"),
+        "{refused}"
+    );
+    assert!(!workspace.path("queue.sqlite").exists());
+}
+
+#[test]
+fn the_queue_file_comes_from_the_environment_when_not_given() {
+    let workspace = Workspace::new();
+    workspace.import(&[(1, "Axe", 10, None)]);
+    let queue = workspace.path("queue.sqlite");
+    let database = workspace.path("wiki.sqlite");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_osrs-mcp"))
+            .args(["wiki", "queue"])
+            .args(args)
+            .env("OSRS_MCP_WIKI_QUEUE", &queue)
+            .env("OSRS_MCP_WIKI_DB", &database)
+            .output()
+            .unwrap()
+    };
+    stdout(&run(&["add", "Bank", "--reason", "wanted"]));
+    assert_eq!(stdout(&run(&["titles"])), "Bank\n");
+    assert!(Path::new(&queue).is_file());
+}

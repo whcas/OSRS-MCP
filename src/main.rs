@@ -10,8 +10,9 @@ use std::process::ExitCode;
 use clap::Parser;
 use osrs_mcp::BuildInfo;
 use osrs_mcp::wiki::commands::{self, CommandError};
+use osrs_mcp::wiki::queue_commands;
 
-use osrs_mcp::cli::{self, Cli, Command, EvalOutput, WikiCommand};
+use osrs_mcp::cli::{self, Cli, Command, EvalOutput, QueueCommand, WikiCommand};
 
 /// Exit code for incorrect command-line usage, which is also what the parser
 /// reports for its own errors.
@@ -108,6 +109,7 @@ fn run_wiki(command: WikiCommand) -> ExitCode {
                 }
             }
         }
+        WikiCommand::Queue { command } => run_queue(command),
         WikiCommand::Page(args) => match commands::page(&args.request()) {
             Ok(report) => match cli::render::page(&report) {
                 Ok(text) => print(&text),
@@ -118,6 +120,38 @@ fn run_wiki(command: WikiCommand) -> ExitCode {
             },
             Err(error) => failure(&error),
         },
+    }
+}
+
+/// Runs a queue command: the result goes to stdout, failures to stderr.
+fn run_queue(command: QueueCommand) -> ExitCode {
+    use cli::render::queue as render;
+
+    let result = match command {
+        QueueCommand::Add(args) => {
+            queue_commands::add(&args.request()).map(|change| render::added(&change))
+        }
+        QueueCommand::Refresh(args) => {
+            queue_commands::refresh(&args.request()).map(|change| render::refreshed(&change))
+        }
+        QueueCommand::Dismiss(args) => {
+            queue_commands::dismiss(&args.request()).map(|change| render::dismissed(&change))
+        }
+        QueueCommand::List(args) => {
+            let include_closed = args.include_closed();
+            queue_commands::list(&args.request(), include_closed)
+                .map(|listing| render::list(&listing))
+        }
+        QueueCommand::Titles(args) => {
+            queue_commands::export_titles(&args.request()).map(|titles| render::titles(&titles))
+        }
+        QueueCommand::Reconcile(args) => {
+            queue_commands::reconcile(&args.request()).map(|report| render::reconcile(&report))
+        }
+    };
+    match result {
+        Ok(text) => print(&text),
+        Err(error) => report_failure(&error),
     }
 }
 
@@ -137,6 +171,10 @@ fn print(text: &str) -> ExitCode {
 }
 
 fn failure(error: &CommandError) -> ExitCode {
+    report_failure(error)
+}
+
+fn report_failure(error: &dyn std::error::Error) -> ExitCode {
     // Best effort: there is nowhere left to report a failure to write.
     let _ = writeln!(io::stderr().lock(), "osrs-mcp: {}", describe(error));
     ExitCode::FAILURE
