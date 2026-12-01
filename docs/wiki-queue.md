@@ -62,7 +62,9 @@ request. If it holds several sources, add `--site "<site name>"`.
    - A request whose page (or the page its redirect leads to) is imported is
      marked **satisfied**, with the revision that satisfied it.
    - A request for a redirect whose destination is not imported stays open and
-     now asks for the **destination**: the next `titles` lists it instead.
+     now asks for the **destination**: the next `titles` lists it instead. If
+     that destination turns out to be a redirect itself, the request moves on
+     to the next missing page, and is satisfied when the chain reaches a page.
    - A request the database cannot settle (not imported, a redirect loop, an
      ambiguous title) is left as it was.
 

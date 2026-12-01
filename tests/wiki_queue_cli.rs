@@ -301,3 +301,56 @@ fn a_redirect_that_moves_to_another_page_does_not_satisfy_a_refresh_of_the_old_o
     let closed = stdout(&workspace.queue(&["list", "--all"]));
     assert!(closed.contains("satisfied by revision 11"), "{closed}");
 }
+
+#[test]
+fn an_ordinary_request_follows_a_chain_of_missing_redirect_destinations() {
+    let workspace = Workspace::new();
+    // Alias leads to A, which has not been imported. Each import below is a
+    // separate file built from the title the previous command printed.
+    workspace.import(&[(2, "Alias", 20, Some("A"))]);
+    stdout(&workspace.queue(&["add", "Alias", "--reason", "needed"]));
+
+    let reconciled = stdout(&workspace.queue(&["reconcile"]));
+    assert!(reconciled.contains("Satisfied: 0"), "{reconciled}");
+    let first = stdout(&workspace.queue(&["titles"]));
+    assert_eq!(first, "A\n");
+
+    // A arrives, but it is itself a redirect, to a B that is missing.
+    let id = |title: &str| match title {
+        "A" => 1,
+        "B" => 3,
+        other => panic!("the command printed an unexpected title: {other}"),
+    };
+    let redirect_to = |target: &'static str| -> Vec<(u64, &str, u64, Option<&str>)> {
+        first
+            .lines()
+            .map(|title| (id(title), title, 30, Some(target)))
+            .collect()
+    };
+    workspace.import(&redirect_to("B"));
+    let reconciled = stdout(&workspace.queue(&["reconcile"]));
+    assert!(reconciled.contains("Satisfied: 0"), "{reconciled}");
+    assert!(reconciled.contains("Alias -> B"), "{reconciled}");
+    let second = stdout(&workspace.queue(&["titles"]));
+    assert_eq!(
+        second, "B\n",
+        "the request moved on to the next missing page"
+    );
+    let listing = stdout(&workspace.queue(&["list"]));
+    assert!(
+        listing.contains("redirect destination \"B\" is not imported"),
+        "{listing}"
+    );
+
+    // B arrives as an article: the chain reaches usable content.
+    let articles: Vec<(u64, &str, u64, Option<&str>)> = second
+        .lines()
+        .map(|title| (id(title), title, 40, None))
+        .collect();
+    workspace.import(&articles);
+    let reconciled = stdout(&workspace.queue(&["reconcile"]));
+    assert!(reconciled.contains("Satisfied: 1\n  Alias"), "{reconciled}");
+    assert_eq!(stdout(&workspace.queue(&["titles"])), "");
+    let closed = stdout(&workspace.queue(&["list", "--all"]));
+    assert!(closed.contains("satisfied by revision 40"), "{closed}");
+}

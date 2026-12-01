@@ -412,20 +412,20 @@ enum Observation {
 
 /// Looks at the page a request is waiting for.
 ///
-/// A request that carries a baseline (a refresh) or names a destination waits
-/// for one particular page, so that page is read by its own title: the alias
-/// may since have moved to another page, and that page's revision says nothing
-/// about the one that was asked for. A plain request only needs its title to
-/// lead to an imported page, so it is followed through redirects.
+/// A request that carries a baseline (a refresh) waits for one particular
+/// page, so that page is read by its own title: the alias may since have moved
+/// to another page, and that page's revision says nothing about the one that
+/// was asked for. A request without a baseline only needs its title to lead to
+/// an imported page, so it is followed through redirects.
 fn observe_request(
     corpus: &Store,
     source: &SourceId,
     title: &RequestTitle,
     status: &RequestStatus,
 ) -> Result<Observation, StoreError> {
-    // A request with no baseline only needs its title to be usable, so an
-    // imported page at the end of the title's redirects meets it, whichever
-    // page that is; `meets` is the title the request is waiting for.
+    // An imported page at the end of the title's redirects meets a request
+    // with no baseline, whichever page that is; `meets` is the title the
+    // request is waiting for.
     let followed = |meets: &RequestTitle| {
         Ok(observe_resolution(
             &corpus.resolve(source, title.as_str())?,
@@ -437,16 +437,19 @@ fn observe_request(
         RequestStatus::RefreshRequested(_) => {
             Ok(own_page(corpus, source, title)?.unwrap_or(Observation::Nothing))
         }
-        RequestStatus::UnresolvedTarget { target, newer_than } => {
-            match own_page(corpus, source, target)? {
-                Some(found) => Ok(found),
-                // Not imported yet. Without a baseline the alias may have
-                // moved on, so follow it again; a refresh keeps waiting for
-                // its own page.
-                None if newer_than.is_none() => followed(target),
-                None => Ok(Observation::Nothing),
-            }
-        }
+        // A refresh waits for one page's own newer revision, whatever the alias
+        // does meanwhile.
+        RequestStatus::UnresolvedTarget {
+            target,
+            newer_than: Some(_),
+        } => Ok(own_page(corpus, source, target)?.unwrap_or(Observation::Nothing)),
+        // An ordinary request waits for its title to be usable. The destination
+        // it recorded may itself be a redirect by now, so the whole chain is
+        // read again: it reaches content, or names the next missing page.
+        RequestStatus::UnresolvedTarget {
+            target,
+            newer_than: None,
+        } => followed(target),
         RequestStatus::Satisfied(_) | RequestStatus::Dismissed => Ok(Observation::Nothing),
     }
 }
@@ -979,6 +982,27 @@ mod tests {
         workspace.import(&[Page(2, "Alias", 21, Some("B")), Page(3, "B", 5, None)]);
         assert_eq!(reconcile(&workspace.read()).unwrap().satisfied.len(), 1);
         assert_eq!(workspace.to_export(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_ordinary_request_follows_a_destination_that_turns_out_to_be_a_redirect() {
+        let workspace = Workspace::with_pages(&[Page(2, "Alias", 20, Some("A"))]);
+        workspace.add(&["Alias"], "needed", None).unwrap();
+        reconcile(&workspace.read()).unwrap();
+        assert_eq!(workspace.to_export(), ["A"]);
+
+        workspace.import(&[Page(1, "A", 30, Some("B"))]);
+        let moved = reconcile(&workspace.read()).unwrap();
+        assert_eq!(moved.satisfied, []);
+        assert_eq!(workspace.to_export(), ["B"]);
+
+        workspace.import(&[Page(3, "B", 40, None)]);
+        assert_eq!(reconcile(&workspace.read()).unwrap().satisfied.len(), 1);
+        assert_eq!(workspace.to_export(), Vec::<String>::new());
+        assert_eq!(
+            workspace.listed(true),
+            [("Alias".to_owned(), 0, "satisfied 40".to_owned())]
+        );
     }
 
     #[test]
