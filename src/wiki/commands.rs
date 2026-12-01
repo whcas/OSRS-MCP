@@ -323,8 +323,11 @@ pub fn search(request: &SearchRequest) -> Result<SearchReport, CommandError> {
 /// See [`CommandError`]. A title that is missing, loops or is ambiguous is a
 /// [`Resolution`] in the report, not an error.
 pub fn page(request: &PageRequest) -> Result<PageReport, CommandError> {
-    let (store, source) = open_corpus(&request.corpus)?;
-    resolve_page(&store, source, &request.title)
+    let store = open_existing(&request.corpus.database)?;
+    store.snapshot(|store| {
+        let source = choose_source(store.sources()?, request.corpus.site.as_deref())?;
+        resolve_page(store, source, &request.title)
+    })
 }
 
 /// Looks up a page by title, following redirects, and reads its stored chunks
@@ -335,13 +338,18 @@ pub fn page(request: &PageRequest) -> Result<PageReport, CommandError> {
 /// See [`CommandError`]. A title that is missing, loops or is ambiguous is a
 /// [`Resolution`] in the report, not an error, and has no chunks.
 pub fn page_chunks(request: &PageRequest) -> Result<PageChunksReport, CommandError> {
-    let (store, source) = open_corpus(&request.corpus)?;
-    let page = resolve_page(&store, source, &request.title)?;
-    let chunks = match &page.resolution {
-        Resolution::Found { page: found, .. } => store.chunks(&page.source, found.id)?,
-        _ => Vec::new(),
-    };
-    Ok(PageChunksReport { page, chunks })
+    let store = open_existing(&request.corpus.database)?;
+    // One snapshot, so a concurrent import cannot give a page's chunks from a
+    // different revision than the page, its redirects or its citation.
+    store.snapshot(|store| {
+        let source = choose_source(store.sources()?, request.corpus.site.as_deref())?;
+        let page = resolve_page(store, source, &request.title)?;
+        let chunks = match &page.resolution {
+            Resolution::Found { page: found, .. } => store.chunks(&page.source, found.id)?,
+            _ => Vec::new(),
+        };
+        Ok(PageChunksReport { page, chunks })
+    })
 }
 
 fn resolve_page(store: &Store, source: SourceId, title: &str) -> Result<PageReport, CommandError> {
@@ -643,6 +651,66 @@ mod tests {
         let absent = page_chunks(&request("Nothing")).unwrap();
         assert!(matches!(absent.page.resolution, Resolution::Absent));
         assert_eq!(absent.chunks.len(), 0);
+    }
+
+    #[test]
+    fn page_chunks_never_pairs_a_revision_with_chunks_from_another_while_imports_run() {
+        let workspace = Workspace::new();
+        let revision_export = |revision: u64| {
+            export_xml(
+                "Example Wiki",
+                &[Page(
+                    1,
+                    "Axe",
+                    revision,
+                    None,
+                    Box::leak(format!("Text of revision {revision}.").into_boxed_str()),
+                )],
+            )
+        };
+        workspace.import("first.xml", &revision_export(1)).unwrap();
+        let later: Vec<PathBuf> = (2..=40)
+            .map(|revision| {
+                workspace.export(&format!("r{revision}.xml"), &revision_export(revision))
+            })
+            .collect();
+        let database = workspace.database();
+        let finished = std::sync::atomic::AtomicBool::new(false);
+        let imported = std::sync::atomic::AtomicUsize::new(0);
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for export in &later {
+                    // A failed import (the reader held the database) is fine:
+                    // the point is what the reader sees meanwhile.
+                    let stored = import(&ImportRequest {
+                        export: export.clone(),
+                        database: database.clone(),
+                    });
+                    if stored.is_ok() {
+                        imported.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                finished.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+            let mut reads = 0;
+            while reads < 20 || !finished.load(std::sync::atomic::Ordering::Relaxed) {
+                let report = page_chunks(&PageRequest {
+                    corpus: workspace.corpus(None),
+                    title: "Axe".to_owned(),
+                })
+                .unwrap();
+                let Resolution::Found { page, .. } = &report.page.resolution else {
+                    panic!("the page should resolve");
+                };
+                assert_eq!(
+                    report.chunks[0].text,
+                    format!("Text of revision {}.", page.revision.get())
+                );
+                reads += 1;
+            }
+        });
+        assert!(imported.load(std::sync::atomic::Ordering::Relaxed) > 0);
     }
 
     #[test]

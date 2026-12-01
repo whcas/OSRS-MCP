@@ -55,10 +55,14 @@ pub use export_output::{
 };
 pub use quests::{QuestCounts, QuestOutput, QuestStateOutput, QuestStatus, QuestWarningOutput};
 pub use wiki::{
-    ChunkKindOutput, CitationOutput, LicenceOutput, LossOutput, WikiFailure, WikiFailureStatus,
-    WikiHitOutput, WikiOk, WikiSearch, WikiSourceOutput, WikiSourceStatus, WikiStatus,
+    ChunkKindOutput, CitationOutput, ExcerptsOutput, LicenceOutput, LossOutput, WikiFailure,
+    WikiFailureStatus, WikiHitOutput, WikiOk, WikiSearch, WikiSourceOutput, WikiSourceStatus,
+    WikiStatus,
 };
-pub use wiki_page::{PageChunkOutput, SectionOutlineEntry, SelectionOutput, WikiPage};
+pub use wiki_page::{
+    PageChunkOutput, RESPONSE_BUDGET_BYTES as WIKI_PAGE_RESPONSE_BUDGET_BYTES, SectionOutlineEntry,
+    SelectionOutput, WikiPage,
+};
 
 /// A failed `character_summary` call; the failure shape is shared by all
 /// account tools.

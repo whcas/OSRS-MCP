@@ -121,6 +121,33 @@ impl Store {
         Ok(Self { connection })
     }
 
+    /// Runs `read` against one consistent view of the database.
+    ///
+    /// Every read `read` makes through the store sees the same committed
+    /// state: an import in another connection cannot change what a later read
+    /// returns, so a page, its redirects and its chunks always belong to one
+    /// revision. With the default rollback journal a writer's commit waits (and
+    /// then fails as busy) until the view ends, so keep `read` short and free of
+    /// other work.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error starting or ending the view, or with whatever
+    /// `read` returns.
+    pub fn snapshot<T, E: From<StoreError>>(
+        &self,
+        read: impl FnOnce(&Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let view = self
+            .connection
+            .unchecked_transaction()
+            .map_err(StoreError::database(Operation::Read))?;
+        let value = read(self)?;
+        view.commit()
+            .map_err(StoreError::database(Operation::Read))?;
+        Ok(value)
+    }
+
     /// Starts an import of pages from `source`.
     ///
     /// Takes the database's write lock until the session ends. `limits` bound
@@ -904,6 +931,96 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// The first chunk's text of page 1, read without a snapshot.
+    fn first_chunk_text(store: &Store, source: &SourceId) -> String {
+        store.chunks(source, page_id(1)).unwrap().remove(0).text
+    }
+
+    #[test]
+    fn without_a_snapshot_a_concurrent_import_can_split_a_page_from_its_chunks() {
+        // The hazard the snapshot removes: reads made one after another see
+        // different revisions when another connection imports in between.
+        let fixture = Fixture::new();
+        let mut writer = fixture.open();
+        import(
+            &mut writer,
+            &fixture.source,
+            &[page(1, 1, "Text of revision one.")],
+        );
+        let reader = Store::open_existing(&fixture.path()).unwrap();
+
+        let revision = revision_of(&reader, &fixture.source, 1);
+        import(
+            &mut writer,
+            &fixture.source,
+            &[page(1, 2, "Text of revision two.")],
+        );
+        let text = first_chunk_text(&reader, &fixture.source);
+
+        assert_eq!(revision, Some(1));
+        assert_eq!(text, "Text of revision two.");
+    }
+
+    #[test]
+    fn a_snapshot_reads_one_revision_while_another_connection_tries_to_import() {
+        let fixture = Fixture::new();
+        let mut writer = fixture.open();
+        import(
+            &mut writer,
+            &fixture.source,
+            &[page(1, 1, "Text of revision one.")],
+        );
+        let reader = Store::open_existing(&fixture.path()).unwrap();
+
+        let (revision, text) = reader
+            .snapshot(|store| {
+                let revision = revision_of(store, &fixture.source, 1);
+                // A second connection cannot commit while the snapshot is
+                // open (it fails at once as busy), so the chunks read next
+                // belong to the revision read first.
+                let intruder = Connection::open(fixture.path()).unwrap();
+                intruder.busy_timeout(std::time::Duration::ZERO).unwrap();
+                let attempt =
+                    intruder.execute_batch("BEGIN IMMEDIATE; CREATE TABLE intruder (x); COMMIT;");
+                assert!(attempt.is_err(), "the writer must not commit mid-snapshot");
+                drop(intruder);
+                Ok::<_, StoreError>((revision, first_chunk_text(store, &fixture.source)))
+            })
+            .unwrap();
+        assert_eq!(revision, Some(1));
+        assert_eq!(text, "Text of revision one.");
+
+        // Once the snapshot ends the import goes through and the next
+        // snapshot sees the new revision, whole.
+        import(
+            &mut writer,
+            &fixture.source,
+            &[page(1, 2, "Text of revision two.")],
+        );
+        let (revision, text) = reader
+            .snapshot(|store| {
+                Ok::<_, StoreError>((
+                    revision_of(store, &fixture.source, 1),
+                    first_chunk_text(store, &fixture.source),
+                ))
+            })
+            .unwrap();
+        assert_eq!(revision, Some(2));
+        assert_eq!(text, "Text of revision two.");
+    }
+
+    #[test]
+    fn a_snapshot_returns_what_its_read_returns_and_its_error_unchanged() {
+        let fixture = Fixture::new();
+        drop(fixture.open());
+        let reader = Store::open_existing(&fixture.path()).unwrap();
+        assert_eq!(reader.snapshot(|_| Ok::<_, StoreError>(7)).unwrap(), 7);
+        let failed = reader.snapshot(|_| Err::<(), _>(StoreError::IdentifierTooLarge));
+        assert!(matches!(failed, Err(StoreError::IdentifierTooLarge)));
+        // The view ended, so a later one starts cleanly.
+        assert_eq!(reader.snapshot(|_| Ok::<_, StoreError>(8)).unwrap(), 8);
     }
 
     #[test]
