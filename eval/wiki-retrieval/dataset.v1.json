@@ -1125,7 +1125,7 @@
           "grade": 1
         }
       ],
-      "notes": "Maintainer-reviewed expectation. The primary target is the Requirements field within Details; the walkthrough section is the supporting target for the unlock steps. In the revision 15372454 export Details is one template call, so the scorer counts it as template-only and cannot credit it; the field's text is still stored and searchable. The walkthrough section sits beside Master Gardener, not under it."
+      "notes": "Maintainer-reviewed expectation. Primary: the Requirements field within Details. Supporting: the unlock walkthrough, which sits beside Master Gardener. In the revision 15372454 export, strict search returned the Details passage at rank 2 and it contained the requirements note, but the current scorer classifies Details as template-only (one infobox call) and cannot credit it. Known limitation; grades unchanged."
     },
     {
       "id": "q033",
