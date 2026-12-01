@@ -10,6 +10,8 @@
 //! - `model`: plain types for a page and its provenance ([`ImportedPage`],
 //!   [`SourceId`]).
 //! - `queue`: rules for the manual page request queue ([`queue::RequestQueue`]).
+//! - `request_store`: the queue's own `SQLite` file; `queue_commands`: the
+//!   operations the command line runs over them.
 //! - `sections`: section paths and bounded chunks for retrieval ([`prepare`]).
 //! - `timestamp`: the export's fixed-shape revision timestamp.
 //!
@@ -19,7 +21,10 @@ pub mod commands;
 mod export;
 mod model;
 pub mod queue;
+pub mod queue_commands;
+pub mod request_store;
 mod sections;
+mod source;
 mod store;
 mod timestamp;
 
@@ -32,9 +37,10 @@ pub use sections::{
     Chunk, ChunkKind, InvalidLimits, Loss, PrepareError, PrepareLimits, PreparedPage, Section,
     SectionId, SectionPath, prepare,
 };
+pub use source::{EXCERPTS_ENV, ExcerptSetting, LocalWikiSource};
 pub use store::{
     ImportSession, ImportSummary, InvalidSearch, MAX_QUERY_BYTES, MAX_QUERY_TERMS, MAX_RESULTS,
-    Operation, PageOutcome, Resolution, SearchHit, SearchQuery, Store, StoreError, StoredChunk,
-    StoredPage, TitleMatch,
+    Operation, PageOutcome, Resolution, SearchHit, SearchQuery, SourceStats, Store, StoreError,
+    StoredChunk, StoredPage, TitleMatch,
 };
 pub use timestamp::{InvalidTimestamp, RevisionTimestamp};

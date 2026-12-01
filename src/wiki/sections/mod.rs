@@ -242,10 +242,12 @@ pub enum ChunkKind {
     /// The chunk has text, links or literal markup outside template calls.
     /// It may still call templates, which [`Chunk::templates`] lists.
     Prose,
-    /// Everything but whitespace and comments is a template call, so the
-    /// chunk's substance is whatever those calls expand to, which this crate
-    /// never produces. Search results from such a chunk are matches on
-    /// template names and arguments only.
+    /// Everything but whitespace and comments is a template call. The calls'
+    /// names and arguments are kept as written and can carry facts (an
+    /// argument can hold a requirements note, for example), but what the
+    /// templates render, which this crate never produces, is not in the chunk.
+    /// So the chunk is unexpanded, not empty, and its text is not the finished
+    /// page: a match on it is a match on template names and arguments.
     TemplateOnly,
 }
 
