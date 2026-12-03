@@ -100,8 +100,11 @@ pub enum WikiFailureStatus {
     QueueMissing,
     /// The queue file is not at the version this server reads.
     QueueNotCurrent,
-    /// The queue file could not be read.
+    /// The queue file could not be read or, for `request_wiki_pages`, written.
     QueueError,
+    /// `request_wiki_pages` was refused by the queue's rules (a title or the
+    /// reason is not allowed, or the queue is full). Nothing was recorded.
+    RequestRefused,
 }
 
 /// A failed Wiki tool call, sent as the text of an error result.

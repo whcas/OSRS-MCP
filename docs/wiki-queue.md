@@ -104,6 +104,11 @@ text plus why each is wanted, and it tells an empty queue, a finished one and
 a cut list apart. It cannot add, dismiss, refresh or reconcile: queue changes
 stay explicit commands you run.
 
+If you want a client to be able to record requests itself, you can opt in to
+the `request_wiki_pages` tool, which does what `add` does and nothing else
+(see [wiki-tools.md](wiki-tools.md#request_wiki_pages-opt-in-writes)). It is
+off unless you start the server with `OSRS_MCP_WIKI_QUEUE_WRITES=1`.
+
 ## Other commands
 
 | Command | What it does |

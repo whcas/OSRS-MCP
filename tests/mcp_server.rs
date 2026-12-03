@@ -109,6 +109,7 @@ async fn server_info_returns_version_and_capabilities_as_structured_content() {
             "name": "osrs-mcp",
             "version": env!("CARGO_PKG_VERSION"),
             "read_only": true,
+            "write_tools": [],
             "capabilities": ["tools"],
         })
     );
