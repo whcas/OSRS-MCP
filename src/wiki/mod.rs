@@ -37,7 +37,9 @@ pub use sections::{
     Chunk, ChunkKind, InvalidLimits, Loss, PrepareError, PrepareLimits, PreparedPage, Section,
     SectionId, SectionPath, prepare,
 };
-pub use source::{EXCERPTS_ENV, ExcerptSetting, LocalWikiSource};
+pub use source::{
+    EXCERPTS_ENV, ExcerptSetting, LocalWikiSource, QUEUE_WRITES_ENV, QueueWriteSetting,
+};
 pub use store::{
     ImportSession, ImportSummary, InvalidSearch, MAX_QUERY_BYTES, MAX_QUERY_TERMS, MAX_RESULTS,
     Operation, PageOutcome, Resolution, SearchHit, SearchQuery, SourceStats, Store, StoreError,
