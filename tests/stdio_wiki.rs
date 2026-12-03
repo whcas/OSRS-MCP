@@ -53,20 +53,30 @@ struct Server {
 
 impl Server {
     fn start(database: &Path, excerpts: Option<&str>) -> Self {
-        Self::spawn(database, None, excerpts)
+        Self::spawn(database, None, excerpts, None)
     }
 
     fn start_with_queue(database: &Path, queue: &Path, excerpts: Option<&str>) -> Self {
-        Self::spawn(database, Some(queue), excerpts)
+        Self::spawn(database, Some(queue), excerpts, None)
     }
 
-    fn spawn(database: &Path, queue: Option<&Path>, excerpts: Option<&str>) -> Self {
+    fn start_with_queue_writes(database: &Path, queue: &Path, writes: &str) -> Self {
+        Self::spawn(database, Some(queue), None, Some(writes))
+    }
+
+    fn spawn(
+        database: &Path,
+        queue: Option<&Path>,
+        excerpts: Option<&str>,
+        queue_writes: Option<&str>,
+    ) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_osrs-mcp"));
         command
             .arg("serve")
             .env("OSRS_MCP_WIKI_DB", database)
             .env_remove("OSRS_MCP_WIKI_QUEUE")
             .env_remove("OSRS_MCP_WIKI_EXCERPTS")
+            .env_remove("OSRS_MCP_WIKI_QUEUE_WRITES")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -75,6 +85,9 @@ impl Server {
         }
         if let Some(value) = excerpts {
             command.env("OSRS_MCP_WIKI_EXCERPTS", value);
+        }
+        if let Some(value) = queue_writes {
+            command.env("OSRS_MCP_WIKI_QUEUE_WRITES", value);
         }
         let mut child = command.spawn().expect("binary should start");
         let stdin = child.stdin.take();
@@ -393,6 +406,87 @@ fn a_requested_page_is_listed_imported_reconciled_and_then_read() {
             .contains(OIL_MARKER),
         "{page}"
     );
+    server.finish();
+}
+
+/// The tool names a server lists, from a `tools/list` response.
+fn listed_tools(server: &mut Server, id: u64) -> Vec<String> {
+    let (_, message) = server.request(id, "tools/list", &json!({}));
+    message["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("name").to_owned())
+        .collect()
+}
+
+#[test]
+fn the_request_tool_exists_only_when_the_environment_enables_it() {
+    let directory = TempDir::new().unwrap();
+    let database = import(directory.path());
+    let queue = directory.path().join("queue.sqlite");
+
+    for value in ["0", "false", "off", "", "maybe"] {
+        let mut server = Server::start_with_queue_writes(&database, &queue, value);
+        server.initialise();
+        assert!(
+            !listed_tools(&mut server, 2).contains(&"request_wiki_pages".to_owned()),
+            "{value:?}"
+        );
+        let (_, info) = server.call(3, "server_info", &json!({}));
+        assert_eq!(info["read_only"], true, "{value:?}");
+        server.finish();
+    }
+    assert!(!queue.exists(), "a server with writes off creates no queue");
+}
+
+#[test]
+fn a_page_is_requested_through_mcp_listed_imported_reconciled_and_then_read() {
+    const OIL_MARKER: &str = "OIL-LAMP-MARKER-77d2";
+    let directory = TempDir::new().unwrap();
+    let database = import(directory.path());
+    let queue = directory.path().join("queue.sqlite");
+
+    let mut server = Server::start_with_queue_writes(&database, &queue, "1");
+    server.initialise();
+    assert!(listed_tools(&mut server, 2).contains(&"request_wiki_pages".to_owned()));
+    let (_, info) = server.call(3, "server_info", &json!({}));
+    assert_eq!(info["read_only"], false);
+    assert_eq!(info["write_tools"], json!(["request_wiki_pages"]));
+
+    // The page is missing, so the client asks for it.
+    let missing = server.call_failing(4, "wiki_page", &json!({"title": "Oil lamp"}));
+    assert_eq!(missing["status"], "page_not_imported");
+    let (_, requested) = server.call(
+        5,
+        "request_wiki_pages",
+        &json!({"titles": ["oil_lamp"], "reason": "lighting", "priority": 3}),
+    );
+    assert_eq!(requested["requested"], json!(["Oil lamp"]));
+
+    let (_, waiting) = server.call(6, "wiki_requests", &json!({}));
+    let printed = waiting["paste_text"].as_str().unwrap().to_owned();
+    assert_eq!(printed, "Oil lamp\n");
+    assert_eq!(waiting["pages"][0]["priority"], 3);
+
+    // A person exports exactly the printed titles by hand and imports the
+    // file, then reconciles; the tool did none of that.
+    let pages: Vec<Page<'_>> = printed
+        .lines()
+        .map(|title| (8, title, 80, format!("A lit lamp {OIL_MARKER}.")))
+        .collect();
+    import_pages(directory.path(), &database, &pages);
+    assert_eq!(
+        server.call(7, "wiki_requests", &json!({})).1["paste_text"],
+        printed
+    );
+    let reconciled = queue_cli(&["reconcile"], &queue, &database);
+    assert!(reconciled.contains("Satisfied: 1"), "{reconciled}");
+
+    let (_, done) = server.call(8, "wiki_requests", &json!({}));
+    assert_eq!(done["queue_state"], "nothing_outstanding");
+    let (_, page) = server.call(9, "wiki_page", &json!({"title": "Oil lamp"}));
+    assert_eq!(page["citation"]["revision_id"], 80);
     server.finish();
 }
 

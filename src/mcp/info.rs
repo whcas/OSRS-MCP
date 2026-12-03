@@ -21,8 +21,12 @@ pub struct ServerInfoOutput {
     pub name: String,
     /// Server package version (semantic version).
     pub version: String,
-    /// Always true: the server never modifies game state or local data.
+    /// True when no tool changes local data: `write_tools` is empty. The server
+    /// never modifies game state either way.
     pub read_only: bool,
+    /// Tools that change local data, sorted; empty unless the person enabled
+    /// one. Each is annotated as not read-only in tool discovery.
+    pub write_tools: Vec<String>,
     /// MCP capability groups this server provides, such as `tools`.
     pub capabilities: Vec<String>,
 }
@@ -32,8 +36,9 @@ impl OsrsMcpServer {
     /// Reports this server's name, version, read-only guarantee and capabilities.
     #[tool(
         name = "server_info",
-        description = "Report this server's name, version, read-only guarantee and MCP \
-                       capabilities. Deterministic; uses no external data.",
+        description = "Report this server's name, version, whether it is read-only, any tools \
+                       that write local data, and MCP capabilities. Deterministic; uses no \
+                       external data.",
         annotations(
             title = "Server information",
             read_only_hint = true,
@@ -42,8 +47,8 @@ impl OsrsMcpServer {
             open_world_hint = false
         )
     )]
-    fn server_info() -> Result<Json<ServerInfoOutput>, ErrorData> {
-        server_info_output()
+    fn server_info(&self) -> Result<Json<ServerInfoOutput>, ErrorData> {
+        server_info_output(self.write_tools())
             .map(Json)
             .map_err(|error| ErrorData::internal_error(error.to_string(), None))
     }
@@ -65,13 +70,15 @@ fn capability_names(capabilities: &ServerCapabilities) -> Result<Vec<String>, se
     Ok(groups.into_keys().collect())
 }
 
-/// Builds the `server_info` payload from compile-time package metadata.
-fn server_info_output() -> Result<ServerInfoOutput, serde_json::Error> {
+/// Builds the `server_info` payload from compile-time package metadata and the
+/// tools that write.
+fn server_info_output(write_tools: Vec<String>) -> Result<ServerInfoOutput, serde_json::Error> {
     let info = build_info();
     Ok(ServerInfoOutput {
         name: info.name.to_owned(),
         version: info.version.to_owned(),
-        read_only: true,
+        read_only: write_tools.is_empty(),
+        write_tools,
         capabilities: capability_names(&server_capabilities())?,
     })
 }
@@ -122,17 +129,25 @@ mod tests {
     }
 
     #[test]
-    fn server_info_describes_this_package_as_read_only() {
+    fn server_info_describes_this_package_as_read_only_when_no_tool_writes() {
         let info = build_info();
-        let output = server_info_output().unwrap();
+        let output = server_info_output(Vec::new()).unwrap();
         assert_eq!(
             output,
             ServerInfoOutput {
                 name: info.name.to_owned(),
                 version: info.version.to_owned(),
                 read_only: true,
+                write_tools: Vec::new(),
                 capabilities: vec!["tools".to_owned()],
             }
         );
+    }
+
+    #[test]
+    fn a_write_tool_makes_the_server_not_read_only_and_is_named() {
+        let output = server_info_output(vec!["request_wiki_pages".to_owned()]).unwrap();
+        assert!(!output.read_only);
+        assert_eq!(output.write_tools, ["request_wiki_pages"]);
     }
 }
