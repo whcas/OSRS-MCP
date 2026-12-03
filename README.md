@@ -1,6 +1,6 @@
 # OSRS Hardcore Worlds Advisor MCP
 
-A model-agnostic, read-only advisory service for Old School RuneScape Hardcore worlds, built in Rust and exposed via the Model Context Protocol (MCP).
+A model-agnostic, read-only (by default) advisory service for Old School RuneScape Hardcore worlds, built in Rust and exposed via the Model Context Protocol (MCP).
 
 ## Purpose
 
@@ -80,13 +80,13 @@ This pipes an initialise handshake and a `server_info` call into the server and 
   sleep 1; } | target/release/osrs-mcp serve
 ```
 
-The `sleep` keeps stdin open long enough for the server to answer before it sees end of input. The second response contains `"structuredContent":{"capabilities":["tools"],"name":"osrs-mcp","read_only":true,"version":"<version>"}`.
+The `sleep` keeps stdin open long enough for the server to answer before it sees end of input. The second response contains `"structuredContent":{"capabilities":["tools"],"name":"osrs-mcp","read_only":true,"version":"<version>","write_tools":[]}`.
 
 ### Tools
 
 | Tool | Description |
 | --- | --- |
-| `server_info` | Read-only. Returns the server name, version, read-only guarantee and MCP capabilities. Uses no external data. |
+| `server_info` | Read-only. Returns the server name, version, whether the server is read-only, any `write_tools` (empty unless a write tool is enabled) and MCP capabilities. Uses no external data. |
 | `character_summary` | Read-only. Skill levels and experience from the local RuneLite Character Exporter file, with the exporter timestamp and import warnings. Needs `OSRS_MCP_RUNELITE_EXPORT_DIR`; see [docs/local-exports.md](docs/local-exports.md). |
 | `bank_contents` | Read-only. Bank rows (slot, item id, quantity, optional name) from the local RuneLite Character Exporter `bank.json`, paged with `offset` and `limit` or filtered with up to 50 exact `item_ids` (searched across the whole bank, with absent IDs reported), with the exporter timestamp and import warnings. No prices or totals. Needs `OSRS_MCP_RUNELITE_EXPORT_DIR`; see [docs/local-exports.md](docs/local-exports.md). |
 | `quest_status` | Read-only. Quest states (finished, in progress, not started) from the local RuneLite Character Exporter `quests.json`, with counts over the whole export, an optional state filter and offset/limit paging. IDs are RuneLite's own, not Wiki IDs. Needs `OSRS_MCP_RUNELITE_EXPORT_DIR`; see [docs/local-exports.md](docs/local-exports.md). |
@@ -95,7 +95,8 @@ The `sleep` keeps stdin open long enough for the server to answer before it sees
 | `inventory_contents` | Read-only. Inventory rows (slot, item id, quantity, optional name), whole or a failure if the file lists more than 28, from the local RuneLite Character Exporter `inventory.json`, with the exporter timestamp and import warnings. The file can be one change behind. No prices or totals. Needs `OSRS_MCP_RUNELITE_EXPORT_DIR`; see [docs/local-exports.md](docs/local-exports.md). |
 | `wiki_status` | Read-only, local. What the local Wiki database holds: sources, page, redirect and chunk counts, and the dates of the oldest and newest imported revisions. Needs `OSRS_MCP_WIKI_DB`; see [docs/wiki-tools.md](docs/wiki-tools.md). |
 | `wiki_page` | Read-only, local. One imported page by exact title (redirects followed), or one of its sections (pass an outline entry, chunk or `wiki_search` hit as `section`): up to 5 chunks of wikitext per call with `next_offset` paging, a bounded response size, an outline of the sections that have text, and a citation read from one database snapshot. Text only when excerpts are on, like `wiki_search`. Needs `OSRS_MCP_WIKI_DB`; see [docs/wiki-tools.md](docs/wiki-tools.md). |
-| `wiki_requests` | Read-only, local. Which Wiki pages to export next, from the local request queue: a bounded list (at most 25), most urgent first, with `paste_text` (titles one per line, ready for `Special:Export`), why each is wanted, and `queue_state`/`truncated` to tell an empty queue from a finished one from a cut list. Never changes the queue (requests are made with `osrs-mcp wiki queue`). Needs `OSRS_MCP_WIKI_DB` and `OSRS_MCP_WIKI_QUEUE`; see [docs/wiki-tools.md](docs/wiki-tools.md). |
+| `wiki_requests` | Read-only, local. Which Wiki pages to export next, from the local request queue: a bounded list (at most 25), most urgent first, with `paste_text` (titles one per line, ready for `Special:Export`), why each is wanted, and `queue_state`/`truncated` to tell an empty queue from a finished one from a cut list. Never changes the queue (requests are made with `osrs-mcp wiki queue`, or with `request_wiki_pages` if you enable it). Needs `OSRS_MCP_WIKI_DB` and `OSRS_MCP_WIKI_QUEUE`; see [docs/wiki-tools.md](docs/wiki-tools.md). |
+| `request_wiki_pages` | **Writes the local request queue; off by default.** Listed only when the server is started with `OSRS_MCP_WIKI_QUEUE_WRITES=1`, and then named in `server_info`'s `write_tools`. Adds up to 25 page titles with a one-line reason and optional priority, with the same rules as `osrs-mcp wiki queue add` (repeats merge). Exports, fetches and imports nothing and contacts no site. Needs `OSRS_MCP_WIKI_DB` and `OSRS_MCP_WIKI_QUEUE`; see [docs/wiki-tools.md](docs/wiki-tools.md#request_wiki_pages-opt-in-writes). |
 | `wiki_search` | Read-only, local. Strict keyword search over manually imported Wiki pages: up to 10 chunks with title, section path, chunk kind and a citation (page id, revision id, save date, permalink), plus a bounded wikitext excerpt only when the server is started with `OSRS_MCP_WIKI_EXCERPTS=1` (off by default). Excerpts are untrusted text; the licence terms are not verified; the copy is never checked against the live Wiki. Needs `OSRS_MCP_WIKI_DB`; see [docs/wiki-tools.md](docs/wiki-tools.md). |
 | `item_search` | Read-only. Finds Hardcore items by id or name, with source and retrieval time. One request to the Hardcore prices API per call. See [docs/market-tools.md](docs/market-tools.md). |
 | `calculate_profit` | Read-only, no network. Deterministic profit, fees and ROI for a trade or processing recipe from explicit prices, quantities and an explicit fee policy. See [docs/calculate-profit.md](docs/calculate-profit.md). |

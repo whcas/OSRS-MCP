@@ -3,7 +3,8 @@
 How to run the local `osrs-mcp` server from Claude Code and Claude Desktop, and
 what has and has not been verified.
 
-The server is read-only and uses the **stdio** transport: the client launches
+The server is read-only by default (one opt-in tool can add to a local Wiki request
+queue; see [wiki-tools.md](wiki-tools.md#request_wiki_pages-opt-in-writes)) and uses the **stdio** transport: the client launches
 `osrs-mcp serve` as a child process and talks JSON-RPC over its stdin and
 stdout. Nothing is exposed on the network.
 
@@ -96,9 +97,14 @@ Calling `server_info` returns this structured content (version follows
   "name": "osrs-mcp",
   "version": "0.1.0",
   "read_only": true,
+  "write_tools": [],
   "capabilities": ["tools"]
 }
 ```
+
+`write_tools` lists the tools that change local data. It is empty unless the
+person started the server with `OSRS_MCP_WIKI_QUEUE_WRITES` on, when
+`read_only` is `false` and `request_wiki_pages` is named there.
 
 ## Verification record
 
