@@ -18,6 +18,13 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Fresh CI checkouts gain nothing from incremental compilation, and its
+  # artifacts bloat the cache.
+  CARGO_INCREMENTAL: "0"
+  # Debug info is the bulk of the link time for the many integration test
+  # binaries. Line tables keep file:line in panic backtraces. This only affects
+  # CI builds; local builds and the lint and test set are unchanged.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 # Job names are the status check names used by the branch ruleset (see README).
 jobs:
@@ -45,6 +52,12 @@ jobs:
           persist-credentials: false
       - name: Install toolchain from rust-toolchain.toml
         run: rustup toolchain install
+      - name: Cache dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Only main writes the cache; pull requests restore from it. Each job
+          # gets its own cache, since Clippy and the tests build different artifacts.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: scripts/check.sh clippy
 
   test:
@@ -58,6 +71,12 @@ jobs:
           persist-credentials: false
       - name: Install toolchain from rust-toolchain.toml
         run: rustup toolchain install
+      - name: Cache dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Only main writes the cache; pull requests restore from it. Each job
+          # gets its own cache, since Clippy and the tests build different artifacts.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: scripts/check.sh test
 
   audit:
