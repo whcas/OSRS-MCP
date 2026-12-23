@@ -1778,4 +1778,47 @@ mod tests {
             assert_eq!(failures, 0, "round {round}");
         }
     }
+
+    #[test]
+    fn a_database_that_is_not_a_new_store_is_not_adopted_and_not_changed() {
+        let cases = [
+            (
+                "a populated table",
+                "CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('keep me');",
+            ),
+            // `_` is a wildcard in LIKE, so this name once looked like SQLite's own.
+            (
+                "a table named like sqlite_",
+                "CREATE TABLE sqliteNotes (body TEXT);",
+            ),
+            ("a negative version", "PRAGMA user_version = -1;"),
+            (
+                "a negative version and a table",
+                "CREATE TABLE notes (body TEXT); PRAGMA user_version = -5;",
+            ),
+        ];
+        for (name, setup) in cases {
+            let fixture = Fixture::new();
+            Connection::open(fixture.path())
+                .unwrap()
+                .execute_batch(setup)
+                .unwrap();
+            let before = std::fs::read(fixture.path()).unwrap();
+            assert!(
+                matches!(
+                    Store::open(&fixture.path()),
+                    Err(StoreError::NotCurrentSchema { .. })
+                ),
+                "{name}"
+            );
+            assert_eq!(std::fs::read(fixture.path()).unwrap(), before, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_existing_empty_file_is_initialised() {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.path(), b"").unwrap();
+        fixture.open();
+    }
 }
