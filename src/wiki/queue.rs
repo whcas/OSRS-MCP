@@ -59,6 +59,18 @@ impl RequestTitle {
         Ok(Self(title))
     }
 
+    /// The page a redirect target names, as a request title. A target may
+    /// name a section of its page (`Page#Section`); the page is what has to be
+    /// exported, so the section is dropped, as it is when titles are compared.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::parse`]; also when nothing is left once the section is
+    /// dropped, as for a target that names only a section.
+    pub fn from_redirect_target(target: &str) -> Result<Self, QueueError> {
+        Self::parse(target.split('#').next().unwrap_or_default())
+    }
+
     /// Returns the canonical title for deliberate display or lookup.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -495,6 +507,24 @@ mod tests {
             title("field note: iron_ledger").as_str(),
             "Field note: iron ledger"
         );
+    }
+
+    #[test]
+    fn a_redirect_target_names_its_page_without_the_section() {
+        assert_eq!(
+            RequestTitle::from_redirect_target("garden_shed#Plans#More").unwrap(),
+            title("Garden shed")
+        );
+        assert_eq!(
+            RequestTitle::from_redirect_target("Garden shed").unwrap(),
+            title("Garden shed")
+        );
+        for target in ["#Plans", "", "Bad|Title#Plans"] {
+            assert!(
+                RequestTitle::from_redirect_target(target).is_err(),
+                "{target}"
+            );
+        }
     }
 
     #[test]

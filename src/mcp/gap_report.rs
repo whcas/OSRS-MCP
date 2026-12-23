@@ -352,29 +352,30 @@ impl OsrsMcpServer {
     }
 
     /// `failure` with the hint to report the page, when this server can: the
-    /// failure says an exact title is not imported, and both `report_gap` and
-    /// queue writes are on. Other failures are returned as they are.
+    /// failure says an exact title is not imported, `report_gap` is on, and
+    /// queue writes are on with a database and queue configured. Other
+    /// failures are returned as they are.
+    ///
+    /// The hint names the title that was looked up, never a redirect's
+    /// `missing_title`: the report re-checks that title and works out which
+    /// page is missing, including when the target names a section.
     pub(super) fn with_missing_page_hint(&self, failure: WikiFailure) -> WikiFailure {
         let hintable = matches!(
             failure.status,
             WikiFailureStatus::PageNotImported | WikiFailureStatus::RedirectTargetNotImported
         );
-        let can_report = self.tool_router.has_route(TOOL_NAME)
-            && self.wiki_source.queue_writes().allows_requests();
+        let can_report =
+            self.tool_router.has_route(TOOL_NAME) && self.wiki_source.can_add_requests();
         if !(hintable && can_report) {
             return failure;
         }
-        let which = if failure.status == WikiFailureStatus::RedirectTargetNotImported {
-            "missing_title"
-        } else {
-            "the title you asked for"
-        };
-        failure.with_hint(&format!(
+        failure.with_hint(
             "If the answer had to come from another source, you can record this once with \
-             report_gap kind missing_page, page set to {which} and task saying why the page is \
+             report_gap kind missing_page, page set to the title you asked for (not \
+             missing_title), the same site if you gave one, and task saying why the page is \
              wanted. It is re-checked here before it is queued. Do not report it again in this \
-             task, and keep answering either way."
-        ))
+             task, and keep answering either way.",
+        )
     }
 }
 
@@ -389,12 +390,23 @@ struct MissingPageAsk {
 ///
 /// An exact title that is not imported is requested as it is. A redirect that
 /// is imported but leads to a title that is not is requested at its target,
-/// the page that is actually missing. A title that leads to an imported page
+/// the page that is actually missing, without any section the redirect names.
+/// A title that leads to an imported page
 /// is refused, since nothing is missing; the others fail as `wiki_page` does.
 fn missing_title(resolution: &Resolution, asked: &RequestTitle) -> Result<String, WikiFailure> {
     match resolution {
         Resolution::Absent => Ok(asked.as_str().to_owned()),
-        Resolution::MissingTarget { target, .. } => Ok(target.as_str().to_owned()),
+        Resolution::MissingTarget { target, .. } => RequestTitle::from_redirect_target(
+            target.as_str(),
+        )
+        .map(|page| page.as_str().to_owned())
+        .map_err(|_| {
+            WikiFailure::new(
+                WikiFailureStatus::RedirectUnresolvable,
+                "The redirect's target names no page that could be requested, so nothing was \
+                 recorded.",
+            )
+        }),
         Resolution::Found { .. } => Err(WikiFailure::new(
             WikiFailureStatus::PageAlreadyImported,
             "The title leads to an imported page, so nothing is missing and nothing was \

@@ -32,15 +32,22 @@ type Client = RunningService<RoleClient, ()>;
 const TOOL: &str = "report_gap";
 const NAMESPACE: &str = "http://www.mediawiki.org/xml/export-0.11/";
 
-/// One page with an answer, a redirect whose target is not imported, and two
-/// redirects that loop.
+/// One page with an answer, two redirects whose target is not imported (one
+/// names a section of it), and two redirects that loop.
 fn export_xml() -> String {
     let text = "The workshop opens at dawn.\n\n== Tools ==\nA hammer hangs by the door.";
-    let pages: [(u64, &str, Option<&str>, &str); 4] = [
+    let pages: [(u64, &str, Option<&str>, &str); 6] = [
         (1, "Workshop", None, text),
         (2, "Shed", Some("Garden shed"), "#REDIRECT [[Garden shed]]"),
         (3, "Loop A", Some("Loop B"), "#REDIRECT [[Loop B]]"),
         (4, "Loop B", Some("Loop A"), "#REDIRECT [[Loop A]]"),
+        (
+            5,
+            "Shed plans",
+            Some("Garden shed#Plans"),
+            "#REDIRECT [[Garden shed#Plans]]",
+        ),
+        (6, "Section only", Some("#Plans"), "#REDIRECT [[#Plans]]"),
     ];
     let mut body = String::new();
     for (id, title, redirect, text) in pages {
@@ -712,11 +719,43 @@ async fn a_redirect_to_a_missing_page_requests_the_target_that_is_missing() {
     let missed = failure(&lookup);
     assert_eq!(missed["status"], "redirect_target_not_imported");
     assert_eq!(missed["missing_title"], "Garden shed");
-    assert!(missed["hint"].as_str().unwrap().contains("missing_title"));
+    // The report re-checks the title that was looked up, so that is what the
+    // hint asks for, not the redirect's target.
+    let hint = missed["hint"].as_str().unwrap();
+    assert!(hint.contains("the title you asked for (not missing_title)"));
 
     let result = call(&client, TOOL, missing_page("Shed", "shed plans")).await;
     assert_eq!(success(&result)["requested_page"], "Garden shed");
     assert_eq!(fixture.outstanding(), ["Garden shed"]);
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn a_redirect_to_a_section_of_a_missing_page_requests_the_page_without_the_section() {
+    let fixture = Fixture::new();
+    let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
+    let (client, server) = connect(fixture.enabled(), wiki).await;
+
+    let lookup = call(&client, "wiki_page", json!({"title": "Shed plans"})).await;
+    let missed = failure(&lookup);
+    assert_eq!(missed["status"], "redirect_target_not_imported");
+    assert_eq!(missed["missing_title"], "Garden shed#Plans");
+
+    // Following the hint: the title that was looked up.
+    let result = call(&client, TOOL, missing_page("Shed plans", "shed plans")).await;
+    assert_eq!(success(&result)["requested_page"], "Garden shed");
+    assert_eq!(fixture.outstanding(), ["Garden shed"]);
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn a_redirect_whose_target_names_no_page_is_refused_and_nothing_is_queued() {
+    let fixture = Fixture::new();
+    let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
+    let (client, server) = connect(fixture.enabled(), wiki).await;
+    let result = call(&client, TOOL, missing_page("Section only", "plans")).await;
+    assert_eq!(failure(&result)["status"], "redirect_unresolvable");
+    assert!(!fixture.queue.exists());
     shut_down(client, server).await;
 }
 
@@ -879,6 +918,42 @@ async fn the_hint_appears_only_when_a_missing_page_can_actually_be_reported() {
         assert_eq!(missed.get("hint").is_some(), expected, "{writes:?}");
         shut_down(client, server).await;
     }
+}
+
+#[tokio::test]
+async fn no_hint_is_given_while_the_queue_path_is_unset() {
+    let fixture = Fixture::new();
+    // Both switches are on, but there is nowhere to queue the page, so the
+    // call the hint would suggest could only fail.
+    let wiki = fixture.wiki().with_queue_writes(QueueWriteSetting::On);
+    let (client, server) = connect(fixture.enabled(), wiki).await;
+    for title in ["Not there", "Shed"] {
+        let lookup = call(&client, "wiki_page", json!({"title": title})).await;
+        assert!(failure(&lookup).get("hint").is_none(), "{title}");
+    }
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn the_hint_says_to_carry_over_the_site_and_doing_so_works() {
+    let fixture = Fixture::new();
+    let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
+    let (client, server) = connect(fixture.enabled(), wiki).await;
+    let lookup = call(
+        &client,
+        "wiki_page",
+        json!({"title": "Not there", "site": "Example Wiki"}),
+    )
+    .await;
+    let hint = failure(&lookup)["hint"].as_str().unwrap().to_owned();
+    assert!(hint.contains("site"), "{hint}");
+
+    let mut report = missing_page("Not there", "a test");
+    report["site"] = json!("Example Wiki");
+    let result = call(&client, TOOL, report).await;
+    assert_eq!(success(&result)["source"]["site_name"], "Example Wiki");
+    assert_eq!(fixture.outstanding(), ["Not there"]);
+    shut_down(client, server).await;
 }
 
 #[tokio::test]
