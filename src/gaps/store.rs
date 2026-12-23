@@ -219,6 +219,26 @@ impl GapStore {
         Ok(Self { connection })
     }
 
+    /// Opens an existing, current file for reading and writing.
+    ///
+    /// Unlike [`Self::open`] this never creates the file and never initialises
+    /// or upgrades it: an empty or outdated file is refused and left as it was,
+    /// so a change aimed at the wrong database cannot modify it.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file cannot be opened, is not at the current version, or
+    /// lacks the store's tables.
+    pub fn open_existing_for_update(path: &Path) -> Result<Self, GapStoreError> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(GapStoreError::database(Operation::Open))?;
+        validate(&connection)?;
+        connection
+            .pragma_update(None, "foreign_keys", true)
+            .map_err(GapStoreError::database(Operation::Prepare))?;
+        Ok(Self { connection })
+    }
+
     /// Opens an existing file for reading only.
     ///
     /// Never creates the file and never writes: an empty or outdated file is
@@ -264,8 +284,9 @@ impl GapStore {
         Ok(recorded)
     }
 
-    /// The reports, most reported first and, among equals, most recent first.
-    /// Dismissed reports follow only if `include_dismissed`. Never writes.
+    /// The open reports, most reported first and, among equals, most recent
+    /// first. Dismissed reports follow, in the same order, only if
+    /// `include_dismissed`. Never writes.
     ///
     /// # Errors
     ///
@@ -315,8 +336,11 @@ impl GapStore {
 
 /// Brings a new file to [`LATEST`].
 fn initialise(connection: &mut Connection) -> Result<(), GapStoreError> {
+    // The write lock comes before the version is read: with a deferred
+    // transaction two first opens can both read version 0, and the second then
+    // fails to upgrade its read lock instead of waiting its turn.
     let transaction = connection
-        .transaction()
+        .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(GapStoreError::database(Operation::Prepare))?;
     let found = user_version(&transaction, Operation::Prepare)?;
     if found > LATEST {
@@ -550,7 +574,7 @@ fn read_gaps(
             "SELECT id, kind, dedupe_key, task, needed, query, page, section, status, \
              report_count, first_seen, last_seen FROM gap \
              WHERE ?1 OR status = 'open' \
-             ORDER BY report_count DESC, last_seen DESC, id",
+             ORDER BY status = 'dismissed', report_count DESC, last_seen DESC, id",
         )
         .map_err(GapStoreError::database(Operation::Read))?;
     let rows = statement
@@ -862,6 +886,89 @@ mod tests {
                 .record(&capability("t", &[], "fits now"), at(2))
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn dismissed_reports_follow_every_open_one_however_often_they_were_reported() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        let busy = capability("t", &[], "reported often");
+        let quiet = capability("t", &[], "reported once");
+        let busy_id = store.record(&busy, at(1)).unwrap().id;
+        for second in 2..6 {
+            store.record(&busy, at(second)).unwrap();
+        }
+        store.record(&quiet, at(10)).unwrap();
+        store.dismiss(&[busy_id]).unwrap();
+        let order: Vec<GapReport> = store
+            .list(true)
+            .unwrap()
+            .into_iter()
+            .map(|gap| gap.report)
+            .collect();
+        assert_eq!(order, [quiet, busy]);
+    }
+
+    #[test]
+    fn an_update_open_never_initialises_an_empty_file() {
+        let fixture = Fixture::new();
+        Connection::open(&fixture.path).unwrap();
+        let before = std::fs::read(&fixture.path).unwrap();
+        assert!(matches!(
+            GapStore::open_existing_for_update(&fixture.path),
+            Err(GapStoreError::NotCurrentSchema {
+                found: 0,
+                required: 1
+            })
+        ));
+        assert_eq!(std::fs::read(&fixture.path).unwrap(), before);
+    }
+
+    #[test]
+    fn an_update_open_does_not_create_a_missing_file_and_can_write_a_current_one() {
+        let fixture = Fixture::new();
+        assert!(matches!(
+            GapStore::open_existing_for_update(&fixture.path),
+            Err(GapStoreError::Database {
+                operation: Operation::Open,
+                ..
+            })
+        ));
+        assert!(!fixture.path.exists());
+
+        let recorded = fixture
+            .open()
+            .record(&capability("t", &[], "n"), at(1))
+            .unwrap();
+        let mut store = GapStore::open_existing_for_update(&fixture.path).unwrap();
+        store.dismiss(&[recorded.id]).unwrap();
+        assert_eq!(store.list(false).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn processes_opening_a_new_file_at_once_all_succeed() {
+        const OPENERS: usize = 8;
+        for round in 0..20 {
+            let directory = TempDir::new().unwrap();
+            let path = directory.path().join("gaps.sqlite");
+            let barrier = std::sync::Barrier::new(OPENERS);
+            let failures = std::thread::scope(|scope| {
+                let openers: Vec<_> = (0..OPENERS)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            barrier.wait();
+                            GapStore::open(&path).map(drop)
+                        })
+                    })
+                    .collect();
+                openers
+                    .into_iter()
+                    .map(|opener| opener.join().unwrap())
+                    .filter(Result::is_err)
+                    .count()
+            });
+            assert_eq!(failures, 0, "round {round}");
+        }
     }
 
     #[test]

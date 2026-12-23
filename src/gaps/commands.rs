@@ -65,10 +65,11 @@ pub fn list(request: &ListRequest) -> Result<Vec<StoredGap>, GapCommandError> {
 /// Fails if the file does not exist, an id is unknown or the file cannot be
 /// written. Nothing is changed in that case.
 pub fn dismiss(request: &DismissRequest) -> Result<(), GapCommandError> {
-    // Dismissing writes, so the file is opened for writing, but only once it is
-    // known to exist: `GapStore::open` would otherwise create an empty one.
+    // Dismissing writes, but only to a file that is already a gap store:
+    // `GapStore::open` would create or initialise one, so a path that names
+    // some other database would be modified before the id was even checked.
     require_file(&request.reports)?;
-    GapStore::open(&request.reports)?
+    GapStore::open_existing_for_update(&request.reports)?
         .dismiss(&request.ids)
         .map_err(Into::into)
 }
@@ -162,6 +163,26 @@ mod tests {
         .unwrap();
         assert_eq!(all.len(), 2);
         assert!(all.iter().any(|gap| gap.status == GapStatus::Dismissed));
+    }
+
+    #[test]
+    fn dismissing_in_a_database_that_is_not_a_gap_store_refuses_and_leaves_it_alone() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("other.sqlite");
+        rusqlite::Connection::open(&path).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let result = dismiss(&DismissRequest {
+            reports: path.clone(),
+            ids: vec![GapId::new(NonZeroU64::MIN)],
+        });
+        assert!(matches!(
+            result,
+            Err(GapCommandError::Store(GapStoreError::NotCurrentSchema {
+                found: 0,
+                ..
+            }))
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[test]
