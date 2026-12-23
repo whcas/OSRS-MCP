@@ -168,6 +168,7 @@ For each judgement, the scorer assigns one state against the corpus under test:
 | `page_missing` | Neither the page nor a redirect to it was imported |
 | `section_missing` | The page was imported but the section path was not found, for example because of a renamed heading or a different revision |
 | `template_only` | The section exists, but its substance sits in unexpanded templates or dynamically generated tables that are not searchable text |
+| `template_arguments` | The section is only template calls, but a named argument holds at least four words of its own text outside nested templates (see [Template arguments](#template-arguments)). Scored as available; reported apart so the credit stays visible |
 | `unknown` | Availability cannot be determined (for example, the corpus carries no record of what was requested) |
 
 Rules:
@@ -194,6 +195,17 @@ Rankings and corpora below are invented to show the counting rules.
 **One page missing (`q004`).** The corpus has `Rune crossbow` but not `Armadyl crossbow`. Coverage is 1/2. If the engine returns `Rune crossbow > Comparison between other ranged weapons` at rank 1, conditional recall@3 is 1/1 = 1.0 and end-to-end recall@3 is 1/2 = 0.5. The gap between the two figures is the cost of missing material, not of ranking.
 
 **Template-only section.** A judged section exists, but its content is only a template call. It is `template_only`, so it counts against coverage even though the page was found. It goes in the unsupported-content part of the report as a limitation of the imported article. A title is added to the missing-pages part only when the specific template or page it depends on is known and not yet imported.
+
+### Template arguments
+
+An infobox such as `{{Quest details|requirements = ...}}` is a template call, yet its named arguments can hold sentences that search sees as written. The scorer separates two cases by looking at the chunk text, with no template expansion and no dataset change:
+
+- **Readable argument (`template_arguments`).** Some named `|name = value` argument has at least four words of its own text. Words inside nested templates do not count (a `{{SCP|Farming|49}}` is not a word), a link counts by its label, and comments do not count. The section is scored as available, and a hit on it can satisfy the judgement.
+- **Bare call (`template_only`).** Every other template-only section: positional arguments (page names, titles, numbers that a template looks up), short named values such as names, dates and quantities, and calls with no arguments. These are unchanged: they stay in the end-to-end denominator and cannot be credited.
+
+A section takes the most readable content of its own chunks and its subsections' chunks. The check is a property of the text, not of a particular judgement: it says that some argument is readable, not that it holds the fact a query needs. A judged infobox that has a readable argument about something else is credited all the same, and a fact that only the rendered template shows (a generated table, another page's text) is never found by this rule. A dataset-level evidence marker would tie credit to a specific fact; that would be a format change and is not made here.
+
+Effect on reports: `available` counts both prose and readable-argument sections, the coverage line shows how many of the available are template arguments, and `template_only` keeps listing only the sections that are bare calls. A judgement that moves from `template_only` to `template_arguments` enters the conditional denominator and can be matched; the end-to-end denominator is unchanged.
 
 ## Evaluation procedure
 
@@ -261,7 +273,7 @@ Latency is one pass in one process, so it is not split into cold and warm runs, 
 - **Heading text drifts.** Section identity is heading text, which edits can change. Revision fields help but cover only some pages (`oldid` is `null` for several).
 - **Observed through a model-assisted fetch tool**, not by reading raw pages in a browser; re-verify before relying on any single reference.
 - **Relevance is not safety.** Grades measure whether a section is relevant to a query. Some relevant sections describe risky options (for example `q017` lists a Wilderness course as grade 2). Nothing here implies that retrieval should rank safe options first; advice on risk belongs to the advisor and the account's constraints.
-- **Coverage depends on manual selection.** Real-corpus results reflect which pages a human exported, and unexpanded templates and generated tables can hide content. `q032` is a known case: its primary target is a section made of one infobox call, which the scorer treats as template-only, so it cannot be credited even though search returns the passage containing the answer. That is why coverage is reported next to ranking quality, and a high conditional score with low coverage says little about the advisor as a whole.
+- **Coverage depends on manual selection.** Real-corpus results reflect which pages a human exported, and unexpanded templates and generated tables can hide content. `q032` was the known case: its primary target is a section made of one infobox call. The scorer used to treat it as template-only and could not credit it even though search returns the passage containing the answer; readable named arguments are now credited (see [Template arguments](#template-arguments)), while generated text still is not. That is why coverage is reported next to ranking quality, and a high conditional score with low coverage says little about the advisor as a whole.
 - **Time-sensitive content.** Game updates change both pages and the right answers (for example, rates, requirements and prices).
 - **No Hardcore Worlds economy reference.** The Hardcore Worlds page has no heading devoted to the economy, and no other page was identified (`q025`), so that area cannot be scored from the Wiki.
 - **Small mode-specific subset.** Only five queries concern Hardcore Worlds, and their grades rest on section titles. The Hardcore Worlds page is recent and may change quickly.

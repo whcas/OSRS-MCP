@@ -104,8 +104,9 @@ arguments (an empty query, a limit outside 1 to 10) are protocol errors.
 - **Template-only chunks are unexpanded, not empty.** A `template_only` chunk
   is one whose every part is a template call. The call names and arguments are
   in the local copy as written and can carry real facts: a fairy-ring
-  requirements note, for example, can sit in a template argument, and a passage
-  holding it was classified template-only by the evaluation's scorer. What the
+  requirements note, for example, can sit in a template argument. The
+  evaluation's scorer credits a template-only section when a named argument
+  holds readable text of its own, and does not otherwise. What the
   templates *render* (other pages' content, generated tables) is not expanded,
   so the chunk is not the finished text a reader sees on the Wiki, and a match
   on it is a match on template names and arguments. Read the arguments, and
