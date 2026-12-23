@@ -208,6 +208,23 @@ pub(super) fn validate(connection: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Whether the database holds any table, index, view or trigger of its own.
+///
+/// `GLOB` rather than `LIKE`: in `LIKE` the `_` of `sqlite_` is a wildcard, so a
+/// table named `sqliteNotes` would be mistaken for SQLite's own.
+///
+/// Version 0 is what every database that never set a version reports, so it
+/// does not by itself mean the file is new.
+fn holds_objects(connection: &Connection) -> Result<bool, StoreError> {
+    connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(StoreError::database(Operation::Migrate))
+}
+
 /// Brings the database to [`LATEST`], creating it if it is new.
 ///
 /// # Errors
@@ -227,6 +244,17 @@ pub(super) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
         return Err(StoreError::UnsupportedSchema {
             found,
             supported: LATEST,
+        });
+    }
+    if found < 0 || (found == 0 && holds_objects(&transaction)?) {
+        // Versions 1 and later are databases this program made and migrates.
+        // Version 0 is also what every database that never set a version
+        // reports, and SQLite accepts negative versions, so a negative one or
+        // a version-0 database that holds objects of its own is not a Wiki
+        // database and must not be adopted.
+        return Err(StoreError::NotCurrentSchema {
+            found,
+            required: LATEST,
         });
     }
     let applied = usize::try_from(found).map_err(|_| StoreError::Corrupt {
