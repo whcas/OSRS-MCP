@@ -27,7 +27,9 @@ use serde::{Deserialize, Serialize};
 
 use super::OsrsMcpServer;
 use super::containers::ContentsStatus;
-use super::export_output::{ObservationTime, Page, bounded, bounded_name_to};
+use super::export_output::{
+    DATA_SYNC_UPDATED_MEANING, ObservationTime, Page, bounded, bounded_name_to,
+};
 use crate::runelite::{
     DATA_SYNC_PROGRESS_FILE_NAME, DIARY_FILE_NAME, DataSyncDiaries, DataSyncDiaryWarning,
     DataSyncSource, DiaryProgress, DiaryTask, DiaryTier, DiaryWarning, ExportedAt,
@@ -349,11 +351,6 @@ impl OsrsMcpServer {
         }
     }
 }
-
-/// How `exported_at` is described for OSRS Data Sync, whose `updated` time is
-/// set on every write.
-const DATA_SYNC_UPDATED_MEANING: &str = "Time the plugin last wrote progress.json. It is not when \
-this file was read and does not show whether the player is online.";
 
 /// Task counts for one tier, from named tasks or unnamed task flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

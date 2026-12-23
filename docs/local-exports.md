@@ -21,7 +21,7 @@ Set one optional environment variable in the MCP client's server configuration:
 
 ### OSRS Data Sync (optional)
 
-The [OSRS Data Sync](https://github.com/slappingpikachu/osrs-data-sync) plugin is a second, independent source. Character Exporter 0.6.0 looks up combat achievement completion by position in a fixed task list and can report wrong Karamja diary tiers; OSRS Data Sync writes game task IDs and per-task flags. This server reads **only its `progress.json`**, and currently only for `diary_status`.
+The [OSRS Data Sync](https://github.com/slappingpikachu/osrs-data-sync) plugin is a second, independent source. Character Exporter 0.6.0 looks up combat achievement completion by position in a fixed task list and can report wrong Karamja diary tiers; OSRS Data Sync writes game task IDs and per-task flags. This server reads **only its `progress.json`**, for `diary_status` and `combat_achievements`.
 
 | Variable | Meaning |
 | --- | --- |
@@ -124,6 +124,23 @@ Read-only, no input. Reads `inventory.json` on each call and returns the same ro
 - An observed empty inventory is `status: ok` with no rows. A missing `inventory.json` is `file_not_found`, never "empty inventory".
 - The exporter throttles inventory writes to one per five seconds and does not reschedule a dropped one, so the file can be one change behind the game. `exported_at` is the file's own time of last change; the tool does not claim to show the current inventory, and it is not guaranteed consistent with the bank or equipment files.
 - No prices, valuation or totals; no account name, world, session id, path or raw JSON.
+
+## The `combat_achievements` tool
+
+Read-only, no input. Reads OSRS Data Sync's `progress.json` (not the Character Exporter: it looks completions up by position in a fixed task list and can attribute them to the wrong tasks) on each call and returns:
+
+- `source` and the file's timing (`exported_at` is the plugin's last write; same fields as the other account tools).
+- `completed_task_ids`: how many distinct task IDs the file lists. A **game task ID** is the number of the completion bit in the game's `CA_TASK_COMPLETED_*` varps (`ID / 32` selects the varp, `ID % 32` the bit). It is not a position in a tier's list or on the Wiki, and IDs run past 639 (the catalogue's highest is 654).
+- `tiers`: per tier (`easy` to `grandmaster`) `points_per_task` (1 to 6), `completed`, `catalogue_tasks` and `remaining`. `points` is the sum over resolved tasks.
+- **Coverage gaps.** IDs the built-in catalogue does not list, such as tasks the game added later, are returned in `unresolved_task_ids` (at most 64, with `unresolved_count` and `unresolved_truncated`). They count for no tier and no points, so `points` is only a lower bound and `points_exact` is false; `remaining` ignores tasks the catalogue lacks. `catalogue` reports its size, highest ID and retrieval date.
+- Unavailable progress is a failure, never zero: a missing file is `file_not_found`, and a file without a `ca` list is `invalid_export`. An empty `ca` list is a valid zero.
+- The tool names no tasks and checks no requirements. The catalogue holds only IDs and tiers; its provenance and how far it was checked are in `src/combat_achievements/tasks.rs`. It comes from community datasets, not the game, and the smoke test below checks it against your own account.
+
+### Smoke test for combat achievements
+
+1. With OSRS Data Sync configured and **Export** selected as above, call `combat_achievements`. `unresolved_task_ids` should be empty and `points_exact` true unless the game has added tasks since 2026-12-23.
+2. In the game's Combat Achievements overview, compare the **total points** with `points`, and for each tier the number of completed tasks with `tiers[].completed`.
+3. If they differ, note the tier and the count rather than guessing which task is wrong, and report it in the issue. A non-empty `unresolved_task_ids` means the catalogue needs updating.
 
 ## The `diary_status` tool
 

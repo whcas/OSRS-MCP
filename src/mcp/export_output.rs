@@ -22,6 +22,11 @@ const MAX_VERSION_BYTES: usize = 16;
 pub(super) const EXPORTED_AT_MEANING: &str = "Time of the last change to the exported data. It is not when \
 this file was read and does not show whether the player is online.";
 
+/// How `exported_at` is described for OSRS Data Sync, whose `updated` time is
+/// set on every write.
+pub(super) const DATA_SYNC_UPDATED_MEANING: &str = "Time the plugin last wrote progress.json. It is not when \
+this file was read and does not show whether the player is online.";
+
 /// The exporter's timestamp, as written and normalised.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
