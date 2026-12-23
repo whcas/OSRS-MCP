@@ -1752,4 +1752,30 @@ mod tests {
 
         assert!(matches!(error, StoreError::Corrupt { what: "page id" }));
     }
+
+    #[test]
+    fn processes_opening_a_new_file_at_once_all_succeed() {
+        const OPENERS: usize = 8;
+        for round in 0..20 {
+            let directory = TempDir::new().unwrap();
+            let path = directory.path().join("wiki.sqlite");
+            let barrier = std::sync::Barrier::new(OPENERS);
+            let failures = std::thread::scope(|scope| {
+                let openers: Vec<_> = (0..OPENERS)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            barrier.wait();
+                            Store::open(&path).map(drop)
+                        })
+                    })
+                    .collect();
+                openers
+                    .into_iter()
+                    .map(|opener| opener.join().unwrap())
+                    .filter(Result::is_err)
+                    .count()
+            });
+            assert_eq!(failures, 0, "round {round}");
+        }
+    }
 }
