@@ -342,7 +342,7 @@ impl OsrsMcpServer {
         }
         let page = page.ok_or("a missing_page report needs a page")?;
         let task = task.ok_or("a missing_page report needs a task: why the page is wanted")?;
-        let title = RequestTitle::parse(&page).map_err(|error| error.to_string())?;
+        let title = RequestTitle::from_redirect_target(&page).map_err(|error| error.to_string())?;
         let reason = GapText::parse(GapField::Task, &task).map_err(|error| error.to_string())?;
         Ok(MissingPageAsk {
             title,
@@ -356,9 +356,9 @@ impl OsrsMcpServer {
     /// queue writes are on with a database and queue configured. Other
     /// failures are returned as they are.
     ///
-    /// The hint names the title that was looked up, never a redirect's
-    /// `missing_title`: the report re-checks that title and works out which
-    /// page is missing, including when the target names a section.
+    /// The hint names the title that was looked up: the report re-checks it
+    /// and works out which page is missing, including when a redirect leads
+    /// to a section of it.
     pub(super) fn with_missing_page_hint(&self, failure: WikiFailure) -> WikiFailure {
         let hintable = matches!(
             failure.status,
@@ -371,8 +371,8 @@ impl OsrsMcpServer {
         }
         failure.with_hint(
             "If the answer had to come from another source, you can record this once with \
-             report_gap kind missing_page, page set to the title you asked for (not \
-             missing_title), the same site if you gave one, and task saying why the page is \
+             report_gap kind missing_page, page set to the title you asked for, the \
+             same site if you gave one, and task saying why the page is \
              wanted. It is re-checked here before it is queued. Do not report it again in this \
              task, and keep answering either way.",
         )

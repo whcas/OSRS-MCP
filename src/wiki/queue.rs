@@ -59,14 +59,15 @@ impl RequestTitle {
         Ok(Self(title))
     }
 
-    /// The page a redirect target names, as a request title. A target may
-    /// name a section of its page (`Page#Section`); the page is what has to be
-    /// exported, so the section is dropped, as it is when titles are compared.
+    /// The page a title names, as a request title, for a title that may name
+    /// a section of its page (`Page#Section`) as a redirect target or a
+    /// lookup title can. The page is what has to be exported, so the section
+    /// is dropped, as it is when titles are compared.
     ///
     /// # Errors
     ///
     /// As [`Self::parse`]; also when nothing is left once the section is
-    /// dropped, as for a target that names only a section.
+    /// dropped, as for a title that names only a section.
     pub fn from_redirect_target(target: &str) -> Result<Self, QueueError> {
         Self::parse(target.split('#').next().unwrap_or_default())
     }

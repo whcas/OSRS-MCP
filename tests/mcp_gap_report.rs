@@ -722,7 +722,7 @@ async fn a_redirect_to_a_missing_page_requests_the_target_that_is_missing() {
     // The report re-checks the title that was looked up, so that is what the
     // hint asks for, not the redirect's target.
     let hint = missed["hint"].as_str().unwrap();
-    assert!(hint.contains("the title you asked for (not missing_title)"));
+    assert!(hint.contains("the title you asked for"));
 
     let result = call(&client, TOOL, missing_page("Shed", "shed plans")).await;
     assert_eq!(success(&result)["requested_page"], "Garden shed");
@@ -744,6 +744,28 @@ async fn a_redirect_to_a_section_of_a_missing_page_requests_the_page_without_the
     // Following the hint: the title that was looked up.
     let result = call(&client, TOOL, missing_page("Shed plans", "shed plans")).await;
     assert_eq!(success(&result)["requested_page"], "Garden shed");
+    assert_eq!(fixture.outstanding(), ["Garden shed"]);
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn a_lookup_with_a_section_is_followed_by_a_report_for_the_page() {
+    let fixture = Fixture::new();
+    let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
+    let (client, server) = connect(fixture.enabled(), wiki).await;
+
+    // `wiki_page` looks the page up without the section, so this misses.
+    let lookup = call(&client, "wiki_page", json!({"title": "garden_shed#Plans"})).await;
+    let missed = failure(&lookup);
+    assert_eq!(missed["status"], "page_not_imported");
+    assert!(missed["hint"].as_str().unwrap().contains("missing_page"));
+
+    // The hint says to pass the title as it was asked, and a missing_title
+    // that names a section is safe to pass too.
+    for page in ["garden_shed#Plans", "Garden shed#Plans"] {
+        let result = call(&client, TOOL, missing_page(page, "shed plans")).await;
+        assert_eq!(success(&result)["requested_page"], "Garden shed", "{page}");
+    }
     assert_eq!(fixture.outstanding(), ["Garden shed"]);
     shut_down(client, server).await;
 }
@@ -858,8 +880,8 @@ async fn a_missing_page_request_with_the_wrong_fields_or_a_bad_title_writes_noth
             json!({"kind": "missing_page", "page": "Bank", "task": "t", "query": "q"}),
         ),
         (
-            "an unusable title",
-            json!({"kind": "missing_page", "page": "Bank#Fees", "task": "t"}),
+            "a section and no page",
+            json!({"kind": "missing_page", "page": "#Fees", "task": "t"}),
         ),
         (
             "a control character",
