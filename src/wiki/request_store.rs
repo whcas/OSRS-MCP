@@ -251,6 +251,13 @@ fn initialise(connection: &mut Connection) -> Result<(), RequestStoreError> {
             supported: LATEST,
         });
     }
+    if found == 0 && holds_objects(&transaction)? {
+        // Not a queue file: an unrelated database must not be adopted.
+        return Err(RequestStoreError::NotCurrentSchema {
+            found,
+            required: LATEST,
+        });
+    }
     if found < LATEST {
         transaction
             .execute_batch(V1)
@@ -261,6 +268,20 @@ fn initialise(connection: &mut Connection) -> Result<(), RequestStoreError> {
     }
     transaction
         .commit()
+        .map_err(RequestStoreError::database(Operation::Prepare))
+}
+
+/// Whether the database holds any table, index, view or trigger of its own.
+///
+/// Version 0 is what every database that never set a version reports, so it
+/// does not by itself mean the file is new.
+fn holds_objects(connection: &Connection) -> Result<bool, RequestStoreError> {
+    connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%')",
+            [],
+            |row| row.get(0),
+        )
         .map_err(RequestStoreError::database(Operation::Prepare))
 }
 
@@ -982,5 +1003,30 @@ mod tests {
             });
             assert_eq!(failures, 0, "round {round}");
         }
+    }
+
+    #[test]
+    fn a_populated_database_that_never_set_a_version_is_not_adopted_and_not_changed() {
+        let fixture = Fixture::new();
+        rusqlite::Connection::open(fixture.path())
+            .unwrap()
+            .execute_batch("CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('keep me');")
+            .unwrap();
+        let before = fs::read(fixture.path()).unwrap();
+        assert!(matches!(
+            RequestStore::open(&fixture.path()),
+            Err(RequestStoreError::NotCurrentSchema {
+                found: 0,
+                required: 1
+            })
+        ));
+        assert_eq!(fs::read(fixture.path()).unwrap(), before);
+    }
+
+    #[test]
+    fn an_existing_empty_file_is_initialised() {
+        let fixture = Fixture::new();
+        fs::write(fixture.path(), b"").unwrap();
+        fixture.open();
     }
 }

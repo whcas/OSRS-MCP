@@ -1778,4 +1778,29 @@ mod tests {
             assert_eq!(failures, 0, "round {round}");
         }
     }
+
+    #[test]
+    fn a_populated_database_that_never_set_a_version_is_not_adopted_and_not_changed() {
+        let fixture = Fixture::new();
+        rusqlite::Connection::open(fixture.path())
+            .unwrap()
+            .execute_batch("CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('keep me');")
+            .unwrap();
+        let before = std::fs::read(fixture.path()).unwrap();
+        assert!(matches!(
+            Store::open(&fixture.path()),
+            Err(StoreError::NotCurrentSchema {
+                found: 0,
+                required: 3
+            })
+        ));
+        assert_eq!(std::fs::read(fixture.path()).unwrap(), before);
+    }
+
+    #[test]
+    fn an_existing_empty_file_is_initialised() {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.path(), b"").unwrap();
+        fixture.open();
+    }
 }

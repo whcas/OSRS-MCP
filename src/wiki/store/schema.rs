@@ -208,6 +208,20 @@ pub(super) fn validate(connection: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Whether the database holds any table, index, view or trigger of its own.
+///
+/// Version 0 is what every database that never set a version reports, so it
+/// does not by itself mean the file is new.
+fn holds_objects(connection: &Connection) -> Result<bool, StoreError> {
+    connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(StoreError::database(Operation::Migrate))
+}
+
 /// Brings the database to [`LATEST`], creating it if it is new.
 ///
 /// # Errors
@@ -227,6 +241,13 @@ pub(super) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
         return Err(StoreError::UnsupportedSchema {
             found,
             supported: LATEST,
+        });
+    }
+    if found == 0 && holds_objects(&transaction)? {
+        // Not a Wiki database: an unrelated one must not be adopted.
+        return Err(StoreError::NotCurrentSchema {
+            found,
+            required: LATEST,
         });
     }
     let applied = usize::try_from(found).map_err(|_| StoreError::Corrupt {
