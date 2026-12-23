@@ -5,6 +5,7 @@
 //! and output of its commands.
 
 pub mod cli;
+pub mod combat_achievements;
 pub mod domain;
 pub mod eval;
 pub mod market;
