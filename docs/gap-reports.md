@@ -51,7 +51,8 @@ operation as `request_wiki_pages` and `osrs-mcp wiki queue add`:
 
 - A title that is not imported is requested as it is. A redirect that is
   imported but leads to a title that is not is requested at its target, the page
-  that is actually missing.
+  that is actually missing, without any section the redirect names
+  (`Garden shed#Plans` requests `Garden shed`).
 - A title that leads to an imported page is refused (`page_already_imported`):
   if it lacks the answer, that is a `retrieval_problem`. A redirect loop or an
   ambiguous title fails as `wiki_page` does.
@@ -64,11 +65,13 @@ operation as `request_wiki_pages` and `osrs-mcp wiki queue add`:
   (`queue_writes_disabled`) and nothing is recorded anywhere: the report file is
   not used instead. It does not need `OSRS_MCP_GAP_REPORTS`.
 
-When both settings are on, `wiki_page` adds a `hint` to an exact-title miss
-(`page_not_imported`, or `redirect_target_not_imported` with `missing_title`)
-saying a client can record it once with `missing_page`. Found pages, missing
-sections and searches with no hits carry no hint, and nothing is hinted when the
-call would be refused.
+When `report_gap` and queue writes are on and the database and queue are
+configured, `wiki_page` adds a `hint` to an exact-title miss
+(`page_not_imported`, or `redirect_target_not_imported`) saying a client can
+record it once with `missing_page`. The hint asks for the title that was looked
+up, not a redirect's `missing_title` (which can name a section), and for the same
+`site` if one was given. Found pages, missing sections and searches with no hits
+carry no hint, and nothing is hinted when the call would be refused.
 
 The server instructions and the tool description tell the agent to report only
 after it fell back to another source and knows what was missing, at most once
