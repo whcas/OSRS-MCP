@@ -565,10 +565,8 @@ fn observe_resolution(resolution: &Resolution, meets: &RequestTitle) -> Observat
             revision: page.revision.as_non_zero(),
         },
         Resolution::MissingTarget { target, .. } => {
-            // A redirect may name a section of the destination; the page is
-            // what has to be exported.
-            let page = target.as_str().split('#').next().unwrap_or_default();
-            RequestTitle::parse(page).map_or(Observation::Nothing, Observation::MissingTarget)
+            RequestTitle::from_redirect_target(target.as_str())
+                .map_or(Observation::Nothing, Observation::MissingTarget)
         }
         Resolution::Absent
         | Resolution::Loop { .. }

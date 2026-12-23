@@ -103,8 +103,17 @@ exports the pages by hand. Use it only for pages the person wants.";
 /// Added to the instructions when `report_gap` is enabled.
 const GAP_REPORT_INSTRUCTIONS: &str = " `report_gap` is enabled: it records a short note in a \
 local file for the person to review and nothing else. Use it only after you fell back to another \
-source and know what this server was missing, at most once per gap in a task, with no names, \
-account details or quoted chat, and keep answering the person whether it succeeds or fails.";
+source and know what this server was missing: `missing_capability` for something no tool could \
+do, `retrieval_problem` when an imported page held the answer but search did not surface it. \
+Report each gap at most once per task, with no names, account details or quoted chat, and keep \
+answering the person whether it succeeds or fails. A keyword search with no hits is not evidence \
+that anything is missing.";
+
+/// Added as well when queue writes are also enabled, so `report_gap` can
+/// request a page.
+const GAP_REPORT_PAGE_INSTRUCTIONS: &str = " `report_gap` can also take `missing_page`: after \
+`wiki_page` says an exact title is not imported and the answer came from another source, it \
+re-checks the title and adds it to the local request queue, once per page per task.";
 
 /// The OSRS MCP server.
 #[derive(Debug, Clone)]
@@ -217,6 +226,9 @@ impl OsrsMcpServer {
         }
         if self.tool_router.has_route(gap_report::TOOL_NAME) {
             instructions.push_str(GAP_REPORT_INSTRUCTIONS);
+            if self.wiki_source.queue_writes().allows_requests() {
+                instructions.push_str(GAP_REPORT_PAGE_INSTRUCTIONS);
+            }
         }
         instructions
     }

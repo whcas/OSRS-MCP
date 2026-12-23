@@ -273,7 +273,9 @@ impl OsrsMcpServer {
         let excerpts = self.wiki_source.excerpts();
         let outcome = blocking(move || commands::page_chunks(&request)).await?;
         into_wiki_result(
-            outcome.and_then(|report| page_output(&report, &selection, window, excerpts)),
+            outcome
+                .and_then(|report| page_output(&report, &selection, window, excerpts))
+                .map_err(|failure| self.with_missing_page_hint(failure)),
         )
     }
 }
@@ -469,7 +471,7 @@ pub(super) fn wire_len<T: Serialize>(value: &T) -> usize {
 }
 
 /// The page a title led to, or the failure that says why it led nowhere.
-fn found_page(resolution: &Resolution) -> Result<&StoredPage, WikiFailure> {
+pub(super) fn found_page(resolution: &Resolution) -> Result<&StoredPage, WikiFailure> {
     match resolution {
         Resolution::Found { page, .. } => Ok(page),
         Resolution::Absent => Err(WikiFailure::new(

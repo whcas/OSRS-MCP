@@ -40,10 +40,41 @@ database that is not a gap store is refused and left untouched.
 | --- | --- | --- |
 | `missing_capability` | `task`, `needed`, optional `tools` (at most 8, each a tool this server lists) | No tool could do something the task needed, and the agent had to use another source. |
 | `retrieval_problem` | `query`, `page`, optional `section` | An imported page held the answer but the search did not surface it. This is a candidate regression case for #130. |
+| `missing_page` | `page`, `task` (why it is wanted), optional `site` | `wiki_page` said an exact title is not imported and the answer came from another source. Needs Wiki queue writes on as well. |
 
-A page that is simply not imported is not a gap report: ask for it with
-`request_wiki_pages` (or `osrs-mcp wiki queue add`). The two kinds above are the
-only ones.
+### Missing pages use the Wiki request queue
+
+A page that is simply not imported is not a gap report, so `missing_page` writes
+no report. The server first looks the exact title up in the local Wiki database
+(an empty keyword search is never evidence) and only then hands it to the same
+operation as `request_wiki_pages` and `osrs-mcp wiki queue add`:
+
+- A `page` may carry a section, as `wiki_page` titles may: `Garden shed#Plans`
+  is the page `Garden shed`, so a title or a redirect's `missing_title` can be
+  passed as it was returned. A section with no page (`#Plans`) is refused. A
+  title that is not imported is requested as it is. A redirect that is
+  imported but leads to a title that is not is requested at its target, the page
+  that is actually missing, without any section the redirect names
+  (`Garden shed#Plans` requests `Garden shed`).
+- A title that leads to an imported page is refused (`page_already_imported`):
+  if it lacks the answer, that is a `retrieval_problem`. A redirect loop or an
+  ambiguous title fails as `wiki_page` does.
+- The request goes to the source's queue with the reason
+  `reported by an agent: <task>`, merging with any earlier request for the same
+  page like every queue request, and is exported and imported by hand as in
+  [wiki-queue.md](wiki-queue.md). Nothing is fetched.
+- It also needs `OSRS_MCP_WIKI_QUEUE_WRITES` on, with the database and queue
+  configured. With queue writes off the call is refused
+  (`queue_writes_disabled`) and nothing is recorded anywhere: the report file is
+  not used instead. It does not need `OSRS_MCP_GAP_REPORTS`.
+
+When `report_gap` and queue writes are on and the database and queue are
+configured, `wiki_page` adds a `hint` to an exact-title miss
+(`page_not_imported`, or `redirect_target_not_imported`) saying a client can
+record it once with `missing_page`. The hint asks for the title that was looked
+up and for the same `site` if one was given. Found pages, missing sections and
+searches with no hits carry no hint, and nothing is hinted when the call would
+be refused.
 
 The server instructions and the tool description tell the agent to report only
 after it fell back to another source and knows what was missing, at most once

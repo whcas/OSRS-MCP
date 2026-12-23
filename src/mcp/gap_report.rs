@@ -9,10 +9,13 @@
 //! `osrs-mcp gaps` reads, so the rules cannot drift. Here a call becomes a
 //! bounded request and an error becomes a fixed, safe status.
 //!
-//! A report is a short note kept in a local file: nothing is sent anywhere, no
-//! issue is filed and no Wiki page is requested. It may be about a missing
-//! capability or a Wiki retrieval problem; a page that is simply not imported
-//! is a request in the Wiki queue, not a gap report.
+//! A report is a short note kept in a local file: nothing is sent anywhere and
+//! no issue is filed. It may be about a missing capability or a Wiki retrieval
+//! problem. A page that is simply not imported is not a gap report but a
+//! request in the Wiki queue: `missing_page` re-checks the exact title against
+//! the local database and, if it is really missing, hands it to the same
+//! operation as `request_wiki_pages`. That needs the person to have enabled
+//! queue writes as well, and never writes the report file.
 //!
 //! The text is chosen by the client, so it is bounded and checked before it is
 //! stored, and never echoed back. Tool names must be tools this server lists.
@@ -27,11 +30,21 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 
 use super::OsrsMcpServer;
+use super::export_output::bounded_name_to;
+use super::wiki::{
+    MAX_SITE_CHARS, MAX_TITLE_CHARS, WikiFailure, WikiFailureStatus, WikiSourceOutput,
+    into_wiki_result, source_output,
+};
+use super::wiki_page::found_page;
+use super::wiki_request_pages::{blocking as add_to_queue, queue_unavailable};
 use crate::gaps::commands::{self, GapCommandError, ReportRequest};
 use crate::gaps::{
-    GapKind, GapReport, GapStoreError, MAX_TEXT_CHARS, MAX_TOOLS, MissingCapability,
+    GapField, GapReport, GapStoreError, GapText, MAX_TEXT_CHARS, MAX_TOOLS, MissingCapability,
     RetrievalProblem,
 };
+use crate::wiki::commands::{self as wiki_commands, PageRequest};
+use crate::wiki::queue_commands::{Motive, QueueChange};
+use crate::wiki::{Resolution, queue::RequestTitle};
 
 /// The tool's name, as listed to clients and by `server_info`.
 pub(super) const TOOL_NAME: &str = "report_gap";
@@ -40,6 +53,10 @@ pub(super) const TOOL_NAME: &str = "report_gap";
 /// normalised. Collapsing whitespace can only shorten text, so this only stops
 /// an absurd value from being processed.
 const MAX_RAW_CHARS: usize = 4 * MAX_TEXT_CHARS;
+
+const PAGE_NEXT_STEPS: &str = "The page is now a request in the local Wiki queue; nothing was \
+exported, fetched or imported and no report was written. A person exports it by hand and imports \
+it. Carry on answering the person's question; do not report the same gap again in this task.";
 
 const NEXT_STEPS: &str = "The report is kept in a local file for the person to review. Nothing \
 was sent anywhere, no issue was filed and no Wiki page was requested. Carry on answering the \
@@ -56,15 +73,9 @@ pub enum GapKindInput {
     /// A search that missed an imported page's answer. Give `query`, `page`
     /// and, optionally, `section`.
     RetrievalProblem,
-}
-
-impl From<GapKindInput> for GapKind {
-    fn from(kind: GapKindInput) -> Self {
-        match kind {
-            GapKindInput::MissingCapability => Self::MissingCapability,
-            GapKindInput::RetrievalProblem => Self::RetrievalProblem,
-        }
-    }
+    /// A page `wiki_page` says is not imported. Give `page`, `task` (why the
+    /// page is wanted) and, optionally, `site`. Needs queue writes enabled.
+    MissingPage,
 }
 
 /// Arguments of `report_gap`. The fields of the other kind must be absent.
@@ -74,9 +85,9 @@ impl From<GapKindInput> for GapKind {
 struct ReportGapInput {
     /// `missing_capability` or `retrieval_problem`.
     kind: GapKindInput,
-    /// `missing_capability` only. What you were trying to do, in one short line
-    /// of at most 200 characters. No names, account details, item holdings or
-    /// quoted chat.
+    /// `missing_capability`: what you were trying to do. `missing_page`: why the
+    /// page is wanted. One short line of at most 200 characters; no names,
+    /// account details, item holdings or quoted chat.
     task: Option<String>,
     /// `missing_capability` only. Names of this server's tools that could supply
     /// part of the task, at most 8. May be empty or absent.
@@ -87,12 +98,16 @@ struct ReportGapInput {
     /// `retrieval_problem` only. The search that failed to surface the answer,
     /// at most 200 characters.
     query: Option<String>,
-    /// `retrieval_problem` only. The title of the imported page that held the
-    /// answer, as `wiki_page` takes it.
+    /// `retrieval_problem`: the title of the imported page that held the answer.
+    /// `missing_page`: the title `wiki_page` said is not imported. As
+    /// `wiki_page` takes it.
     page: Option<String>,
     /// `retrieval_problem` only. The section that held the answer, at most 200
     /// characters, if known.
     section: Option<String>,
+    /// `missing_page` only. The site name of the source, as `wiki_status` lists
+    /// it. Only needed when the database holds more than one source.
+    site: Option<String>,
 }
 
 /// Always `ok`.
@@ -112,10 +127,21 @@ pub struct GapReported {
     pub status: GapOk,
     /// The kind of gap recorded.
     pub kind: GapKindInput,
-    /// True if no one had reported this gap before.
-    pub is_new: bool,
-    /// How many times this gap has been reported, this call included.
-    pub times_reported: u64,
+    /// `missing_capability` and `retrieval_problem` only: true if no one had
+    /// reported this gap before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_new: Option<bool>,
+    /// `missing_capability` and `retrieval_problem` only: how many times this
+    /// gap has been reported, this call included.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub times_reported: Option<u64>,
+    /// `missing_page` only: the page now requested in the local queue, as the
+    /// queue spells it. For a redirect whose target is missing, the target.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_page: Option<String>,
+    /// `missing_page` only: the source whose queue was changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<WikiSourceOutput>,
     /// What happens next, and what this tool did not do.
     pub next_steps: String,
 }
@@ -172,14 +198,18 @@ impl OsrsMcpServer {
                        offers it only because the person enabled it). Use it only after you fell \
                        back to another source and now know what this server was missing, and at \
                        most once per gap in a task. Kinds: `missing_capability` (task, needed, \
-                       optional tools) for something no tool could do, and `retrieval_problem` \
+                       optional tools) for something no tool could do; `retrieval_problem` \
                        (query, page, optional section) when an imported page held the answer but \
-                       search did not surface it. For a page that is not imported at all use \
-                       `request_wiki_pages` instead. Keep every field to one short line: no \
-                       names, account details, item holdings, quoted chat or tool output. Same \
-                       wording for the same gap is counted once, not stored again. Nothing is \
-                       sent anywhere and no issue is filed. Whether it succeeds or fails, keep \
-                       answering the person.",
+                       search did not surface it; and `missing_page` (page, task, optional site) \
+                       when `wiki_page` said an exact title is not imported. For `missing_page` \
+                       the server re-checks the title and, if it is really missing, adds it to \
+                       the local Wiki request queue exactly as `request_wiki_pages` does (the \
+                       person must have enabled queue writes too, or it is refused); no report \
+                       is written. Keep every field to one short line: no names, account \
+                       details, item holdings, quoted chat or tool output. Same wording for the \
+                       same gap is counted once, not stored again. Nothing is sent anywhere and \
+                       no issue is filed. Whether it succeeds or fails, keep answering the \
+                       person.",
         annotations(
             title = "Report a gap",
             read_only_hint = false,
@@ -193,7 +223,21 @@ impl OsrsMcpServer {
         &self,
         Parameters(input): Parameters<ReportGapInput>,
     ) -> Result<CallToolResult, ErrorData> {
-        let kind = input.kind;
+        match input.kind {
+            GapKindInput::MissingPage => self.request_missing_page(input).await,
+            kind => self.record_gap(kind, input).await,
+        }
+    }
+}
+
+impl OsrsMcpServer {
+    /// Counts a missing-capability or retrieval-problem report in the report
+    /// file.
+    async fn record_gap(
+        &self,
+        kind: GapKindInput,
+        input: ReportGapInput,
+    ) -> Result<CallToolResult, ErrorData> {
         let report = self
             .gap_report(input)
             .map_err(|message| ErrorData::invalid_params(message, None))?;
@@ -214,11 +258,196 @@ impl OsrsMcpServer {
                 .map(|recorded| GapReported {
                     status: GapOk::Ok,
                     kind,
-                    is_new: recorded.is_new,
-                    times_reported: recorded.count.get(),
+                    is_new: Some(recorded.is_new),
+                    times_reported: Some(recorded.count.get()),
+                    requested_page: None,
+                    source: None,
                     next_steps: NEXT_STEPS.to_owned(),
                 }),
         )
+    }
+
+    /// Requests a page the Wiki tools say is not imported, after confirming
+    /// against the local database that it really is missing.
+    async fn request_missing_page(
+        &self,
+        input: ReportGapInput,
+    ) -> Result<CallToolResult, ErrorData> {
+        let ask = Self::missing_page_ask(input)
+            .map_err(|message| ErrorData::invalid_params(message, None))?;
+        if !self.wiki_source.queue_writes().allows_requests() {
+            return into_wiki_result::<GapReported>(Err(WikiFailure::new(
+                WikiFailureStatus::QueueWritesDisabled,
+                "The person has not enabled Wiki queue writes, so a missing page cannot be \
+                 recorded. Nothing was recorded. Carry on answering without it.",
+            )));
+        }
+        let Some(corpus) = self.wiki_source.corpus(ask.site.clone()) else {
+            return into_wiki_result::<GapReported>(Err(WikiFailure::not_configured()));
+        };
+        let lookup = PageRequest {
+            corpus,
+            title: ask.title.as_str().to_owned(),
+        };
+        let found = tokio::task::spawn_blocking(move || wiki_commands::page(&lookup))
+            .await
+            .map_err(|_| ErrorData::internal_error("the page lookup task failed", None))?;
+        let report = match found {
+            Ok(report) => report,
+            Err(error) => {
+                return into_wiki_result::<GapReported>(Err(WikiFailure::from(&error)));
+            }
+        };
+        let title = match missing_title(&report.resolution, &ask.title) {
+            Ok(title) => title,
+            Err(failure) => return into_wiki_result::<GapReported>(Err(failure)),
+        };
+        let motive = Motive {
+            reason: queue_reason(&ask.reason),
+            priority: None,
+        };
+        let Some(request) = self.wiki_source.add_request(ask.site, vec![title], motive) else {
+            return into_wiki_result::<GapReported>(Err(queue_unavailable()));
+        };
+        let outcome = add_to_queue(request).await?;
+        into_wiki_result(outcome.map(|change| missing_page_output(&change)))
+    }
+
+    /// The page request the arguments describe, or fixed text saying which
+    /// rule they break. The text never quotes an argument.
+    fn missing_page_ask(input: ReportGapInput) -> Result<MissingPageAsk, String> {
+        check_raw_lengths(&input)?;
+        let ReportGapInput {
+            task,
+            tools,
+            needed,
+            query,
+            page,
+            section,
+            site,
+            ..
+        } = input;
+        if tools.is_some() || needed.is_some() || query.is_some() || section.is_some() {
+            return Err(
+                "a missing_page report takes page, task and site, not tools, needed, query or \
+                 section"
+                    .to_owned(),
+            );
+        }
+        if site
+            .as_deref()
+            .is_some_and(|site| site.chars().count() > MAX_SITE_CHARS)
+        {
+            return Err(format!("site must be at most {MAX_SITE_CHARS} characters"));
+        }
+        let page = page.ok_or("a missing_page report needs a page")?;
+        let task = task.ok_or("a missing_page report needs a task: why the page is wanted")?;
+        let title = RequestTitle::from_redirect_target(&page).map_err(|error| error.to_string())?;
+        let reason = GapText::parse(GapField::Task, &task).map_err(|error| error.to_string())?;
+        Ok(MissingPageAsk {
+            title,
+            reason: reason.as_str().to_owned(),
+            site,
+        })
+    }
+
+    /// `failure` with the hint to report the page, when this server can: the
+    /// failure says an exact title is not imported, `report_gap` is on, and
+    /// queue writes are on with a database and queue configured. Other
+    /// failures are returned as they are.
+    ///
+    /// The hint names the title that was looked up: the report re-checks it
+    /// and works out which page is missing, including when a redirect leads
+    /// to a section of it.
+    pub(super) fn with_missing_page_hint(&self, failure: WikiFailure) -> WikiFailure {
+        let hintable = matches!(
+            failure.status,
+            WikiFailureStatus::PageNotImported | WikiFailureStatus::RedirectTargetNotImported
+        );
+        let can_report =
+            self.tool_router.has_route(TOOL_NAME) && self.wiki_source.can_add_requests();
+        if !(hintable && can_report) {
+            return failure;
+        }
+        failure.with_hint(
+            "If the answer had to come from another source, you can record this once with \
+             report_gap kind missing_page, page set to the title you asked for, the \
+             same site if you gave one, and task saying why the page is \
+             wanted. It is re-checked here before it is queued. Do not report it again in this \
+             task, and keep answering either way.",
+        )
+    }
+}
+
+/// What a `missing_page` call asks for, after its arguments are checked.
+struct MissingPageAsk {
+    title: RequestTitle,
+    reason: String,
+    site: Option<String>,
+}
+
+/// The title to request, or why none should be.
+///
+/// An exact title that is not imported is requested as it is. A redirect that
+/// is imported but leads to a title that is not is requested at its target,
+/// the page that is actually missing, without any section the redirect names.
+/// A title that leads to an imported page
+/// is refused, since nothing is missing; the others fail as `wiki_page` does.
+fn missing_title(resolution: &Resolution, asked: &RequestTitle) -> Result<String, WikiFailure> {
+    match resolution {
+        Resolution::Absent => Ok(asked.as_str().to_owned()),
+        Resolution::MissingTarget { target, .. } => RequestTitle::from_redirect_target(
+            target.as_str(),
+        )
+        .map(|page| page.as_str().to_owned())
+        .map_err(|_| {
+            WikiFailure::new(
+                WikiFailureStatus::RedirectUnresolvable,
+                "The redirect's target names no page that could be requested, so nothing was \
+                 recorded.",
+            )
+        }),
+        Resolution::Found { .. } => Err(WikiFailure::new(
+            WikiFailureStatus::PageAlreadyImported,
+            "The title leads to an imported page, so nothing is missing and nothing was \
+             recorded. If that page lacks the answer, it is a retrieval problem, not a missing \
+             page.",
+        )),
+        // `found_page` fails for a loop, a chain that is too long and an
+        // ambiguous title, with the same fixed messages `wiki_page` gives.
+        Resolution::Loop { .. }
+        | Resolution::TooManyRedirects { .. }
+        | Resolution::Ambiguous { .. } => Err(found_page(resolution).err().unwrap_or_else(|| {
+            WikiFailure::new(
+                WikiFailureStatus::DatabaseError,
+                "The Wiki database could not be read.",
+            )
+        })),
+    }
+}
+
+/// The queue's note for a page an agent reported: attributed, one line, and
+/// within the queue's byte limit.
+fn queue_reason(task: &str) -> String {
+    const PREFIX: &str = "reported by an agent: ";
+    const MAX_BYTES: usize = 512;
+    let reason = format!("{PREFIX}{task}");
+    let end = reason.floor_char_boundary(MAX_BYTES);
+    reason[..end].to_owned()
+}
+
+fn missing_page_output(change: &QueueChange) -> GapReported {
+    let requested = change.titles.first().map_or_else(String::new, |title| {
+        bounded_name_to(title.as_str(), MAX_TITLE_CHARS).0
+    });
+    GapReported {
+        status: GapOk::Ok,
+        kind: GapKindInput::MissingPage,
+        is_new: None,
+        times_reported: None,
+        requested_page: Some(requested),
+        source: Some(source_output(&change.source)),
+        next_steps: PAGE_NEXT_STEPS.to_owned(),
     }
 }
 
@@ -230,6 +459,9 @@ impl OsrsMcpServer {
         match input.kind {
             GapKindInput::MissingCapability => self.missing_capability(input),
             GapKindInput::RetrievalProblem => retrieval_problem(input),
+            GapKindInput::MissingPage => {
+                Err("a missing_page request is not a gap report".to_owned())
+            }
         }
     }
 
@@ -241,12 +473,13 @@ impl OsrsMcpServer {
             query,
             page,
             section,
+            site,
             ..
         } = input;
-        if query.is_some() || page.is_some() || section.is_some() {
+        if query.is_some() || page.is_some() || section.is_some() || site.is_some() {
             return Err(
-                "a missing_capability report takes task, needed and tools, not query, page or \
-                 section"
+                "a missing_capability report takes task, needed and tools, not query, page, \
+                 section or site"
                     .to_owned(),
             );
         }
@@ -277,11 +510,12 @@ fn retrieval_problem(input: ReportGapInput) -> Result<GapReport, String> {
         query,
         page,
         section,
+        site,
         ..
     } = input;
-    if task.is_some() || tools.is_some() || needed.is_some() {
+    if task.is_some() || tools.is_some() || needed.is_some() || site.is_some() {
         return Err(
-            "a retrieval_problem report takes query, page and section, not task, tools or needed"
+            "a retrieval_problem report takes query, page and section, not task, tools, needed or site"
                 .to_owned(),
         );
     }
@@ -367,5 +601,68 @@ mod tests {
         for failure in [full, old, other] {
             assert!(failure.message.ends_with("Carry on answering without it."));
         }
+    }
+
+    fn title(text: &str) -> RequestTitle {
+        RequestTitle::parse(text).unwrap()
+    }
+
+    #[test]
+    fn an_exact_miss_requests_the_title_asked_for_and_a_dangling_redirect_its_target() {
+        use crate::wiki::PageTitle;
+
+        let asked = title("Fairy rings");
+        assert_eq!(
+            missing_title(&Resolution::Absent, &asked).unwrap(),
+            "Fairy rings"
+        );
+        let dangling = Resolution::MissingTarget {
+            target: PageTitle::new("Garden shed".to_owned()).unwrap(),
+            redirects: Vec::new(),
+        };
+        assert_eq!(missing_title(&dangling, &asked).unwrap(), "Garden shed");
+    }
+
+    #[test]
+    fn unusable_chains_fail_as_wiki_page_does() {
+        let asked = title("Loop");
+        for (resolution, expected) in [
+            (
+                Resolution::Loop {
+                    redirects: Vec::new(),
+                },
+                WikiFailureStatus::RedirectUnresolvable,
+            ),
+            (
+                Resolution::TooManyRedirects {
+                    redirects: Vec::new(),
+                },
+                WikiFailureStatus::RedirectUnresolvable,
+            ),
+            (
+                Resolution::Ambiguous {
+                    pages: Vec::new(),
+                    redirects: Vec::new(),
+                },
+                WikiFailureStatus::AmbiguousPage,
+            ),
+        ] {
+            assert_eq!(
+                missing_title(&resolution, &asked).unwrap_err().status,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn the_queue_reason_is_attributed_and_kept_within_the_queue_limit_on_a_char_boundary() {
+        assert_eq!(
+            queue_reason("fast travel"),
+            "reported by an agent: fast travel"
+        );
+        let long = queue_reason(&"é".repeat(200));
+        assert!(long.len() <= 512);
+        assert!(long.is_char_boundary(long.len()));
+        assert!(long.starts_with("reported by an agent: é"));
     }
 }

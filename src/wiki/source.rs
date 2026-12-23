@@ -240,6 +240,13 @@ impl LocalWikiSource {
         })
     }
 
+    /// Whether a request could be added: queue writes are on and both the
+    /// database and the queue file are configured.
+    #[must_use]
+    pub fn can_add_requests(&self) -> bool {
+        self.queue_writes.allows_requests() && self.queue_target(None).is_some()
+    }
+
     fn queue_target(&self, site: Option<String>) -> Option<QueueTarget> {
         let corpus = self.corpus(site)?;
         let queue = self.queue.clone()?;
@@ -381,6 +388,27 @@ mod tests {
         assert_eq!(request.titles, titles());
         assert_eq!(request.target.queue, PathBuf::from("queue.sqlite"));
         assert_eq!(request.target.corpus.site.as_deref(), Some("Example"));
+    }
+
+    #[test]
+    fn requests_can_be_added_only_with_the_setting_the_database_and_the_queue() {
+        let on = QueueWriteSetting::On;
+        let database = || LocalWikiSource::new(PathBuf::from("wiki.sqlite"));
+        let queue = || PathBuf::from("queue.sqlite");
+        assert!(!LocalWikiSource::unconfigured().can_add_requests());
+        assert!(
+            !LocalWikiSource::unconfigured()
+                .with_queue_writes(on)
+                .can_add_requests()
+        );
+        assert!(!database().with_queue_writes(on).can_add_requests());
+        assert!(!database().with_queue(queue()).can_add_requests());
+        assert!(
+            database()
+                .with_queue(queue())
+                .with_queue_writes(on)
+                .can_add_requests()
+        );
     }
 
     #[test]
