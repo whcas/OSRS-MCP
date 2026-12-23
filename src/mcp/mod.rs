@@ -42,7 +42,7 @@ use rmcp::{
 
 use crate::build_info;
 use crate::market::{ClientConfig, ConfigError, HardcoreClient};
-use crate::runelite::LocalExportSource;
+use crate::runelite::{DataSyncSource, LocalExportSource};
 use crate::wiki::LocalWikiSource;
 use market_data::MarketData;
 
@@ -52,7 +52,7 @@ pub use containers::{
     ItemFilterOutput,
 };
 pub use diaries::{
-    DiaryAreaOutput, DiaryCounts, DiaryStatus, DiaryTaskOutput, DiaryTierOutput,
+    DiaryAreaOutput, DiaryCounts, DiarySourceOutput, DiaryStatus, DiaryTaskOutput, DiaryTierOutput,
     DiaryTierOutputRow, DiaryWarningOutput,
 };
 pub use export_output::{
@@ -97,6 +97,7 @@ pub struct OsrsMcpServer {
     tool_router: ToolRouter<Self>,
     market: Arc<dyn MarketData>,
     export_source: LocalExportSource,
+    data_sync_source: DataSyncSource,
     wiki_source: LocalWikiSource,
 }
 
@@ -132,6 +133,7 @@ impl OsrsMcpServer {
                 + Self::wiki_requests_router(),
             market,
             export_source: LocalExportSource::unconfigured(),
+            data_sync_source: DataSyncSource::unconfigured(),
             wiki_source: LocalWikiSource::unconfigured(),
         }
     }
@@ -140,6 +142,13 @@ impl OsrsMcpServer {
     #[must_use]
     pub fn with_export_source(mut self, source: LocalExportSource) -> Self {
         self.export_source = source;
+        self
+    }
+
+    /// Sets where account tools read OSRS Data Sync's `progress.json` from.
+    #[must_use]
+    pub fn with_data_sync_source(mut self, source: DataSyncSource) -> Self {
+        self.data_sync_source = source;
         self
     }
 
@@ -214,6 +223,7 @@ pub async fn serve_stdio() -> Result<(), ServeError> {
     let server = OsrsMcpServer::new()
         .map_err(|error| ServeError::Configuration(Box::new(error)))?
         .with_export_source(LocalExportSource::from_env())
+        .with_data_sync_source(DataSyncSource::from_env())
         .with_wiki_source(LocalWikiSource::from_env());
     serve(server, rmcp::transport::stdio()).await
 }
