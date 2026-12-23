@@ -24,10 +24,11 @@ use thiserror::Error;
 
 use super::{
     CharacterExport, CharacterParseError, ContainerKind, ContainerParseError, ContainerSnapshot,
-    DataSyncDiaries, DataSyncParseError, DiaryParseError, DiaryProgress,
-    MAX_CONTAINER_EXPORT_BYTES, MAX_DATA_SYNC_PROGRESS_BYTES, MAX_DIARY_EXPORT_BYTES,
-    MAX_QUEST_EXPORT_BYTES, QuestParseError, QuestProgress, parse_character_export,
-    parse_container_export, parse_data_sync_diaries, parse_diary_export, parse_quest_export,
+    DataSyncCombatAchievements, DataSyncDiaries, DataSyncParseError, DiaryParseError,
+    DiaryProgress, MAX_CONTAINER_EXPORT_BYTES, MAX_DATA_SYNC_PROGRESS_BYTES,
+    MAX_DIARY_EXPORT_BYTES, MAX_QUEST_EXPORT_BYTES, QuestParseError, QuestProgress,
+    parse_character_export, parse_container_export, parse_data_sync_combat_achievements,
+    parse_data_sync_diaries, parse_diary_export, parse_quest_export,
 };
 
 /// Environment variable naming the account's Character Exporter directory,
@@ -300,6 +301,20 @@ impl DataSyncSource {
     /// be read within the limit, or its content is not a valid export.
     pub fn read_diaries(&self) -> Result<DataSyncDiaries, ExportReadError> {
         self.read_parsed(parse_data_sync_diaries)
+    }
+
+    /// Reads and parses the combat achievement dataset of `progress.json`.
+    ///
+    /// Reads and failures behave as for [`read_diaries`](Self::read_diaries).
+    /// A missing file or a file without `ca` is an error, never "no task
+    /// completed".
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExportReadError`] if nothing is configured, the file cannot
+    /// be read within the limit, or its content is not a valid export.
+    pub fn read_combat_achievements(&self) -> Result<DataSyncCombatAchievements, ExportReadError> {
+        self.read_parsed(parse_data_sync_combat_achievements)
     }
 
     fn read_parsed<T>(
@@ -1230,5 +1245,33 @@ mod tests {
                 DataSyncParseError::InvalidJson.into()
             ))
         );
+    }
+
+    #[test]
+    fn combat_achievements_are_read_from_the_same_fixed_file() {
+        let dir = new_dir();
+        assert_eq!(
+            data_sync_for(&dir).read_combat_achievements(),
+            Err(ExportReadError::FileNotFound)
+        );
+
+        write_progress(&dir, SYNTHETIC_PROGRESS);
+
+        let progress = data_sync_for(&dir).read_combat_achievements().unwrap();
+        assert_eq!(progress.completed_task_ids(), [0, 7, 640, 654, 9999]);
+    }
+
+    #[test]
+    fn a_file_without_ca_is_an_error_for_combat_achievements_only() {
+        let dir = new_dir();
+        write_progress(&dir, br#"{"updated":"2026-11-03T18:04:12Z","diaries":{}}"#);
+
+        assert_eq!(
+            data_sync_for(&dir).read_combat_achievements(),
+            Err(ExportReadError::Parse(
+                DataSyncParseError::MissingField { field: "ca" }.into()
+            ))
+        );
+        assert!(data_sync_for(&dir).read_diaries().is_ok());
     }
 }

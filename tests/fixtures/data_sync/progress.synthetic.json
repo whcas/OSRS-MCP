@@ -11,7 +11,7 @@
     "Example Region": {"Easy": "111", "Medium": "100"},
     "Karamja": {"Easy": "11111", "Medium": "1010", "Hard": "0000", "Elite": "0"}
   },
-  "ca": [],
+  "ca": [0, 7, 640, 654, 9999],
   "totalLevel": 0,
   "totalXp": 0,
   "skills": {}

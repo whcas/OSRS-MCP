@@ -21,6 +21,9 @@ use super::{DiaryTier, ExportedAt};
 /// kilobytes: quests, skills, diary flags and combat achievement IDs.
 pub const MAX_DATA_SYNC_PROGRESS_BYTES: usize = 1024 * 1024;
 
+/// Most completed combat achievement IDs accepted. The game has fewer than
+/// 700 tasks and the plugin reads 21 varps of 32 bits.
+const MAX_COMBAT_TASK_IDS: usize = 1024;
 const MAX_AREAS: usize = 64;
 const MAX_TIERS_PER_AREA: usize = 16;
 const MAX_TASK_FLAGS_PER_TIER: usize = 128;
@@ -118,6 +121,30 @@ impl DataSyncDiaries {
     #[must_use]
     pub fn warnings(&self) -> &[DataSyncDiaryWarning] {
         &self.warnings
+    }
+}
+
+/// Combat achievement progress from one `progress.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataSyncCombatAchievements {
+    updated: ExportedAt,
+    completed_task_ids: Vec<u16>,
+}
+
+impl DataSyncCombatAchievements {
+    /// The file's `updated` time, which the plugin sets each time it writes
+    /// the file.
+    #[must_use]
+    pub const fn updated(&self) -> &ExportedAt {
+        &self.updated
+    }
+
+    /// Game task IDs of the completed tasks, ascending and without repeats.
+    /// An ID is the number of the completion bit in the game's varps, not a
+    /// position in any list.
+    #[must_use]
+    pub fn completed_task_ids(&self) -> &[u16] {
+        &self.completed_task_ids
     }
 }
 
@@ -243,6 +270,42 @@ pub fn parse_data_sync_diaries(bytes: &[u8]) -> Result<DataSyncDiaries, DataSync
         updated,
         areas,
         warnings,
+    })
+}
+
+/// Parses the combat achievement dataset (`ca`) of `progress.json` without
+/// I/O. Everything else in the file is ignored, including the account name.
+///
+/// `ca` is required: without it combat achievement progress is unavailable,
+/// which is different from an empty list (no task completed). It must hold at
+/// most 1024 distinct integers from 0 to 65535.
+///
+/// # Errors
+///
+/// Returns [`DataSyncParseError`] on unsupported structure, malformed input or
+/// a limit violation.
+pub fn parse_data_sync_combat_achievements(
+    bytes: &[u8],
+) -> Result<DataSyncCombatAchievements, DataSyncParseError> {
+    let fields = decode_object(bytes, MAX_DATA_SYNC_PROGRESS_BYTES)?;
+    let updated = read_timestamp(&fields, "updated")?;
+    let invalid = DataSyncParseError::InvalidField { field: "ca" };
+    let ids = required(&fields, "ca")?.as_array().ok_or(invalid)?;
+    if ids.len() > MAX_COMBAT_TASK_IDS {
+        return Err(invalid);
+    }
+    let mut completed_task_ids = ids
+        .iter()
+        .map(|id| id.as_u64().and_then(|id| u16::try_from(id).ok()))
+        .collect::<Option<Vec<u16>>>()
+        .ok_or(invalid)?;
+    completed_task_ids.sort_unstable();
+    if completed_task_ids.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(invalid);
+    }
+    Ok(DataSyncCombatAchievements {
+        updated,
+        completed_task_ids,
     })
 }
 
@@ -619,6 +682,85 @@ mod tests {
         assert_eq!(
             parse(&input),
             Err(DataSyncParseError::InvalidTier { area: 1 })
+        );
+    }
+
+    #[test]
+    fn completed_combat_task_ids_are_read_sorted_whatever_the_file_order() {
+        let mut input = export();
+        input["ca"] = json!([654, 7, 0, 640]);
+
+        let parsed = parse_data_sync_combat_achievements(input.to_string().as_bytes()).unwrap();
+
+        assert_eq!(parsed.completed_task_ids(), [0, 7, 640, 654]);
+        assert_eq!(parsed.updated().text(), "2026-11-03T18:04:12.345Z");
+    }
+
+    #[test]
+    fn an_empty_ca_list_is_no_task_completed_but_a_missing_one_is_unavailable() {
+        let mut input = export();
+        input["ca"] = json!([]);
+        let parsed = parse_data_sync_combat_achievements(input.to_string().as_bytes()).unwrap();
+        assert_eq!(parsed.completed_task_ids(), Vec::<u16>::new());
+
+        input.as_object_mut().unwrap().remove("ca");
+        assert_eq!(
+            parse_data_sync_combat_achievements(input.to_string().as_bytes()),
+            Err(DataSyncParseError::MissingField { field: "ca" })
+        );
+    }
+
+    #[test]
+    fn malformed_ca_lists_are_rejected_without_quoting_values() {
+        let invalid = DataSyncParseError::InvalidField { field: "ca" };
+        let too_many: Vec<u32> = (0..1025).collect();
+        let cases = [
+            json!("MARKER"),
+            json!([1, "MARKER"]),
+            json!([-1]),
+            json!([1.5]),
+            json!([65_536]),
+            json!([4, 9, 4]),
+            json!(too_many),
+        ];
+        for ca in cases {
+            let mut input = export();
+            input["ca"] = ca;
+            let result = parse_data_sync_combat_achievements(input.to_string().as_bytes());
+            assert_eq!(result, Err(invalid), "{input}");
+        }
+        let mut input = export();
+        input["ca"] = json!((0..1024).collect::<Vec<u32>>());
+        assert!(parse_data_sync_combat_achievements(input.to_string().as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn combat_achievements_ignore_a_malformed_diary_dataset_and_vice_versa() {
+        let mut input = export();
+        input["diaries"] = json!("MARKER");
+        input["ca"] = json!([1]);
+        assert!(parse_data_sync_combat_achievements(input.to_string().as_bytes()).is_ok());
+
+        let mut input = export();
+        input["ca"] = json!("MARKER");
+        assert!(parse(&input).is_ok());
+    }
+
+    #[test]
+    fn combat_achievement_input_limits_and_timestamp_are_checked() {
+        assert_eq!(
+            parse_data_sync_combat_achievements(&vec![b'!'; MAX_DATA_SYNC_PROGRESS_BYTES + 1]),
+            Err(DataSyncParseError::InputTooLarge)
+        );
+        assert_eq!(
+            parse_data_sync_combat_achievements(b"{"),
+            Err(DataSyncParseError::Truncated)
+        );
+        let mut input = export();
+        input["updated"] = json!("yesterday");
+        assert_eq!(
+            parse_data_sync_combat_achievements(input.to_string().as_bytes()),
+            Err(DataSyncParseError::InvalidField { field: "updated" })
         );
     }
 }
