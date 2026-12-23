@@ -238,8 +238,11 @@ impl RequestStore {
 
 /// Brings a new or older file to [`LATEST`].
 fn initialise(connection: &mut Connection) -> Result<(), RequestStoreError> {
+    // The write lock comes before the version is read: with a deferred
+    // transaction two first opens can both read version 0, and the second then
+    // fails to upgrade its read lock instead of waiting its turn.
     let transaction = connection
-        .transaction()
+        .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(RequestStoreError::database(Operation::Prepare))?;
     let found = user_version(&transaction, Operation::Prepare)?;
     if found > LATEST {
@@ -953,5 +956,31 @@ mod tests {
                 "request queue already has 1000 entries",
             ]
         );
+    }
+
+    #[test]
+    fn processes_opening_a_new_file_at_once_all_succeed() {
+        const OPENERS: usize = 8;
+        for round in 0..20 {
+            let directory = TempDir::new().unwrap();
+            let path = directory.path().join("queue.sqlite");
+            let barrier = std::sync::Barrier::new(OPENERS);
+            let failures = std::thread::scope(|scope| {
+                let openers: Vec<_> = (0..OPENERS)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            barrier.wait();
+                            RequestStore::open(&path).map(drop)
+                        })
+                    })
+                    .collect();
+                openers
+                    .into_iter()
+                    .map(|opener| opener.join().unwrap())
+                    .filter(Result::is_err)
+                    .count()
+            });
+            assert_eq!(failures, 0, "round {round}");
+        }
     }
 }
