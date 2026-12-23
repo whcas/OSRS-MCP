@@ -179,6 +179,8 @@ Bypass a hook once with `git commit --no-verify` or `git push --no-verify`. The 
 
 The maintainer configures required checks in the branch ruleset; contributors and agents do not change repository protections.
 
+The `Clippy` and `Test` jobs restore a Cargo dependency and build cache ([`Swatinem/rust-cache`](https://github.com/Swatinem/rust-cache)). Only runs on `main` save the cache, so pull requests cannot write to it. CI builds also set `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_DEBUG=line-tables-only` to shorten compile and link time; these change no lint or test.
+
 ## Retrieval evaluation
 
 [`eval/wiki-retrieval/`](eval/wiki-retrieval/README.md) holds a small benchmark dataset, metrics and procedure for comparing future Wiki retrieval. Its structure is checked by `scripts/check.sh`; it contains no Wiki text and no results yet.
