@@ -4,7 +4,7 @@
 //! script that takes the database from version `n` to `n + 1`; they run in
 //! order inside one transaction, so a failed upgrade leaves the file as it was.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 
 use super::error::{Operation, StoreError};
 use super::lookup::title_key;
@@ -214,8 +214,11 @@ pub(super) fn validate(connection: &Connection) -> Result<(), StoreError> {
 ///
 /// Fails if the file was written by a newer version, or on a database error.
 pub(super) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
+    // The write lock comes before the version is read: with a deferred
+    // transaction two first opens can both read version 0, and the second then
+    // fails to upgrade its read lock instead of waiting its turn.
     let transaction = connection
-        .transaction()
+        .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(StoreError::database(Operation::Migrate))?;
     let found: i64 = transaction
         .pragma_query_value(None, "user_version", |row| row.get(0))
