@@ -33,8 +33,9 @@ pub use container::{
     MAX_CONTAINER_EXPORT_BYTES, MAX_CONTAINER_ROWS, parse_container_export,
 };
 pub use data_sync::{
-    DataSyncDiaries, DataSyncDiaryArea, DataSyncDiaryTier, DataSyncDiaryWarning,
-    DataSyncParseError, MAX_DATA_SYNC_PROGRESS_BYTES, parse_data_sync_diaries,
+    DataSyncCombatAchievements, DataSyncDiaries, DataSyncDiaryArea, DataSyncDiaryTier,
+    DataSyncDiaryWarning, DataSyncParseError, MAX_DATA_SYNC_PROGRESS_BYTES,
+    parse_data_sync_combat_achievements, parse_data_sync_diaries,
 };
 pub use diary::{
     DiaryArea, DiaryParseError, DiaryProgress, DiaryTask, DiaryTier, DiaryTierProgress,

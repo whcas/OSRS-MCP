@@ -12,6 +12,7 @@
 //! only when the source allows it.
 
 mod character;
+mod combat_achievements;
 mod containers;
 mod diaries;
 mod export_output;
@@ -47,6 +48,10 @@ use crate::wiki::LocalWikiSource;
 use market_data::MarketData;
 
 pub use character::{CharacterSummary, SkillOutput, SummaryStatus, WarningOutput};
+pub use combat_achievements::{
+    CombatAchievementStatus, CombatCatalogueOutput, CombatSourceOutput, CombatTierOutput,
+    CombatTierOutputRow,
+};
 pub use containers::{
     ContainerContents, ContainerOutput, ContainerRowOutput, ContainerWarningOutput, ContentsStatus,
     ItemFilterOutput,
@@ -124,6 +129,7 @@ impl OsrsMcpServer {
                 + Self::character_router()
                 + Self::containers_router()
                 + Self::quests_router()
+                + Self::combat_achievements_router()
                 + Self::diaries_router()
                 + Self::market_router()
                 + Self::prices_router()
