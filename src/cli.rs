@@ -6,6 +6,7 @@
 //! nothing about databases, printing or exit codes, and no `clap` type leaves
 //! it.
 
+pub mod gaps;
 pub mod queue;
 pub mod render;
 
@@ -20,6 +21,7 @@ use std::num::NonZeroU32;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
+pub use gaps::GapsCommand;
 pub use queue::QueueCommand;
 
 /// Read-only advisory MCP server for Old School `RuneScape` Hardcore worlds, and
@@ -42,6 +44,15 @@ pub enum Command {
         /// The Wiki command to run.
         #[command(subcommand)]
         command: WikiCommand,
+    },
+    /// Triage what clients reported they could not get from the server.
+    ///
+    /// Reports stay in a local file. Nothing is sent anywhere or filed as an
+    /// issue; `dismiss` is the only command that writes.
+    Gaps {
+        /// The gaps command to run.
+        #[command(subcommand)]
+        command: GapsCommand,
     },
 }
 
