@@ -251,8 +251,11 @@ fn initialise(connection: &mut Connection) -> Result<(), RequestStoreError> {
             supported: LATEST,
         });
     }
-    if found == 0 && holds_objects(&transaction)? {
-        // Not a queue file: an unrelated database must not be adopted.
+    if found != LATEST && (found != 0 || holds_objects(&transaction)?) {
+        // Only a database at exactly version 0 that holds nothing of its own is
+        // new. Version 0 is also what every database that never set a version
+        // reports, and SQLite accepts negative versions, so anything else is
+        // not a queue file and must not be adopted.
         return Err(RequestStoreError::NotCurrentSchema {
             found,
             required: LATEST,
@@ -273,12 +276,15 @@ fn initialise(connection: &mut Connection) -> Result<(), RequestStoreError> {
 
 /// Whether the database holds any table, index, view or trigger of its own.
 ///
+/// `GLOB` rather than `LIKE`: in `LIKE` the `_` of `sqlite_` is a wildcard, so a
+/// table named `sqliteNotes` would be mistaken for SQLite's own.
+///
 /// Version 0 is what every database that never set a version reports, so it
 /// does not by itself mean the file is new.
 fn holds_objects(connection: &Connection) -> Result<bool, RequestStoreError> {
     connection
         .query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%')",
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*')",
             [],
             |row| row.get(0),
         )
@@ -1006,21 +1012,39 @@ mod tests {
     }
 
     #[test]
-    fn a_populated_database_that_never_set_a_version_is_not_adopted_and_not_changed() {
-        let fixture = Fixture::new();
-        Connection::open(fixture.path())
-            .unwrap()
-            .execute_batch("CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('keep me');")
-            .unwrap();
-        let before = fs::read(fixture.path()).unwrap();
-        assert!(matches!(
-            RequestStore::open(&fixture.path()),
-            Err(RequestStoreError::NotCurrentSchema {
-                found: 0,
-                required: 1
-            })
-        ));
-        assert_eq!(fs::read(fixture.path()).unwrap(), before);
+    fn a_database_that_is_not_a_new_store_is_not_adopted_and_not_changed() {
+        let cases = [
+            (
+                "a populated table",
+                "CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('keep me');",
+            ),
+            // `_` is a wildcard in LIKE, so this name once looked like SQLite's own.
+            (
+                "a table named like sqlite_",
+                "CREATE TABLE sqliteNotes (body TEXT);",
+            ),
+            ("a negative version", "PRAGMA user_version = -1;"),
+            (
+                "a negative version and a table",
+                "CREATE TABLE notes (body TEXT); PRAGMA user_version = -5;",
+            ),
+        ];
+        for (name, setup) in cases {
+            let fixture = Fixture::new();
+            Connection::open(fixture.path())
+                .unwrap()
+                .execute_batch(setup)
+                .unwrap();
+            let before = fs::read(fixture.path()).unwrap();
+            assert!(
+                matches!(
+                    RequestStore::open(&fixture.path()),
+                    Err(RequestStoreError::NotCurrentSchema { .. })
+                ),
+                "{name}"
+            );
+            assert_eq!(fs::read(fixture.path()).unwrap(), before, "{name}");
+        }
     }
 
     #[test]
