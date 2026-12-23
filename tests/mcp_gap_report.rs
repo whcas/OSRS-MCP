@@ -1,0 +1,592 @@
+//! In-process MCP tests for the opt-in `report_gap` tool: a real rmcp client
+//! talks to the server over an in-memory pipe, with a report file in a
+//! temporary directory and, where a test needs one, a database imported from a
+//! small synthetic export. No real Wiki content, network or local data is
+//! involved.
+//!
+//! They cover discovery with the setting off and on, the truth of the
+//! annotations and `server_info`, both kinds of report, deduplication, invalid
+//! input, and that nothing else writes the file.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use osrs_mcp::gaps::commands::{ListRequest, list};
+use osrs_mcp::gaps::{GapReport, GapReportSetting, GapReportSource, StoredGap};
+use osrs_mcp::mcp::OsrsMcpServer;
+use osrs_mcp::wiki::commands::{ImportRequest, import};
+use osrs_mcp::wiki::{LocalWikiSource, QueueWriteSetting};
+use rmcp::{
+    ServiceExt,
+    model::{CallToolRequestParams, CallToolResult, Tool},
+    service::{RoleClient, RunningService},
+};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::task::JoinHandle;
+
+type Client = RunningService<RoleClient, ()>;
+
+const TOOL: &str = "report_gap";
+const NAMESPACE: &str = "http://www.mediawiki.org/xml/export-0.11/";
+
+fn export_xml() -> String {
+    let text = "The workshop opens at dawn.\n\n== Tools ==\nA hammer hangs by the door.";
+    let mut body = String::new();
+    let _ = write!(
+        body,
+        "<page><title>Workshop</title><ns>0</ns><id>1</id><revision><id>11</id>\
+         <timestamp>2026-03-04T05:06:07Z</timestamp><model>wikitext</model>\
+         <format>text/x-wiki</format><text bytes=\"{}\" xml:space=\"preserve\">{text}</text>\
+         </revision></page>",
+        text.len()
+    );
+    format!(
+        "<mediawiki xmlns=\"{NAMESPACE}\" version=\"0.11\" xml:lang=\"en\">\
+         <siteinfo><sitename>Example Wiki</sitename><dbname>examplewiki</dbname>\
+         <base>https://wiki.example/w/Main_Page</base><generator>MediaWiki 1.45.3</generator>\
+         <case>first-letter</case><namespaces><namespace key=\"0\" case=\"first-letter\" />\
+         </namespaces></siteinfo>{body}</mediawiki>"
+    )
+}
+
+/// A temporary directory with a one-page Wiki database and the path where the
+/// report file would be. The report file does not exist yet.
+struct Fixture {
+    directory: TempDir,
+    database: PathBuf,
+    reports: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let directory = TempDir::with_prefix("osrs-mcp-gap-report-").unwrap();
+        let database = directory.path().join("wiki.sqlite");
+        let export = directory.path().join("export.xml");
+        fs::write(&export, export_xml()).unwrap();
+        import(&ImportRequest {
+            export,
+            database: database.clone(),
+        })
+        .expect("synthetic import");
+        let reports = directory.path().join("gaps.sqlite");
+        Self {
+            directory,
+            database,
+            reports,
+        }
+    }
+
+    fn source(&self, writes: GapReportSetting) -> GapReportSource {
+        GapReportSource::new(self.reports.clone()).with_writes(writes)
+    }
+
+    fn enabled(&self) -> GapReportSource {
+        self.source(GapReportSetting::On)
+    }
+
+    fn wiki(&self) -> LocalWikiSource {
+        LocalWikiSource::new(self.database.clone())
+    }
+
+    fn stored(&self) -> Vec<StoredGap> {
+        list(&ListRequest {
+            reports: self.reports.clone(),
+            include_dismissed: true,
+        })
+        .expect("report file readable")
+    }
+
+    fn directory(&self) -> &Path {
+        self.directory.path()
+    }
+}
+
+async fn connect(gaps: GapReportSource, wiki: LocalWikiSource) -> (Client, JoinHandle<()>) {
+    let (client_io, server_io) = tokio::io::duplex(65536);
+    let server = tokio::spawn(async move {
+        let running = OsrsMcpServer::new()
+            .expect("server should be configured")
+            .with_wiki_source(wiki)
+            .with_gap_source(gaps)
+            .serve(server_io)
+            .await
+            .expect("server should initialise");
+        running.waiting().await.expect("clean shutdown");
+    });
+    let client = ().serve(client_io).await.expect("client should initialise");
+    (client, server)
+}
+
+async fn shut_down(client: Client, server: JoinHandle<()>) {
+    client.cancel().await.expect("client cancels");
+    server.await.expect("server task");
+}
+
+fn arguments(value: &Value) -> serde_json::Map<String, Value> {
+    value.as_object().cloned().expect("object arguments")
+}
+
+async fn call(client: &Client, tool: &'static str, value: Value) -> CallToolResult {
+    client
+        .call_tool(CallToolRequestParams::new(tool).with_arguments(arguments(&value)))
+        .await
+        .unwrap_or_else(|error| panic!("{tool} should be callable: {error}"))
+}
+
+/// A call the server refuses as a protocol error before running the tool.
+async fn refused(client: &Client, tool: &'static str, value: &Value) -> rmcp::ServiceError {
+    client
+        .call_tool(CallToolRequestParams::new(tool).with_arguments(arguments(value)))
+        .await
+        .expect_err("the call should be refused")
+}
+
+fn is_invalid_params(error: &rmcp::ServiceError) -> bool {
+    matches!(error, rmcp::ServiceError::McpError(data) if data.code.0 == -32602)
+}
+
+fn success(result: &CallToolResult) -> &Value {
+    assert_ne!(result.is_error, Some(true), "result: {result:?}");
+    result.structured_content.as_ref().expect("structured")
+}
+
+fn failure(result: &CallToolResult) -> Value {
+    assert_eq!(result.is_error, Some(true), "result: {result:?}");
+    assert!(result.structured_content.is_none());
+    let text = &result.content[0].as_text().expect("failure text").text;
+    serde_json::from_str(text).expect("failure text is JSON")
+}
+
+async fn tools(client: &Client) -> Vec<Tool> {
+    client.list_all_tools().await.expect("tools/list")
+}
+
+fn names(tools: &[Tool]) -> Vec<&str> {
+    tools.iter().map(|tool| tool.name.as_ref()).collect()
+}
+
+fn capability(needed: &str) -> Value {
+    json!({
+        "kind": "missing_capability",
+        "task": "screen alchs for a 100-item batch",
+        "tools": ["item_prices"],
+        "needed": needed,
+    })
+}
+
+// ---- discovery ----
+
+#[tokio::test]
+async fn by_default_the_tool_is_not_listed_and_cannot_be_called() {
+    let fixture = Fixture::new();
+    for source in [
+        GapReportSource::unconfigured(),
+        fixture.source(GapReportSetting::Off),
+    ] {
+        let (client, server) = connect(source, fixture.wiki()).await;
+        assert!(!names(&tools(&client).await).contains(&TOOL));
+        let error = refused(&client, TOOL, &capability("anything")).await;
+        assert!(is_invalid_params(&error), "{error:?}");
+        shut_down(client, server).await;
+    }
+    assert!(!fixture.reports.exists(), "a refused call writes nothing");
+}
+
+#[tokio::test]
+async fn by_default_every_tool_and_server_info_stay_read_only() {
+    let fixture = Fixture::new();
+    let (client, server) = connect(fixture.source(GapReportSetting::Off), fixture.wiki()).await;
+    for tool in tools(&client).await {
+        let annotations = tool.annotations.as_ref().expect("annotations");
+        assert_eq!(annotations.read_only_hint, Some(true), "{}", tool.name);
+    }
+    let info = call(&client, "server_info", json!({})).await;
+    assert_eq!(success(&info)["read_only"], true);
+    assert_eq!(success(&info)["write_tools"], json!([]));
+    let instructions = client
+        .peer_info()
+        .and_then(|info| info.instructions.clone())
+        .expect("instructions");
+    assert!(!instructions.contains(TOOL), "{instructions}");
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn enabled_the_tool_is_listed_as_a_non_destructive_non_idempotent_write() {
+    let fixture = Fixture::new();
+    let (client, server) = connect(fixture.enabled(), fixture.wiki()).await;
+    let listed = tools(&client).await;
+    let tool = listed
+        .iter()
+        .find(|tool| tool.name == TOOL)
+        .expect("listed");
+
+    let annotations = tool.annotations.as_ref().expect("annotations");
+    assert_eq!(annotations.read_only_hint, Some(false));
+    assert_eq!(annotations.destructive_hint, Some(false));
+    // A repeat adds to a count, so repeating is not a no-op.
+    assert_eq!(annotations.idempotent_hint, Some(false));
+    assert_eq!(annotations.open_world_hint, Some(false));
+    assert!(tool.output_schema.is_some());
+    let description = tool.description.as_deref().expect("description");
+    assert!(description.contains("WRITES"), "{description}");
+
+    for other in listed.iter().filter(|other| other.name != TOOL) {
+        let annotations = other.annotations.as_ref().expect("annotations");
+        assert_eq!(annotations.read_only_hint, Some(true), "{}", other.name);
+    }
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn enabled_server_info_and_instructions_say_the_server_writes() {
+    let fixture = Fixture::new();
+    let (client, server) = connect(fixture.enabled(), fixture.wiki()).await;
+    let info = call(&client, "server_info", json!({})).await;
+    let info = success(&info);
+    assert_eq!(info["read_only"], false);
+    assert_eq!(info["write_tools"], json!([TOOL]));
+
+    let instructions = client
+        .peer_info()
+        .and_then(|info| info.instructions.clone())
+        .expect("instructions");
+    assert!(instructions.contains(TOOL), "{instructions}");
+    assert!(
+        instructions.contains("at most once per gap"),
+        "{instructions}"
+    );
+    assert!(instructions.contains("keep answering"), "{instructions}");
+
+    // `server_info` names exactly the tools that discovery marks as writing.
+    let writing: Vec<String> = tools(&client)
+        .await
+        .iter()
+        .filter(|tool| {
+            tool.annotations
+                .as_ref()
+                .is_some_and(|annotations| annotations.read_only_hint != Some(true))
+        })
+        .map(|tool| tool.name.to_string())
+        .collect();
+    assert_eq!(json!(writing), info["write_tools"]);
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn with_queue_writes_too_server_info_names_both_write_tools_sorted() {
+    let fixture = Fixture::new();
+    let queue = fixture.directory().join("queue.sqlite");
+    let wiki = fixture
+        .wiki()
+        .with_queue(queue)
+        .with_queue_writes(QueueWriteSetting::On);
+    let (client, server) = connect(fixture.enabled(), wiki).await;
+    let info = call(&client, "server_info", json!({})).await;
+    assert_eq!(
+        success(&info)["write_tools"],
+        json!([TOOL, "request_wiki_pages"])
+    );
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn read_only_tools_never_create_the_report_file() {
+    let fixture = Fixture::new();
+    let (client, server) = connect(fixture.enabled(), fixture.wiki()).await;
+    call(&client, "server_info", json!({})).await;
+    call(&client, "wiki_status", json!({})).await;
+    call(&client, "wiki_search", json!({"query": "hammer"})).await;
+    assert!(!fixture.reports.exists());
+    shut_down(client, server).await;
+}
+
+// ---- reports ----
+
+#[tokio::test]
+async fn a_missing_capability_is_recorded_without_any_wiki_configured() {
+    let fixture = Fixture::new();
+    let (client, server) = connect(fixture.enabled(), LocalWikiSource::unconfigured()).await;
+    let result = call(
+        &client,
+        TOOL,
+        capability("screen candidates by price and volume"),
+    )
+    .await;
+    let reported = success(&result);
+    assert_eq!(reported["status"], "ok");
+    assert_eq!(reported["kind"], "missing_capability");
+    assert_eq!(reported["is_new"], true);
+    assert_eq!(reported["times_reported"], 1);
+    assert!(
+        reported["next_steps"]
+            .as_str()
+            .unwrap()
+            .contains("Nothing was sent anywhere")
+    );
+
+    let stored = fixture.stored();
+    assert_eq!(stored.len(), 1);
+    let GapReport::MissingCapability(report) = &stored[0].report else {
+        panic!("expected a missing capability");
+    };
+    assert_eq!(report.task().as_str(), "screen alchs for a 100-item batch");
+    assert_eq!(
+        report.needed().as_str(),
+        "screen candidates by price and volume"
+    );
+    let tools: Vec<&str> = report
+        .tools()
+        .iter()
+        .map(osrs_mcp::gaps::ToolName::as_str)
+        .collect();
+    assert_eq!(tools, ["item_prices"]);
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn an_imported_page_missed_by_search_produces_a_retrieval_report() {
+    let fixture = Fixture::new();
+    let (client, server) = connect(fixture.enabled(), fixture.wiki()).await;
+
+    // The page is imported and holds the answer, but this search misses it.
+    let search = call(&client, "wiki_search", json!({"query": "implements rack"})).await;
+    assert_eq!(success(&search)["hits"], json!([]));
+    let page = call(&client, "wiki_page", json!({"title": "Workshop"})).await;
+    assert_eq!(success(&page)["status"], "ok");
+
+    let result = call(
+        &client,
+        TOOL,
+        json!({
+            "kind": "retrieval_problem",
+            "query": "implements rack",
+            "page": "workshop",
+            "section": "Tools",
+        }),
+    )
+    .await;
+    let reported = success(&result);
+    assert_eq!(reported["kind"], "retrieval_problem");
+    assert_eq!(reported["is_new"], true);
+
+    let stored = fixture.stored();
+    assert_eq!(stored.len(), 1);
+    let GapReport::RetrievalProblem(report) = &stored[0].report else {
+        panic!("expected a retrieval problem");
+    };
+    assert_eq!(report.query().as_str(), "implements rack");
+    assert_eq!(report.page().as_str(), "Workshop");
+    assert_eq!(
+        report.section().map(osrs_mcp::gaps::GapText::as_str),
+        Some("Tools")
+    );
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn a_repeat_with_other_wording_of_task_and_tools_is_counted_not_stored_again() {
+    let fixture = Fixture::new();
+    let (client, server) = connect(fixture.enabled(), LocalWikiSource::unconfigured()).await;
+    call(&client, TOOL, capability("Screen by volume")).await;
+    let again = call(
+        &client,
+        TOOL,
+        json!({
+            "kind": "missing_capability",
+            "task": "a different task entirely",
+            "needed": "  screen BY   volume ",
+        }),
+    )
+    .await;
+    assert_eq!(success(&again)["is_new"], false);
+    assert_eq!(success(&again)["times_reported"], 2);
+
+    let stored = fixture.stored();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].count.get(), 2);
+    let GapReport::MissingCapability(report) = &stored[0].report else {
+        panic!("expected a missing capability");
+    };
+    assert_eq!(report.task().as_str(), "screen alchs for a 100-item batch");
+
+    call(&client, TOOL, capability("a different need")).await;
+    assert_eq!(fixture.stored().len(), 2);
+    shut_down(client, server).await;
+}
+
+// ---- failures ----
+
+#[tokio::test]
+async fn invalid_arguments_are_protocol_errors_that_write_nothing() {
+    let fixture = Fixture::new();
+    let (client, server) = connect(fixture.enabled(), fixture.wiki()).await;
+    let nine_tools: Vec<String> = (0..9).map(|n| format!("tool{n}")).collect();
+    let cases = [
+        (
+            "missing task",
+            json!({"kind": "missing_capability", "needed": "n"}),
+        ),
+        (
+            "missing needed",
+            json!({"kind": "missing_capability", "task": "t"}),
+        ),
+        (
+            "retrieval fields on a capability",
+            json!({"kind": "missing_capability", "task": "t", "needed": "n", "page": "Bank"}),
+        ),
+        (
+            "missing query",
+            json!({"kind": "retrieval_problem", "page": "Bank"}),
+        ),
+        (
+            "missing page",
+            json!({"kind": "retrieval_problem", "query": "q"}),
+        ),
+        (
+            "capability fields on a retrieval problem",
+            json!({"kind": "retrieval_problem", "query": "q", "page": "Bank", "needed": "n"}),
+        ),
+        (
+            "a tool this server does not list",
+            json!({"kind": "missing_capability", "task": "t", "needed": "n", "tools": ["no_such_tool"]}),
+        ),
+        (
+            "too many tools",
+            json!({"kind": "missing_capability", "task": "t", "needed": "n", "tools": nine_tools}),
+        ),
+        (
+            "empty task",
+            json!({"kind": "missing_capability", "task": "  ", "needed": "n"}),
+        ),
+        (
+            "control character",
+            json!({"kind": "missing_capability", "task": "a\u{1b}[2Jb", "needed": "n"}),
+        ),
+        (
+            "over-long need",
+            json!({"kind": "missing_capability", "task": "t", "needed": "x".repeat(201)}),
+        ),
+        (
+            "absurdly long need",
+            json!({"kind": "missing_capability", "task": "t", "needed": "x".repeat(100_000)}),
+        ),
+        (
+            "unusable page title",
+            json!({"kind": "retrieval_problem", "query": "q", "page": "Bank#Fees"}),
+        ),
+    ];
+    for (name, arguments) in &cases {
+        let error = refused(&client, TOOL, arguments).await;
+        assert!(is_invalid_params(&error), "{name}: {error:?}");
+    }
+    assert!(!fixture.reports.exists(), "a refused call writes nothing");
+    shut_down(client, server).await;
+}
+
+/// Arguments that do not match the schema are refused before the tool runs.
+/// The SDK reports that as an error result rather than a protocol error.
+#[tokio::test]
+async fn arguments_that_do_not_match_the_schema_are_errors_that_write_nothing() {
+    let fixture = Fixture::new();
+    let (client, server) = connect(fixture.enabled(), fixture.wiki()).await;
+    let cases = [
+        (
+            "unknown kind",
+            json!({"kind": "missing_page", "page": "Bank"}),
+        ),
+        ("no kind", json!({"task": "t", "needed": "n"})),
+        (
+            "unknown field",
+            json!({"kind": "missing_capability", "task": "t", "needed": "n", "extra": 1}),
+        ),
+        (
+            "text of the wrong type",
+            json!({"kind": "missing_capability", "task": 7, "needed": "n"}),
+        ),
+    ];
+    for (name, value) in &cases {
+        let outcome = client
+            .call_tool(CallToolRequestParams::new(TOOL).with_arguments(arguments(value)))
+            .await;
+        let refused = match outcome {
+            Err(_) => true,
+            Ok(result) => result.is_error == Some(true) && result.structured_content.is_none(),
+        };
+        assert!(refused, "{name}");
+    }
+    assert!(!fixture.reports.exists(), "a refused call writes nothing");
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn refusals_do_not_quote_the_arguments() {
+    let fixture = Fixture::new();
+    let (client, server) = connect(fixture.enabled(), fixture.wiki()).await;
+    let error = refused(
+        &client,
+        TOOL,
+        &json!({
+            "kind": "missing_capability",
+            "task": "secret-account-name\u{7}",
+            "needed": "n",
+            "tools": ["secret_tool"],
+        }),
+    )
+    .await;
+    assert!(!format!("{error:?}").contains("secret"), "{error:?}");
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn enabled_without_a_file_the_call_fails_with_a_status_and_nothing_is_written() {
+    let fixture = Fixture::new();
+    let source = GapReportSource::unconfigured().with_writes(GapReportSetting::On);
+    let (client, server) = connect(source, fixture.wiki()).await;
+    let result = call(&client, TOOL, capability("anything")).await;
+    let failed = failure(&result);
+    assert_eq!(failed["status"], "not_configured");
+    assert!(
+        failed["message"]
+            .as_str()
+            .unwrap()
+            .contains("Carry on answering")
+    );
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn a_file_that_is_not_a_gap_store_fails_with_a_status_and_is_left_alone() {
+    let fixture = Fixture::new();
+    // A database from an older or newer program: reports must not touch it.
+    {
+        let connection = rusqlite::Connection::open(&fixture.reports).unwrap();
+        connection.pragma_update(None, "user_version", 99).unwrap();
+    }
+    let before = fs::read(&fixture.reports).unwrap();
+    let (client, server) = connect(fixture.enabled(), fixture.wiki()).await;
+    let result = call(&client, TOOL, capability("anything")).await;
+    assert_eq!(failure(&result)["status"], "reports_not_current");
+    assert_eq!(fs::read(&fixture.reports).unwrap(), before);
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn a_populated_unrelated_database_is_refused_and_left_byte_for_byte_alone() {
+    let fixture = Fixture::new();
+    // No schema version set, as in most databases made by other programs.
+    {
+        let connection = rusqlite::Connection::open(&fixture.reports).unwrap();
+        connection
+            .execute_batch("CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('mine');")
+            .unwrap();
+    }
+    let before = fs::read(&fixture.reports).unwrap();
+    let (client, server) = connect(fixture.enabled(), fixture.wiki()).await;
+    let result = call(&client, TOOL, capability("anything")).await;
+    assert_eq!(failure(&result)["status"], "reports_not_current");
+    assert_eq!(fs::read(&fixture.reports).unwrap(), before);
+    shut_down(client, server).await;
+}

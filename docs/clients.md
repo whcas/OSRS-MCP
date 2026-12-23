@@ -102,9 +102,10 @@ Calling `server_info` returns this structured content (version follows
 }
 ```
 
-`write_tools` lists the tools that change local data. It is empty unless the
-person started the server with `OSRS_MCP_WIKI_QUEUE_WRITES` on, when
-`read_only` is `false` and `request_wiki_pages` is named there.
+`write_tools` lists the tools that change local data, sorted. It is empty
+unless the person started the server with `OSRS_MCP_WIKI_QUEUE_WRITES` on
+(`request_wiki_pages`) or `OSRS_MCP_GAP_REPORT_WRITES` on (`report_gap`), when
+`read_only` is `false` and the enabled tools are named there.
 
 ## Verification record
 

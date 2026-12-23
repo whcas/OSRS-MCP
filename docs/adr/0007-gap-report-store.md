@@ -53,7 +53,9 @@ own schema version starting at 1 (`gaps::store`).
 - **Errors are fixed text.** They never quote a report.
 
 The `gaps list` and `gaps dismiss` commands in the command line are the local
-triage path. This part adds no MCP tool.
+triage path. The opt-in MCP tool `report_gap` (#153, part 2) records through the
+same store and cannot read or dismiss reports, so an agent never reads back what
+earlier agents wrote.
 
 ## Alternatives considered
 

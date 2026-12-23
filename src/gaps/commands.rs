@@ -9,9 +9,11 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
 use thiserror::Error;
 
-use super::store::{GapId, GapStore, GapStoreError, StoredGap};
+use super::report::GapReport;
+use super::store::{GapId, GapStore, GapStoreError, Recorded, StoredGap};
 
 /// The environment variable that names the report file when `--reports` is not
 /// given and that tells the MCP server where to keep reports. There is no
@@ -45,6 +47,31 @@ pub struct DismissRequest {
     pub reports: PathBuf,
     /// The reports to dismiss.
     pub ids: Vec<GapId>,
+}
+
+/// Counts a report toward the file, creating and initialising the file if it
+/// is new.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportRequest {
+    /// The report file.
+    pub reports: PathBuf,
+    /// What was reported.
+    pub report: GapReport,
+    /// When it was reported; the caller's clock, so tests need none.
+    pub at: Timestamp,
+}
+
+/// Records a report, or counts it again if the gap was already reported.
+///
+/// # Errors
+///
+/// Fails if the file cannot be opened or written, was written by a newer
+/// version, or already holds the most open reports a file may. Nothing is
+/// recorded in that case.
+pub fn report(request: &ReportRequest) -> Result<Recorded, GapCommandError> {
+    GapStore::open(&request.reports)?
+        .record(&request.report, request.at)
+        .map_err(Into::into)
 }
 
 /// The reports for triage, most reported first.
@@ -110,6 +137,27 @@ mod tests {
             .map(|needed| store.record(&report(needed), now).unwrap().id)
             .to_vec();
         (directory, path, ids)
+    }
+
+    #[test]
+    fn reporting_creates_the_file_and_a_repeat_counts_again() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("gaps.sqlite");
+        let request = ReportRequest {
+            reports: path.clone(),
+            report: report("needed"),
+            at: Timestamp::from_second(5).unwrap(),
+        };
+        let first = super::report(&request).unwrap();
+        let second = super::report(&request).unwrap();
+        assert_eq!((first.is_new, first.count.get()), (true, 1));
+        assert_eq!((second.is_new, second.count.get()), (false, 2));
+        let listed = list(&ListRequest {
+            reports: path,
+            include_dismissed: false,
+        })
+        .unwrap();
+        assert_eq!(listed.len(), 1);
     }
 
     #[test]

@@ -6,8 +6,53 @@ gaps can guide what to import, fix or build next. Nothing is sent anywhere,
 filed as an issue or fetched: you read the list and decide
 ([ADR-0007](adr/0007-gap-report-store.md), #153).
 
-This part covers the local file and the commands that triage it. Clients cannot
-record reports yet; a later change adds an opt-in tool for that.
+A client records reports with the opt-in `report_gap` tool; you triage them with
+the `osrs-mcp gaps` commands.
+
+## Recording: the `report_gap` tool
+
+Off by default. The tool is only listed, and can only be called, when the server
+is started with `OSRS_MCP_GAP_REPORT_WRITES=1` (`true`, `on` or `yes`). That
+switch alone lists it; it also needs `OSRS_MCP_GAP_REPORTS` to name the file, and
+without one a call fails with `not_configured` and writes nothing. `server_info`
+names it in `write_tools` and reports `read_only: false` whenever the switch is
+on, and discovery marks it as not read-only, not destructive and not idempotent
+(a repeat adds to a count). Setting the file path alone changes nothing, and no
+other tool ever writes the file. The file is created if it does not exist; a
+database that is not a gap store is refused and left untouched.
+
+```json
+{
+  "mcpServers": {
+    "osrs-mcp": {
+      "command": "/path/to/osrs-mcp",
+      "args": ["serve"],
+      "env": {
+        "OSRS_MCP_GAP_REPORTS": "/path/to/data/gaps.sqlite",
+        "OSRS_MCP_GAP_REPORT_WRITES": "1"
+      }
+    }
+  }
+}
+```
+
+| Kind | Fields | Use it when |
+| --- | --- | --- |
+| `missing_capability` | `task`, `needed`, optional `tools` (at most 8, each a tool this server lists) | No tool could do something the task needed, and the agent had to use another source. |
+| `retrieval_problem` | `query`, `page`, optional `section` | An imported page held the answer but the search did not surface it. This is a candidate regression case for #130. |
+
+A page that is simply not imported is not a gap report: ask for it with
+`request_wiki_pages` (or `osrs-mcp wiki queue add`). The two kinds above are the
+only ones.
+
+The server instructions and the tool description tell the agent to report only
+after it fell back to another source and knows what was missing, at most once
+per gap in a task, with no names, account details or quoted chat, and to keep
+answering the person whether the call succeeds or fails. The server cannot see a
+task, so "once per gap" is the agent's part: the server counts every call that
+reaches it. A report the rules refuse is a protocol error naming the rule, and
+nothing is written; if no file is configured, or the file is not one this server
+can write, the call fails with a fixed status and nothing is written.
 
 ## What a report holds
 
