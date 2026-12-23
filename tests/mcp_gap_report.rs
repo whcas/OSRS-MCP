@@ -572,3 +572,21 @@ async fn a_file_that_is_not_a_gap_store_fails_with_a_status_and_is_left_alone() 
     assert_eq!(fs::read(&fixture.reports).unwrap(), before);
     shut_down(client, server).await;
 }
+
+#[tokio::test]
+async fn a_populated_unrelated_database_is_refused_and_left_byte_for_byte_alone() {
+    let fixture = Fixture::new();
+    // No schema version set, as in most databases made by other programs.
+    {
+        let connection = rusqlite::Connection::open(&fixture.reports).unwrap();
+        connection
+            .execute_batch("CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('mine');")
+            .unwrap();
+    }
+    let before = fs::read(&fixture.reports).unwrap();
+    let (client, server) = connect(fixture.enabled(), fixture.wiki()).await;
+    let result = call(&client, TOOL, capability("anything")).await;
+    assert_eq!(failure(&result)["status"], "reports_not_current");
+    assert_eq!(fs::read(&fixture.reports).unwrap(), before);
+    shut_down(client, server).await;
+}

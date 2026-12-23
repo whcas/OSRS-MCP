@@ -12,11 +12,14 @@ the `osrs-mcp gaps` commands.
 ## Recording: the `report_gap` tool
 
 Off by default. The tool is only listed, and can only be called, when the server
-is started with `OSRS_MCP_GAP_REPORT_WRITES=1` (`true`, `on` or `yes`) and
-`OSRS_MCP_GAP_REPORTS` names the file. `server_info` then names it in
-`write_tools` and reports `read_only: false`, and discovery marks it as not
-read-only, not destructive and not idempotent (a repeat adds to a count). Setting
-the file path alone changes nothing, and no other tool ever writes the file.
+is started with `OSRS_MCP_GAP_REPORT_WRITES=1` (`true`, `on` or `yes`). That
+switch alone lists it; it also needs `OSRS_MCP_GAP_REPORTS` to name the file, and
+without one a call fails with `not_configured` and writes nothing. `server_info`
+names it in `write_tools` and reports `read_only: false` whenever the switch is
+on, and discovery marks it as not read-only, not destructive and not idempotent
+(a repeat adds to a count). Setting the file path alone changes nothing, and no
+other tool ever writes the file. The file is created if it does not exist; a
+database that is not a gap store is refused and left untouched.
 
 ```json
 {
