@@ -47,6 +47,8 @@ osrs-mcp wiki eval --dataset eval/wiki-retrieval/dataset.v1.json --corpus-kind r
 
 A manual page request queue (`osrs-mcp wiki queue add|list|titles|refresh|dismiss|reconcile`) keeps track of pages to export by hand and prints paste-ready titles for `Special:Export`; see [docs/wiki-queue.md](docs/wiki-queue.md).
 
+Gap reports (`osrs-mcp gaps list|dismiss`) are a local file of short notes about what a client could not get from the server, for triage; see [docs/gap-reports.md](docs/gap-reports.md).
+
 `search` and `page` open the database read-only and never create, initialise or upgrade it. The MCP server's [Wiki tools](docs/wiki-tools.md) read the same database through `OSRS_MCP_WIKI_DB`. See [ADR-0005](docs/adr/0005-wiki-command-line.md) and [ADR-0004](docs/adr/0004-wiki-store-sqlite.md).
 
 ## Running the MCP server

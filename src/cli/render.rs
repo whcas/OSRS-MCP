@@ -4,6 +4,7 @@
 //! Wiki content is untrusted, and a terminal acts on control characters, so
 //! everything taken from an export is passed through [`plain`] first.
 
+pub mod gaps;
 pub mod queue;
 
 use std::fmt::Write as _;

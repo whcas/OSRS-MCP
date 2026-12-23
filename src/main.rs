@@ -9,10 +9,11 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use osrs_mcp::BuildInfo;
+use osrs_mcp::gaps::commands as gap_commands;
 use osrs_mcp::wiki::commands::{self, CommandError};
 use osrs_mcp::wiki::queue_commands;
 
-use osrs_mcp::cli::{self, Cli, Command, EvalOutput, QueueCommand, WikiCommand};
+use osrs_mcp::cli::{self, Cli, Command, EvalOutput, GapsCommand, QueueCommand, WikiCommand};
 
 /// Exit code for incorrect command-line usage, which is also what the parser
 /// reports for its own errors.
@@ -33,6 +34,7 @@ fn main() -> ExitCode {
     match cli.command {
         Command::Serve => run_server(info),
         Command::Wiki { command } => run_wiki(command),
+        Command::Gaps { command } => run_gaps(command),
     }
 }
 
@@ -120,6 +122,25 @@ fn run_wiki(command: WikiCommand) -> ExitCode {
             },
             Err(error) => failure(&error),
         },
+    }
+}
+
+/// Runs a gaps command: the result goes to stdout, failures to stderr.
+fn run_gaps(command: GapsCommand) -> ExitCode {
+    use cli::render::gaps as render;
+
+    let result = match command {
+        GapsCommand::List(args) => {
+            gap_commands::list(&args.request()).map(|gaps| render::list(&gaps))
+        }
+        GapsCommand::Dismiss(args) => {
+            let request = args.request();
+            gap_commands::dismiss(&request).map(|()| render::dismissed(&request.ids))
+        }
+    };
+    match result {
+        Ok(text) => print(&text),
+        Err(error) => report_failure(&error),
     }
 }
 
