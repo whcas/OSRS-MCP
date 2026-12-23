@@ -45,6 +45,7 @@
 //! All page text is untrusted data. Preparation executes and requests nothing,
 //! and errors carry counts and limits only.
 
+mod arguments;
 mod chunk;
 mod references;
 mod scan;
@@ -249,6 +250,19 @@ pub enum ChunkKind {
     /// So the chunk is unexpanded, not empty, and its text is not the finished
     /// page: a match on it is a match on template names and arguments.
     TemplateOnly,
+}
+
+/// Whether template calls in `text` carry readable sentences in their named
+/// arguments, as `|description = ...` in an infobox does.
+///
+/// This is a property of the written text, not of what the templates render,
+/// and not a judgement that a particular fact is present: it holds when some
+/// named argument has at least four words of its own text, outside nested
+/// templates. Positional arguments, short names, dates and quantities never
+/// count.
+#[must_use]
+pub fn has_argument_prose(text: &str) -> bool {
+    arguments::has_argument_prose(text)
 }
 
 /// A bounded retrieval unit: verbatim wikitext from one section.

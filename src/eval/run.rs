@@ -14,7 +14,7 @@ use super::scorer::{self, CorpusTitle, Hit, QueryScore, ScoringTier, SectionCont
 use super::{Dataset, Query};
 use crate::wiki::{
     ChunkKind, InvalidSearch, MAX_RESULTS, PageId, Resolution, SearchHit, SearchQuery, SourceId,
-    Store, StoreError, StoredChunk,
+    Store, StoreError, StoredChunk, has_argument_prose,
 };
 
 /// Rank cutoffs reported next to the run's own `k`, where they fit within it.
@@ -285,27 +285,33 @@ fn title_outcome(resolution: Resolution, canonical: Option<PageId>) -> TitleOutc
 
 /// The content status of every section path that has chunks, and of every
 /// ancestor of one: a parent whose text lives in its subsections is still a
-/// section a hit can fall under. A section is template-only unless some chunk
-/// at or beneath it has prose. The lead, the text before the first heading, is
-/// the empty path; it has no ancestors and no descendants.
+/// section a hit can fall under. A section has the most readable content of any
+/// chunk at or beneath it: prose, then readable template arguments, then bare
+/// template calls. The lead, the text before the first heading, is the empty
+/// path; it has no ancestors and no descendants.
 fn section_contents(chunks: &[StoredChunk]) -> BTreeMap<String, SectionContent> {
     let mut contents: BTreeMap<String, SectionContent> = BTreeMap::new();
     for chunk in chunks {
-        let content = match chunk.kind {
-            ChunkKind::Prose => SectionContent::Usable,
-            ChunkKind::TemplateOnly => SectionContent::TemplateOnly,
-        };
+        let content = chunk_content(chunk);
         let lead = chunk.section_path.is_empty().then(String::new);
         let ancestors = (1..=chunk.section_path.len())
             .map(|depth| chunk.section_path[..depth].join(SECTION_SEPARATOR));
         for path in lead.into_iter().chain(ancestors) {
             let entry = contents.entry(path).or_insert(content);
-            if content == SectionContent::Usable {
-                *entry = SectionContent::Usable;
-            }
+            *entry = (*entry).max(content);
         }
     }
     contents
+}
+
+fn chunk_content(chunk: &StoredChunk) -> SectionContent {
+    match chunk.kind {
+        ChunkKind::Prose => SectionContent::Usable,
+        ChunkKind::TemplateOnly if has_argument_prose(&chunk.text) => {
+            SectionContent::TemplateArguments
+        }
+        ChunkKind::TemplateOnly => SectionContent::TemplateOnly,
+    }
 }
 
 /// One result in rank order, mapped onto the dataset's titles.
@@ -777,6 +783,7 @@ pub(super) mod synthetic {
 
 #[cfg(test)]
 mod tests {
+    use super::super::summary::{Group, summarise};
     use super::scorer::{Availability, RevisionMatch};
     use super::synthetic::{Page, config, corpus, dataset, pages};
     use super::*;
@@ -835,6 +842,93 @@ mod tests {
         });
         let dataset = Dataset::parse(&data.to_string()).unwrap();
         run(&corpus.store, &corpus.source, &dataset, config(10)).unwrap()
+    }
+
+    /// A page of three template-only sections, each judged by one query:
+    /// `q001` an infobox whose named argument holds a sentence, `q002` a
+    /// template whose only argument is a title, `q003` a row of short values.
+    /// A fourth query judges a parent whose only text is such an infobox in a
+    /// subsection.
+    fn template_run() -> (Dataset, EvaluationRun) {
+        let corpus = corpus(&[Page(
+            1,
+            "Workshop",
+            7,
+            None,
+            "== Details ==\n{{Quest details|description = Ask the foreman at the main door|length = Medium}}\n\
+             == Hours ==\n{{Opening hours|Weekdays and weekend mornings}}\n\
+             == Stock ==\n{{StoreLine|name=Nails|stock=100}}\n\
+             == Parent ==\n=== Child ===\n{{Quest details|description = Ask the clerk at the front desk}}",
+        )]);
+        let judged = |id: &str, text: &str, section: &str| {
+            json!({
+                "id": id, "category": "lookup", "mode": "mode_independent", "query": text,
+                "intent": "Exercise template arguments", "references": "verified",
+                "relevance": "reviewed", "tags": [],
+                "judgements": [{"page": "Workshop", "section": section, "grade": 2}],
+                "notes": null
+            })
+        };
+        let data = json!({
+            "format_version": 1, "dataset_id": "synthetic-template", "dataset_version": "1.0.0",
+            "created": "2026-01-01",
+            "source": {"site": "https://workshop.example", "observed_on": "2026-01-01",
+                       "method": "original fixture", "licence_note": "synthetic records"},
+            "modes": {"mode_independent": "Independent"},
+            "grades": {"1": "Supporting", "2": "Essential"},
+            "pages": [{"title": "Workshop", "requested_as": [], "oldid": null,
+                       "last_modified": null, "revision_basis": "not_observed",
+                       "headings_complete": true,
+                       "observed_sections": ["Details", "Hours", "Stock", "Parent", "Parent > Child"],
+                       "note": null}],
+            "queries": [
+                judged("q001", "foreman", "Details"),
+                judged("q002", "weekdays", "Hours"),
+                judged("q003", "nails", "Stock"),
+                judged("q004", "clerk", "Parent")
+            ],
+            "retired_query_ids": []
+        });
+        let dataset = Dataset::parse(&data.to_string()).unwrap();
+        let evaluation = run(&corpus.store, &corpus.source, &dataset, config(10)).unwrap();
+        (dataset, evaluation)
+    }
+
+    #[test]
+    fn readable_template_arguments_are_credited_and_bare_template_calls_are_not() {
+        let (_, run) = template_run();
+        let availability = |id: &str| at(query(&run, id), 10).assessments[0].availability;
+        assert_eq!(availability("q001"), Availability::TemplateArguments);
+        assert_eq!(availability("q002"), Availability::TemplateOnly);
+        assert_eq!(availability("q003"), Availability::TemplateOnly);
+        assert_eq!(
+            availability("q004"),
+            Availability::TemplateArguments,
+            "a parent takes the best content of its subsections"
+        );
+
+        let found = at(query(&run, "q001"), 10).section.unwrap();
+        assert_eq!(found.end_to_end.matched, 1);
+        assert!(found.conditional.is_some());
+        for id in ["q002", "q003"] {
+            let missed = at(query(&run, id), 10).section.unwrap();
+            assert_eq!(missed.end_to_end.matched, 0, "{id}");
+            assert!(missed.conditional.is_none(), "{id}");
+        }
+    }
+
+    #[test]
+    fn coverage_reports_template_argument_credit_apart_from_prose() {
+        let (dataset, run) = template_run();
+        let overall = summarise(&dataset, &run)
+            .groups
+            .into_iter()
+            .find(|entry| entry.group == Group::Overall)
+            .unwrap();
+        assert_eq!(overall.coverage.judgements, 4);
+        assert_eq!(overall.coverage.available, 0);
+        assert_eq!(overall.coverage.template_arguments, 2);
+        assert_eq!(overall.coverage.template_only, 2);
     }
 
     #[test]

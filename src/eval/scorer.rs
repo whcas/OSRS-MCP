@@ -9,12 +9,19 @@ use super::{Dataset, Judgement, Query, References, Relevance, covers};
 const ESSENTIAL: u8 = 2;
 
 /// The searchable content available for a section in the corpus.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// Ordered from least to most readable, so the content of a section with
+/// subsections is the greatest of its parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SectionContent {
-    /// The section contains usable searchable text.
-    Usable,
     /// The section's substance is unavailable without template expansion.
     TemplateOnly,
+    /// The section is only template calls, but a named argument holds readable
+    /// text that search sees as written. Scored as available, and reported
+    /// apart so the credit stays visible.
+    TemplateArguments,
+    /// The section contains usable searchable text.
+    Usable,
 }
 
 /// What the corpus reports for a dataset title.
@@ -78,6 +85,10 @@ pub enum Availability {
     SectionMissing,
     /// The page is present and the section requires template expansion.
     TemplateOnly,
+    /// The section is template calls whose named arguments hold the readable
+    /// text. Everything the corpus has for it is searchable, so scoring treats
+    /// it as available; only the report tells it apart.
+    TemplateArguments,
     /// The corpus has no observation for this title.
     Unknown,
 }
@@ -86,8 +97,14 @@ impl Availability {
     const fn page_is_present(self) -> bool {
         matches!(
             self,
-            Self::Available | Self::SectionMissing | Self::TemplateOnly
+            Self::Available | Self::SectionMissing | Self::TemplateOnly | Self::TemplateArguments
         )
+    }
+
+    /// Whether a hit on the section can be scored as finding the judged text.
+    #[must_use]
+    pub const fn is_searchable(self) -> bool {
+        matches!(self, Self::Available | Self::TemplateArguments)
     }
 }
 
@@ -288,6 +305,7 @@ fn section_availability(
     match sections.get(path) {
         Some(SectionContent::Usable) => Availability::Available,
         Some(SectionContent::TemplateOnly) => Availability::TemplateOnly,
+        Some(SectionContent::TemplateArguments) => Availability::TemplateArguments,
         None => Availability::SectionMissing,
     }
 }
@@ -337,7 +355,7 @@ fn match_sections(
                 .iter()
                 .zip(assessments)
                 .position(|(judgement, assessment)| {
-                    assessment.availability == Availability::Available
+                    assessment.availability.is_searchable()
                         && hit.page == judgement.page
                         && covers(judgement.section.as_deref(), hit.section)
                 });
@@ -362,7 +380,7 @@ fn score_sections(
         .filter(|(judgement, _)| judgement.grade == ESSENTIAL);
     let relevant = Count::from_values(essential.clone());
     let available = Count::from_values(
-        essential.filter(|(_, assessment)| assessment.availability == Availability::Available),
+        essential.filter(|(_, assessment)| assessment.availability.is_searchable()),
     );
     let matching = first_ranks
         .iter()
