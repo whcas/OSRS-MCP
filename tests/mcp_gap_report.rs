@@ -16,6 +16,7 @@ use osrs_mcp::gaps::commands::{ListRequest, list};
 use osrs_mcp::gaps::{GapReport, GapReportSetting, GapReportSource, StoredGap};
 use osrs_mcp::mcp::OsrsMcpServer;
 use osrs_mcp::wiki::commands::{ImportRequest, import};
+use osrs_mcp::wiki::queue_commands::{QueueTarget, ReadRequest, export_titles};
 use osrs_mcp::wiki::{LocalWikiSource, QueueWriteSetting};
 use rmcp::{
     ServiceExt,
@@ -31,17 +32,30 @@ type Client = RunningService<RoleClient, ()>;
 const TOOL: &str = "report_gap";
 const NAMESPACE: &str = "http://www.mediawiki.org/xml/export-0.11/";
 
+/// One page with an answer, a redirect whose target is not imported, and two
+/// redirects that loop.
 fn export_xml() -> String {
     let text = "The workshop opens at dawn.\n\n== Tools ==\nA hammer hangs by the door.";
+    let pages: [(u64, &str, Option<&str>, &str); 4] = [
+        (1, "Workshop", None, text),
+        (2, "Shed", Some("Garden shed"), "#REDIRECT [[Garden shed]]"),
+        (3, "Loop A", Some("Loop B"), "#REDIRECT [[Loop B]]"),
+        (4, "Loop B", Some("Loop A"), "#REDIRECT [[Loop A]]"),
+    ];
     let mut body = String::new();
-    let _ = write!(
-        body,
-        "<page><title>Workshop</title><ns>0</ns><id>1</id><revision><id>11</id>\
-         <timestamp>2026-03-04T05:06:07Z</timestamp><model>wikitext</model>\
-         <format>text/x-wiki</format><text bytes=\"{}\" xml:space=\"preserve\">{text}</text>\
-         </revision></page>",
-        text.len()
-    );
+    for (id, title, redirect, text) in pages {
+        let redirect = redirect.map_or_else(String::new, |target| {
+            format!("<redirect title=\"{target}\" />")
+        });
+        let _ = write!(
+            body,
+            "<page><title>{title}</title><ns>0</ns><id>{id}</id>{redirect}<revision>\
+             <id>1{id}</id><timestamp>2026-03-04T05:06:07Z</timestamp><model>wikitext</model>\
+             <format>text/x-wiki</format><text bytes=\"{}\" xml:space=\"preserve\">{text}</text>\
+             </revision></page>",
+            text.len()
+        );
+    }
     format!(
         "<mediawiki xmlns=\"{NAMESPACE}\" version=\"0.11\" xml:lang=\"en\">\
          <siteinfo><sitename>Example Wiki</sitename><dbname>examplewiki</dbname>\
@@ -57,6 +71,7 @@ struct Fixture {
     directory: TempDir,
     database: PathBuf,
     reports: PathBuf,
+    queue: PathBuf,
 }
 
 impl Fixture {
@@ -71,10 +86,12 @@ impl Fixture {
         })
         .expect("synthetic import");
         let reports = directory.path().join("gaps.sqlite");
+        let queue = directory.path().join("queue.sqlite");
         Self {
             directory,
             database,
             reports,
+            queue,
         }
     }
 
@@ -88,6 +105,36 @@ impl Fixture {
 
     fn wiki(&self) -> LocalWikiSource {
         LocalWikiSource::new(self.database.clone())
+    }
+
+    /// The Wiki source with the request queue configured and queue writes set
+    /// as given.
+    fn wiki_with_queue(&self, writes: QueueWriteSetting) -> LocalWikiSource {
+        self.wiki()
+            .with_queue(self.queue.clone())
+            .with_queue_writes(writes)
+    }
+
+    /// The titles the queue says to export, as the command line would print
+    /// them. Empty if there is no queue file.
+    fn outstanding(&self) -> Vec<String> {
+        if !self.queue.exists() {
+            return Vec::new();
+        }
+        let request = ReadRequest {
+            target: QueueTarget {
+                queue: self.queue.clone(),
+                corpus: osrs_mcp::wiki::commands::Corpus {
+                    database: self.database.clone(),
+                    site: None,
+                },
+            },
+        };
+        export_titles(&request)
+            .expect("queue readable")
+            .titles()
+            .map(|title| title.as_str().to_owned())
+            .collect()
     }
 
     fn stored(&self) -> Vec<StoredGap> {
@@ -255,7 +302,7 @@ async fn enabled_server_info_and_instructions_say_the_server_writes() {
         .expect("instructions");
     assert!(instructions.contains(TOOL), "{instructions}");
     assert!(
-        instructions.contains("at most once per gap"),
+        instructions.contains("at most once per task"),
         "{instructions}"
     );
     assert!(instructions.contains("keep answering"), "{instructions}");
@@ -589,4 +636,292 @@ async fn a_populated_unrelated_database_is_refused_and_left_byte_for_byte_alone(
     assert_eq!(failure(&result)["status"], "reports_not_current");
     assert_eq!(fs::read(&fixture.reports).unwrap(), before);
     shut_down(client, server).await;
+}
+
+// ---- missing pages ----
+
+fn missing_page(page: &str, task: &str) -> Value {
+    json!({"kind": "missing_page", "page": page, "task": task})
+}
+
+#[tokio::test]
+async fn a_confirmed_missing_page_goes_to_the_existing_queue_and_not_the_report_file() {
+    let fixture = Fixture::new();
+    let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
+    let (client, server) = connect(fixture.enabled(), wiki).await;
+
+    // The exact-title lookup says it is not imported, and carries the hint.
+    let lookup = call(&client, "wiki_page", json!({"title": "fairy_rings"})).await;
+    let missed = failure(&lookup);
+    assert_eq!(missed["status"], "page_not_imported");
+    assert!(missed["hint"].as_str().unwrap().contains("missing_page"));
+
+    let result = call(
+        &client,
+        TOOL,
+        missing_page("fairy_rings", "fast travel routes"),
+    )
+    .await;
+    let reported = success(&result);
+    assert_eq!(reported["status"], "ok");
+    assert_eq!(reported["kind"], "missing_page");
+    assert_eq!(reported["requested_page"], "Fairy rings");
+    assert_eq!(reported["source"]["site_name"], "Example Wiki");
+    assert!(reported.get("is_new").is_none());
+    assert!(reported.get("times_reported").is_none());
+
+    // The same queue, paste-ready titles and reasons as `request_wiki_pages`.
+    assert_eq!(fixture.outstanding(), ["Fairy rings"]);
+    let waiting = call(&client, "wiki_requests", json!({})).await;
+    let waiting = success(&waiting);
+    assert_eq!(waiting["paste_text"], "Fairy rings\n");
+    assert_eq!(
+        waiting["pages"][0]["reasons"],
+        json!(["reported by an agent: fast travel routes"])
+    );
+    assert!(!fixture.reports.exists(), "no gap report is written");
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn reporting_a_page_twice_merges_into_one_request_like_request_wiki_pages() {
+    let fixture = Fixture::new();
+    let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
+    let (client, server) = connect(fixture.enabled(), wiki).await;
+    call(&client, TOOL, missing_page("Fairy rings", "first reason")).await;
+    call(&client, TOOL, missing_page("fairy_rings", "second reason")).await;
+    assert_eq!(fixture.outstanding(), ["Fairy rings"]);
+    let waiting = call(&client, "wiki_requests", json!({})).await;
+    assert_eq!(
+        success(&waiting)["pages"][0]["reasons"],
+        json!([
+            "reported by an agent: first reason",
+            "reported by an agent: second reason"
+        ])
+    );
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn a_redirect_to_a_missing_page_requests_the_target_that_is_missing() {
+    let fixture = Fixture::new();
+    let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
+    let (client, server) = connect(fixture.enabled(), wiki).await;
+
+    let lookup = call(&client, "wiki_page", json!({"title": "Shed"})).await;
+    let missed = failure(&lookup);
+    assert_eq!(missed["status"], "redirect_target_not_imported");
+    assert_eq!(missed["missing_title"], "Garden shed");
+    assert!(missed["hint"].as_str().unwrap().contains("missing_title"));
+
+    let result = call(&client, TOOL, missing_page("Shed", "shed plans")).await;
+    assert_eq!(success(&result)["requested_page"], "Garden shed");
+    assert_eq!(fixture.outstanding(), ["Garden shed"]);
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn a_title_that_is_already_imported_is_refused_and_nothing_is_queued() {
+    let fixture = Fixture::new();
+    let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
+    let (client, server) = connect(fixture.enabled(), wiki).await;
+    let result = call(&client, TOOL, missing_page("workshop", "tools")).await;
+    assert_eq!(failure(&result)["status"], "page_already_imported");
+    assert_eq!(fixture.outstanding(), Vec::<String>::new());
+    assert!(
+        !fixture.queue.exists(),
+        "a refused request creates no queue"
+    );
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn a_redirect_loop_is_refused_with_the_wiki_page_failure() {
+    let fixture = Fixture::new();
+    let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
+    let (client, server) = connect(fixture.enabled(), wiki).await;
+    let result = call(&client, TOOL, missing_page("Loop A", "loops")).await;
+    assert_eq!(failure(&result)["status"], "redirect_unresolvable");
+    assert!(!fixture.queue.exists());
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn without_queue_writes_a_missing_page_is_refused_clearly_and_recorded_nowhere() {
+    let fixture = Fixture::new();
+    for wiki in [
+        fixture.wiki(),
+        fixture.wiki_with_queue(QueueWriteSetting::Off),
+    ] {
+        let (client, server) = connect(fixture.enabled(), wiki).await;
+        let result = call(&client, TOOL, missing_page("Fairy rings", "travel")).await;
+        let refused = failure(&result);
+        assert_eq!(refused["status"], "queue_writes_disabled");
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap()
+                .contains("Carry on answering")
+        );
+        shut_down(client, server).await;
+    }
+    assert!(!fixture.queue.exists());
+    assert!(
+        !fixture.reports.exists(),
+        "not recorded as a gap report either"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_page_needs_a_database_and_a_queue() {
+    let fixture = Fixture::new();
+    let no_database = LocalWikiSource::unconfigured()
+        .with_queue(fixture.queue.clone())
+        .with_queue_writes(QueueWriteSetting::On);
+    let (client, server) = connect(fixture.enabled(), no_database).await;
+    let result = call(&client, TOOL, missing_page("Fairy rings", "travel")).await;
+    assert_eq!(failure(&result)["status"], "not_configured");
+    shut_down(client, server).await;
+
+    let no_queue = fixture.wiki().with_queue_writes(QueueWriteSetting::On);
+    let (client, server) = connect(fixture.enabled(), no_queue).await;
+    let result = call(&client, TOOL, missing_page("Fairy rings", "travel")).await;
+    assert_eq!(failure(&result)["status"], "queue_not_configured");
+    shut_down(client, server).await;
+    assert!(!fixture.queue.exists());
+}
+
+#[tokio::test]
+async fn a_missing_page_needs_neither_the_report_file_path_nor_writes_to_it() {
+    let fixture = Fixture::new();
+    let source = GapReportSource::unconfigured().with_writes(GapReportSetting::On);
+    let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
+    let (client, server) = connect(source, wiki).await;
+    let result = call(&client, TOOL, missing_page("Fairy rings", "travel")).await;
+    assert_eq!(success(&result)["requested_page"], "Fairy rings");
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn a_missing_page_request_with_the_wrong_fields_or_a_bad_title_writes_nothing() {
+    let fixture = Fixture::new();
+    let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
+    let (client, server) = connect(fixture.enabled(), wiki).await;
+    let cases = [
+        ("no page", json!({"kind": "missing_page", "task": "t"})),
+        ("no task", json!({"kind": "missing_page", "page": "Bank"})),
+        (
+            "capability fields",
+            json!({"kind": "missing_page", "page": "Bank", "task": "t", "needed": "n"}),
+        ),
+        (
+            "a query",
+            json!({"kind": "missing_page", "page": "Bank", "task": "t", "query": "q"}),
+        ),
+        (
+            "an unusable title",
+            json!({"kind": "missing_page", "page": "Bank#Fees", "task": "t"}),
+        ),
+        (
+            "a control character",
+            json!({"kind": "missing_page", "page": "Bank", "task": "a\u{1b}b"}),
+        ),
+        (
+            "a site on another kind",
+            json!({"kind": "missing_capability", "task": "t", "needed": "n", "site": "Example Wiki"}),
+        ),
+    ];
+    for (name, arguments) in &cases {
+        let error = refused(&client, TOOL, arguments).await;
+        assert!(is_invalid_params(&error), "{name}: {error:?}");
+    }
+    assert!(!fixture.queue.exists());
+    assert!(!fixture.reports.exists());
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn a_long_multibyte_reason_is_cut_to_the_queue_limit_not_refused() {
+    let fixture = Fixture::new();
+    let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
+    let (client, server) = connect(fixture.enabled(), wiki).await;
+    let long = "é".repeat(200);
+    let result = call(&client, TOOL, missing_page("Fairy rings", &long)).await;
+    assert_eq!(success(&result)["status"], "ok");
+    shut_down(client, server).await;
+}
+
+// ---- the hint ----
+
+#[tokio::test]
+async fn the_hint_appears_only_when_a_missing_page_can_actually_be_reported() {
+    let fixture = Fixture::new();
+    let cases = [
+        // (gap reports, queue writes, expect a hint)
+        (fixture.enabled(), QueueWriteSetting::On, true),
+        (fixture.enabled(), QueueWriteSetting::Off, false),
+        (
+            fixture.source(GapReportSetting::Off),
+            QueueWriteSetting::On,
+            false,
+        ),
+        (
+            fixture.source(GapReportSetting::Off),
+            QueueWriteSetting::Off,
+            false,
+        ),
+    ];
+    for (gaps, writes, expected) in cases {
+        let (client, server) = connect(gaps, fixture.wiki_with_queue(writes)).await;
+        let lookup = call(&client, "wiki_page", json!({"title": "Not there"})).await;
+        let missed = failure(&lookup);
+        assert_eq!(missed["status"], "page_not_imported");
+        assert_eq!(missed.get("hint").is_some(), expected, "{writes:?}");
+        shut_down(client, server).await;
+    }
+}
+
+#[tokio::test]
+async fn the_hint_is_only_on_exact_title_misses() {
+    let fixture = Fixture::new();
+    let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
+    let (client, server) = connect(fixture.enabled(), wiki).await;
+
+    // A found page, a missing section and a keyword search with no hits carry
+    // no hint: none of them shows that an article is missing.
+    let found = call(&client, "wiki_page", json!({"title": "Workshop"})).await;
+    assert!(!success(&found).to_string().contains("hint"));
+    let section = call(
+        &client,
+        "wiki_page",
+        json!({"title": "Workshop", "section": {"section_path": ["No such section"]}}),
+    )
+    .await;
+    assert!(failure(&section).get("hint").is_none());
+    let search = call(&client, "wiki_search", json!({"query": "zzzzunknown"})).await;
+    assert_eq!(success(&search)["hits"], json!([]));
+    assert!(!success(&search).to_string().contains("hint"));
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn with_queue_writes_the_instructions_name_the_missing_page_kind() {
+    let fixture = Fixture::new();
+    for (writes, expected) in [
+        (QueueWriteSetting::On, true),
+        (QueueWriteSetting::Off, false),
+    ] {
+        let (client, server) = connect(fixture.enabled(), fixture.wiki_with_queue(writes)).await;
+        let instructions = client
+            .peer_info()
+            .and_then(|info| info.instructions.clone())
+            .expect("instructions");
+        assert_eq!(
+            instructions.contains("missing_page"),
+            expected,
+            "{writes:?}"
+        );
+        assert!(instructions.contains("not evidence"), "{instructions}");
+        shut_down(client, server).await;
+    }
 }

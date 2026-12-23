@@ -105,6 +105,13 @@ pub enum WikiFailureStatus {
     /// `request_wiki_pages` was refused by the queue's rules (a title or the
     /// reason is not allowed, or the queue is full). Nothing was recorded.
     RequestRefused,
+    /// `report_gap` was asked to request a missing page but the person has not
+    /// enabled queue writes, so the server may not add to the request queue.
+    /// Nothing was recorded.
+    QueueWritesDisabled,
+    /// `report_gap` was asked to request a page whose title leads to an
+    /// imported page, so nothing is missing. Nothing was recorded.
+    PageAlreadyImported,
 }
 
 /// A failed Wiki tool call, sent as the text of an error result.
@@ -119,6 +126,10 @@ pub struct WikiFailure {
     /// exported, so it can be requested. Untrusted, cut to 200 characters.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub missing_title: Option<String>,
+    /// For a title that is not imported, only when the server can record a
+    /// missing page: what to do if the answer had to come from elsewhere.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 impl WikiFailure {
@@ -127,7 +138,13 @@ impl WikiFailure {
             status,
             message: message.to_owned(),
             missing_title: None,
+            hint: None,
         }
+    }
+
+    pub(super) fn with_hint(mut self, hint: &str) -> Self {
+        self.hint = Some(hint.to_owned());
+        self
     }
 
     pub(super) fn with_missing_title(mut self, title: &str) -> Self {

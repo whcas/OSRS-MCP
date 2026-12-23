@@ -171,14 +171,16 @@ impl RequestWikiPagesInput {
 }
 
 /// Writes the queue off the async runtime.
-async fn blocking(request: AddRequest) -> Result<Result<QueueChange, WikiFailure>, ErrorData> {
+pub(super) async fn blocking(
+    request: AddRequest,
+) -> Result<Result<QueueChange, WikiFailure>, ErrorData> {
     tokio::task::spawn_blocking(move || queue_commands::add(&request))
         .await
         .map(|result| result.map_err(|error| add_failure(&error)))
         .map_err(|_| ErrorData::internal_error("the queue write task failed", None))
 }
 
-fn queue_unavailable() -> WikiFailure {
+pub(super) fn queue_unavailable() -> WikiFailure {
     WikiFailure::new(
         WikiFailureStatus::QueueNotConfigured,
         "No request queue is configured. Set OSRS_MCP_WIKI_QUEUE to the queue file this tool \
@@ -186,7 +188,7 @@ fn queue_unavailable() -> WikiFailure {
     )
 }
 
-fn add_failure(error: &QueueCommandError) -> WikiFailure {
+pub(super) fn add_failure(error: &QueueCommandError) -> WikiFailure {
     match error {
         QueueCommandError::Corpus(error) => WikiFailure::from(error),
         QueueCommandError::Rejected(error)
