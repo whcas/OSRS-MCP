@@ -2,20 +2,22 @@
 //!
 //! This module is a thin transport layer. It holds no domain logic; tools
 //! translate library values into protocol responses. All tools are advisory and
-//! read-only, except `request_wiki_pages`: it adds to the local request queue,
-//! exists only when the person enabled queue writes, and `server_info` names it.
+//! read-only, except two that each write one local file and exist only when the
+//! person enabled them, with `server_info` naming them: `request_wiki_pages`
+//! adds to the Wiki request queue and `report_gap` records a gap report.
 //!
 //! Each tool family lives in its own submodule with its own router, and
 //! [`OsrsMcpServer::new`] combines them. Adding a family is one module plus one
 //! `+` in `new`, which keeps unrelated tool changes from conflicting. A tool
-//! that writes is not in that list: [`OsrsMcpServer::with_wiki_source`] adds it
-//! only when the source allows it.
+//! that writes is not in that list: [`OsrsMcpServer::with_wiki_source`] and
+//! [`OsrsMcpServer::with_gap_source`] add theirs only when the source allows it.
 
 mod character;
 mod combat_achievements;
 mod containers;
 mod diaries;
 mod export_output;
+mod gap_report;
 mod info;
 mod market;
 mod market_data;
@@ -42,6 +44,7 @@ use rmcp::{
 };
 
 use crate::build_info;
+use crate::gaps::GapReportSource;
 use crate::market::{ClientConfig, ConfigError, HardcoreClient};
 use crate::runelite::{DataSyncSource, LocalExportSource};
 use crate::wiki::LocalWikiSource;
@@ -63,6 +66,7 @@ pub use diaries::{
 pub use export_output::{
     ExportFailure, ExportedAtOutput, FailureStatus, ObservationTime, UnreadableReason,
 };
+pub use gap_report::{GapFailure, GapFailureStatus, GapKindInput, GapOk, GapReported};
 pub use quests::{QuestCounts, QuestOutput, QuestStateOutput, QuestStatus, QuestWarningOutput};
 pub use wiki::{
     ChunkKindOutput, CitationOutput, ExcerptsOutput, LicenceOutput, LossOutput, WikiFailure,
@@ -96,6 +100,12 @@ const QUEUE_WRITE_INSTRUCTIONS: &str = " `request_wiki_pages` is enabled: it add
 local queue and nothing else. It exports, fetches and imports nothing, and a person still \
 exports the pages by hand. Use it only for pages the person wants.";
 
+/// Added to the instructions when `report_gap` is enabled.
+const GAP_REPORT_INSTRUCTIONS: &str = " `report_gap` is enabled: it records a short note in a \
+local file for the person to review and nothing else. Use it only after you fell back to another \
+source and know what this server was missing, at most once per gap in a task, with no names, \
+account details or quoted chat, and keep answering the person whether it succeeds or fails.";
+
 /// The OSRS MCP server.
 #[derive(Debug, Clone)]
 pub struct OsrsMcpServer {
@@ -104,6 +114,7 @@ pub struct OsrsMcpServer {
     export_source: LocalExportSource,
     data_sync_source: DataSyncSource,
     wiki_source: LocalWikiSource,
+    gap_source: GapReportSource,
 }
 
 impl OsrsMcpServer {
@@ -141,6 +152,7 @@ impl OsrsMcpServer {
             export_source: LocalExportSource::unconfigured(),
             data_sync_source: DataSyncSource::unconfigured(),
             wiki_source: LocalWikiSource::unconfigured(),
+            gap_source: GapReportSource::unconfigured(),
         }
     }
 
@@ -172,21 +184,39 @@ impl OsrsMcpServer {
         self
     }
 
-    /// Names of the registered tools that change local data. Read from the
-    /// router, so `server_info` reports what discovery lists.
-    fn write_tools(&self) -> Vec<String> {
-        let name = wiki_request_pages::TOOL_NAME;
-        if self.tool_router.has_route(name) {
-            vec![name.to_owned()]
-        } else {
-            Vec::new()
+    /// Sets where gap reports are kept, and whether the server also offers
+    /// `report_gap`, the tool that writes them. The tool is registered only if
+    /// `source` allows reports, so a server without the setting does not list
+    /// it and cannot be asked to run it.
+    #[must_use]
+    pub fn with_gap_source(mut self, source: GapReportSource) -> Self {
+        self.tool_router.remove_route(gap_report::TOOL_NAME);
+        if source.writes().allows_reports() {
+            self.tool_router.merge(Self::gap_report_router());
         }
+        self.gap_source = source;
+        self
+    }
+
+    /// Names of the registered tools that change local data, sorted. Read from
+    /// the router, so `server_info` reports what discovery lists.
+    fn write_tools(&self) -> Vec<String> {
+        let mut names: Vec<String> = [wiki_request_pages::TOOL_NAME, gap_report::TOOL_NAME]
+            .into_iter()
+            .filter(|name| self.tool_router.has_route(name))
+            .map(str::to_owned)
+            .collect();
+        names.sort();
+        names
     }
 
     fn instructions(&self) -> String {
         let mut instructions = INSTRUCTIONS.to_owned();
         if self.tool_router.has_route(wiki_request_pages::TOOL_NAME) {
             instructions.push_str(QUEUE_WRITE_INSTRUCTIONS);
+        }
+        if self.tool_router.has_route(gap_report::TOOL_NAME) {
+            instructions.push_str(GAP_REPORT_INSTRUCTIONS);
         }
         instructions
     }
@@ -230,7 +260,8 @@ pub async fn serve_stdio() -> Result<(), ServeError> {
         .map_err(|error| ServeError::Configuration(Box::new(error)))?
         .with_export_source(LocalExportSource::from_env())
         .with_data_sync_source(DataSyncSource::from_env())
-        .with_wiki_source(LocalWikiSource::from_env());
+        .with_wiki_source(LocalWikiSource::from_env())
+        .with_gap_source(GapReportSource::from_env());
     serve(server, rmcp::transport::stdio()).await
 }
 
