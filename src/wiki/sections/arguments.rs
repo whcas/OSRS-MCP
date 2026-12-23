@@ -5,8 +5,8 @@
 //! an infobox can still hold sentences the author wrote as `|name = value`
 //! arguments, which a reader and a text search see as written. What the
 //! template would render from them is never produced here. Only a named
-//! argument whose own words, outside nested templates, form a few sentences'
-//! worth of text counts; positional arguments are names, titles and numbers
+//! argument whose own words, outside nested templates, reach a short
+//! sentence's length counts; positional arguments are names, titles and numbers
 //! that a template looks up, so they never do.
 //!
 //! The answer is a property of the text, not of what a judgement needs: it says
@@ -15,9 +15,11 @@
 use super::scan::{self, Literal};
 
 /// Fewest words a named argument must hold to count as text. Shorter values
-/// are names, dates, quantities and flags such as `Copper ore` or
-/// `25 November 2026`.
-const MIN_WORDS: usize = 4;
+/// are names, file names, dates, quantities and flags such as `Copper ore`,
+/// `the Moons of Peril` or `25 November 2026`. Four words already admit
+/// name-like arguments on a real snapshot; five is a judgement call, not a
+/// measured optimum.
+const MIN_WORDS: usize = 5;
 
 /// The longest parameter name accepted. A longer span before an `=` is prose
 /// that happens to contain one.
@@ -205,6 +207,7 @@ mod tests {
             "{{StoreLine|name=Copper ore|stock=100|restock=200}}",
             "{{Subject changes|date = 25 November 2026|update = Quest Week}}",
             "{{Infobox|image=[[File:Axe.png|thumb]]|weight=2.2 kg}}",
+            "{{Combat list|Moons of Peril|mobname=the Moons of Peril}}",
         ] {
             assert!(!has_argument_prose(text), "{text:?}");
         }
@@ -239,7 +242,7 @@ mod tests {
             "{{Box|see = [[Martin the Master Gardener|Martin]]}}"
         ));
         assert!(has_argument_prose(
-            "{{Box|see = [[Martin the Master Gardener]]}}"
+            "{{Box|see = [[Martin the Master Gardener of Draynor Village]]}}"
         ));
     }
 

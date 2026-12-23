@@ -168,7 +168,7 @@ For each judgement, the scorer assigns one state against the corpus under test:
 | `page_missing` | Neither the page nor a redirect to it was imported |
 | `section_missing` | The page was imported but the section path was not found, for example because of a renamed heading or a different revision |
 | `template_only` | The section exists, but its substance sits in unexpanded templates or dynamically generated tables that are not searchable text |
-| `template_arguments` | The section is only template calls, but a named argument holds at least four words of its own text outside nested templates (see [Template arguments](#template-arguments)). Scored as available; reported apart so the credit stays visible |
+| `template_arguments` | The section is only template calls, but a named argument holds at least five words of its own text outside nested templates (see [Template arguments](#template-arguments)). Scored as available; reported apart so the credit stays visible |
 | `unknown` | Availability cannot be determined (for example, the corpus carries no record of what was requested) |
 
 Rules:
@@ -200,8 +200,10 @@ Rankings and corpora below are invented to show the counting rules.
 
 An infobox such as `{{Quest details|requirements = ...}}` is a template call, yet its named arguments can hold sentences that search sees as written. The scorer separates two cases by looking at the chunk text, with no template expansion and no dataset change:
 
-- **Readable argument (`template_arguments`).** Some named `|name = value` argument has at least four words of its own text. Words inside nested templates do not count (a `{{SCP|Farming|49}}` is not a word), a link counts by its label, and comments do not count. The section is scored as available, and a hit on it can satisfy the judgement.
+- **Readable argument (`template_arguments`).** Some named `|name = value` argument has at least five words of its own text. Words inside nested templates do not count (a `{{SCP|Farming|49}}` is not a word), a link counts by its label, and comments do not count. The section is scored as available, and a hit on it can satisfy the judgement.
 - **Bare call (`template_only`).** Every other template-only section: positional arguments (page names, titles, numbers that a template looks up), short named values such as names, dates and quantities, and calls with no arguments. These are unchanged: they stay in the end-to-end denominator and cannot be credited.
+
+The threshold of five words is a judgement call: on a real 334-page snapshot four words already admitted name-like arguments (a `mobname` of four words, sound-file names), while higher thresholds start removing note-like arguments. Changelog templates (`Subject changes`) with long `change` text count as readable at every threshold; excluding them would be a policy decision, not a threshold one.
 
 A section takes the most readable content of its own chunks and its subsections' chunks. The check is a property of the text, not of a particular judgement: it says that some argument is readable, not that it holds the fact a query needs. A judged infobox that has a readable argument about something else is credited all the same, and a fact that only the rendered template shows (a generated table, another page's text) is never found by this rule. A dataset-level evidence marker would tie credit to a specific fact; that would be a format change and is not made here.
 

@@ -257,7 +257,7 @@ pub enum ChunkKind {
 ///
 /// This is a property of the written text, not of what the templates render,
 /// and not a judgement that a particular fact is present: it holds when some
-/// named argument has at least four words of its own text, outside nested
+/// named argument has at least five words of its own text, outside nested
 /// templates. Positional arguments, short names, dates and quantities never
 /// count.
 #[must_use]
