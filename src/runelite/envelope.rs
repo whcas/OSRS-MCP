@@ -1,6 +1,7 @@
 //! The top-level structure that container, quest and diary exports share: a
 //! size-bounded JSON object carrying `exported_at` and an optional
-//! `plugin_version`.
+//! `plugin_version`. OSRS Data Sync files share the bounded object and the
+//! timestamp rules, under the field name `updated`.
 //!
 //! Each parser keeps its own public error type. [`EnvelopeError`] is the part
 //! of those errors that does not depend on the dataset, and each parser
@@ -72,13 +73,7 @@ pub(super) fn required<'a>(
 /// Reads `exported_at` (required) and `plugin_version` (optional; absent and
 /// `null` are the same). `exported_at` is checked first.
 pub(super) fn read_envelope(fields: &Fields) -> Result<Envelope, EnvelopeError> {
-    let exported_at = required(fields, "exported_at")?
-        .as_str()
-        .filter(|text| text.len() <= MAX_ENVELOPE_TEXT_BYTES)
-        .and_then(ExportedAt::parse)
-        .ok_or(EnvelopeError::InvalidField {
-            field: "exported_at",
-        })?;
+    let exported_at = read_timestamp(fields, "exported_at")?;
     let plugin_version = match fields.get("plugin_version") {
         None | Some(Value::Null) => None,
         Some(Value::String(text)) if text.len() <= MAX_ENVELOPE_TEXT_BYTES => Some(text.clone()),
@@ -92,4 +87,17 @@ pub(super) fn read_envelope(fields: &Fields) -> Result<Envelope, EnvelopeError> 
         exported_at,
         plugin_version,
     })
+}
+
+/// Reads the required timestamp field `field`, which is `exported_at` in
+/// Character Exporter files and `updated` in OSRS Data Sync files.
+pub(super) fn read_timestamp(
+    fields: &Fields,
+    field: &'static str,
+) -> Result<ExportedAt, EnvelopeError> {
+    required(fields, field)?
+        .as_str()
+        .filter(|text| text.len() <= MAX_ENVELOPE_TEXT_BYTES)
+        .and_then(ExportedAt::parse)
+        .ok_or(EnvelopeError::InvalidField { field })
 }

@@ -40,6 +40,17 @@ impl DiaryTier {
             _ => None,
         }
     }
+
+    /// The tier for a key as OSRS Data Sync capitalises it, such as `Easy`.
+    pub(super) fn from_data_sync_key(key: &str) -> Option<Self> {
+        match key {
+            "Easy" => Some(Self::Easy),
+            "Medium" => Some(Self::Medium),
+            "Hard" => Some(Self::Hard),
+            "Elite" => Some(Self::Elite),
+            _ => None,
+        }
+    }
 }
 
 /// One named task observation.

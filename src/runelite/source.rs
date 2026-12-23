@@ -1,11 +1,14 @@
-//! Reading Character Exporter files from a user-configured local directory.
+//! Reading Character Exporter and OSRS Data Sync files from user-configured
+//! local directories.
 //!
 //! This is the only place in the `runelite` module that touches the file
-//! system. It reads fixed file names from one configured directory, each with
-//! its own byte limit, and hands the bytes to the matching parser. Callers
-//! cannot supply a path, and nothing here discovers, scans, watches or caches.
-//! Each read is independent: files are written separately, so results from
-//! different calls are separate observations, never one consistent snapshot.
+//! system. [`LocalExportSource`] reads fixed Character Exporter file names from
+//! one configured directory and [`DataSyncSource`] reads `progress.json` from
+//! another, each file with its own byte limit, and hands the bytes to the
+//! matching parser. Callers cannot supply a path, and nothing here discovers,
+//! scans, watches or caches. Each read is independent: files are written
+//! separately, so results from different calls are separate observations,
+//! never one consistent snapshot.
 //!
 //! Errors and `Debug` output never contain the configured path or any file
 //! content: both are personal. See `docs/research/runelite-export-formats.md`
@@ -21,9 +24,10 @@ use thiserror::Error;
 
 use super::{
     CharacterExport, CharacterParseError, ContainerKind, ContainerParseError, ContainerSnapshot,
-    DiaryParseError, DiaryProgress, MAX_CONTAINER_EXPORT_BYTES, MAX_DIARY_EXPORT_BYTES,
+    DataSyncDiaries, DataSyncParseError, DiaryParseError, DiaryProgress,
+    MAX_CONTAINER_EXPORT_BYTES, MAX_DATA_SYNC_PROGRESS_BYTES, MAX_DIARY_EXPORT_BYTES,
     MAX_QUEST_EXPORT_BYTES, QuestParseError, QuestProgress, parse_character_export,
-    parse_container_export, parse_diary_export, parse_quest_export,
+    parse_container_export, parse_data_sync_diaries, parse_diary_export, parse_quest_export,
 };
 
 /// Environment variable naming the account's Character Exporter directory,
@@ -47,6 +51,13 @@ pub const QUEST_FILE_NAME: &str = "quests.json";
 
 /// Diary progress file.
 pub const DIARY_FILE_NAME: &str = "diaries.json";
+
+/// Environment variable naming the account's OSRS Data Sync directory, the
+/// one that contains `progress.json`.
+pub const DATA_SYNC_DIR_VAR: &str = "OSRS_MCP_DATA_SYNC_DIR";
+
+/// The only file read from the OSRS Data Sync directory.
+pub const DATA_SYNC_PROGRESS_FILE_NAME: &str = "progress.json";
 
 /// The only file this module reads for `kind`.
 #[must_use]
@@ -215,6 +226,100 @@ impl LocalExportSource {
     }
 }
 
+/// Where OSRS Data Sync's `progress.json` is read from, if anywhere.
+///
+/// The plugin writes `<RuneLite dir>/plugin-data/osrsdatasync/<player
+/// name>/progress.json`. The configured directory is that account folder.
+/// Nothing infers anything from its name, and no other file in it is opened.
+#[derive(Clone)]
+pub struct DataSyncSource {
+    directory: Option<PathBuf>,
+}
+
+/// Prints only whether a directory is configured: the path holds the player's
+/// name.
+impl fmt::Debug for DataSyncSource {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DataSyncSource")
+            .field("configured", &self.directory.is_some())
+            .finish()
+    }
+}
+
+impl DataSyncSource {
+    /// A source that reads from `directory`. The path is not checked until a
+    /// read, so an invalid path does not stop the server from starting.
+    #[must_use]
+    pub const fn new(directory: PathBuf) -> Self {
+        Self {
+            directory: Some(directory),
+        }
+    }
+
+    /// A source with nothing configured: every read reports
+    /// [`ExportReadError::NotConfigured`].
+    #[must_use]
+    pub const fn unconfigured() -> Self {
+        Self { directory: None }
+    }
+
+    /// Builds the source from the value of [`DATA_SYNC_DIR_VAR`]. An unset or
+    /// empty value means not configured.
+    fn from_env_value(value: Option<OsString>) -> Self {
+        match value {
+            Some(path) if !path.is_empty() => Self::new(PathBuf::from(path)),
+            _ => Self::unconfigured(),
+        }
+    }
+
+    /// Builds the source from the process environment ([`DATA_SYNC_DIR_VAR`]).
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self::from_env_value(std::env::var_os(DATA_SYNC_DIR_VAR))
+    }
+
+    /// Whether a directory is configured. It says nothing about whether the
+    /// directory or the file exists.
+    #[must_use]
+    pub const fn is_configured(&self) -> bool {
+        self.directory.is_some()
+    }
+
+    /// Reads and parses the diary datasets of `progress.json`.
+    ///
+    /// Reads and failures behave as for [`LocalExportSource::read_character`],
+    /// with the limit [`MAX_DATA_SYNC_PROGRESS_BYTES`]. A missing file is
+    /// [`ExportReadError::FileNotFound`]; it never means that no diary task
+    /// is done. The file is written atomically, so a transient parse error is
+    /// not expected.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExportReadError`] if nothing is configured, the file cannot
+    /// be read within the limit, or its content is not a valid export.
+    pub fn read_diaries(&self) -> Result<DataSyncDiaries, ExportReadError> {
+        self.read_parsed(parse_data_sync_diaries)
+    }
+
+    fn read_parsed<T>(
+        &self,
+        parse: impl FnOnce(&[u8]) -> Result<T, DataSyncParseError>,
+    ) -> Result<T, ExportReadError> {
+        let directory = self
+            .directory
+            .as_deref()
+            .ok_or(ExportReadError::NotConfigured)?;
+        let limit = u64::try_from(MAX_DATA_SYNC_PROGRESS_BYTES).unwrap_or(u64::MAX);
+        let bytes = read_bounded(
+            &directory.join(DATA_SYNC_PROGRESS_FILE_NAME),
+            directory,
+            limit,
+        )?;
+        parse(&bytes).map_err(|error| ExportReadError::Parse(ParseFailure::from(error)))
+    }
+}
+
 /// The container parser's byte limit as the reader's unit.
 fn container_limit() -> u64 {
     u64::try_from(MAX_CONTAINER_EXPORT_BYTES).unwrap_or(u64::MAX)
@@ -236,7 +341,7 @@ fn diary_limit() -> u64 {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ExportReadError {
     /// No export directory is configured.
-    #[error("no RuneLite export directory is configured")]
+    #[error("no export directory is configured")]
     NotConfigured,
     /// The configured directory does not exist or is not a directory.
     #[error("the configured export directory does not exist or is not a directory")]
@@ -292,6 +397,9 @@ pub enum ParseFailure {
     /// `diaries.json` was rejected.
     #[error(transparent)]
     Diary(#[from] DiaryParseError),
+    /// OSRS Data Sync's `progress.json` was rejected.
+    #[error(transparent)]
+    DataSync(#[from] DataSyncParseError),
 }
 
 impl ParseFailure {
@@ -303,6 +411,7 @@ impl ParseFailure {
             Self::Container(error) => error.is_transient(),
             Self::Quest(error) => error.is_transient(),
             Self::Diary(error) => error.is_transient(),
+            Self::DataSync(error) => error.is_transient(),
         }
     }
 }
@@ -1004,5 +1113,122 @@ mod tests {
 
         assert!(!message.contains("private-marker"), "{message}");
         assert!(!message.contains(&directory_name), "{message}");
+    }
+
+    const SYNTHETIC_PROGRESS: &[u8] =
+        include_bytes!("../../tests/fixtures/data_sync/progress.synthetic.json");
+
+    fn data_sync_for(dir: &TempDir) -> DataSyncSource {
+        DataSyncSource::new(dir.path().to_path_buf())
+    }
+
+    fn write_progress(dir: &TempDir, content: &[u8]) {
+        fs::write(dir.path().join(DATA_SYNC_PROGRESS_FILE_NAME), content).unwrap();
+    }
+
+    #[test]
+    fn an_unset_or_empty_data_sync_variable_means_not_configured() {
+        for value in [None, Some(OsString::new())] {
+            let source = DataSyncSource::from_env_value(value);
+            assert!(!source.is_configured());
+            assert_eq!(source.read_diaries(), Err(ExportReadError::NotConfigured));
+        }
+    }
+
+    #[test]
+    fn a_non_empty_data_sync_variable_names_the_directory_to_read() {
+        let dir = new_dir();
+        write_progress(&dir, SYNTHETIC_PROGRESS);
+
+        let source = DataSyncSource::from_env_value(Some(dir.path().as_os_str().to_owned()));
+
+        assert!(source.is_configured());
+        assert!(source.read_diaries().is_ok());
+    }
+
+    #[test]
+    fn data_sync_debug_output_does_not_contain_the_path() {
+        let source = DataSyncSource::new(PathBuf::from("private-player-name"));
+        let text = format!("{source:?}");
+        assert!(!text.contains("private-player-name"), "{text}");
+        assert!(text.contains("configured: true"), "{text}");
+    }
+
+    #[test]
+    fn progress_is_read_and_parsed_from_the_fixed_file_only() {
+        let dir = new_dir();
+        fs::write(dir.path().join(DIARY_FILE_NAME), SYNTHETIC_PROGRESS).unwrap();
+        assert_eq!(
+            data_sync_for(&dir).read_diaries(),
+            Err(ExportReadError::FileNotFound)
+        );
+
+        write_progress(&dir, SYNTHETIC_PROGRESS);
+
+        assert_eq!(
+            data_sync_for(&dir).read_diaries().unwrap(),
+            parse_data_sync_diaries(SYNTHETIC_PROGRESS).unwrap()
+        );
+    }
+
+    #[test]
+    fn data_sync_directory_and_file_problems_are_classified() {
+        let dir = new_dir();
+        let missing = DataSyncSource::new(dir.path().join("does-not-exist"));
+        assert_eq!(
+            missing.read_diaries(),
+            Err(ExportReadError::DirectoryUnavailable)
+        );
+
+        fs::create_dir(dir.path().join(DATA_SYNC_PROGRESS_FILE_NAME)).unwrap();
+        assert_eq!(
+            data_sync_for(&dir).read_diaries(),
+            Err(ExportReadError::NotARegularFile)
+        );
+    }
+
+    #[test]
+    fn a_progress_file_over_the_limit_is_rejected_unparsed_and_at_the_limit_is_read() {
+        let dir = new_dir();
+        let limit = MAX_DATA_SYNC_PROGRESS_BYTES;
+        write_progress(&dir, &vec![b' '; limit + 1]);
+        assert_eq!(
+            data_sync_for(&dir).read_diaries(),
+            Err(ExportReadError::TooLarge {
+                limit: u64::try_from(limit).unwrap()
+            })
+        );
+
+        let mut content = SYNTHETIC_PROGRESS.to_vec();
+        content.resize(limit, b' ');
+        write_progress(&dir, &content);
+        assert!(data_sync_for(&dir).read_diaries().is_ok());
+    }
+
+    #[test]
+    fn data_sync_parse_errors_do_not_contain_the_path_or_file_content() {
+        let dir = new_dir();
+        write_progress(&dir, b"{\"private-marker\": 1");
+        let directory_name = dir
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+
+        let error = data_sync_for(&dir).read_diaries().unwrap_err();
+        let message = format!("{error:?} {error}");
+
+        assert!(error.is_transient());
+        assert!(!message.contains("private-marker"), "{message}");
+        assert!(!message.contains(&directory_name), "{message}");
+
+        write_progress(&dir, b"this is not json");
+        assert_eq!(
+            data_sync_for(&dir).read_diaries(),
+            Err(ExportReadError::Parse(
+                DataSyncParseError::InvalidJson.into()
+            ))
+        );
     }
 }

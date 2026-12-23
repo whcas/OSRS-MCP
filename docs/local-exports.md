@@ -19,6 +19,20 @@ Set one optional environment variable in the MCP client's server configuration:
 
 `osrs-mcp serve` reads the variable at startup and passes it to the `character_summary` tool (below). In an MCP client configuration it goes in the server's `env`, for example `"env": { "OSRS_MCP_RUNELITE_EXPORT_DIR": "<your exporter folder>" }`.
 
+### OSRS Data Sync (optional)
+
+The [OSRS Data Sync](https://github.com/slappingpikachu/osrs-data-sync) plugin is a second, independent source. Character Exporter 0.6.0 looks up combat achievement completion by position in a fixed task list and can report wrong Karamja diary tiers; OSRS Data Sync writes game task IDs and per-task flags. This server reads **only its `progress.json`**, and currently only for `diary_status`.
+
+| Variable | Meaning |
+| --- | --- |
+| `OSRS_MCP_DATA_SYNC_DIR` | Absolute path of **one account's** OSRS Data Sync folder, the directory that contains `progress.json` |
+
+- The plugin writes `<RuneLite dir>/plugin-data/osrsdatasync/<player name>/progress.json`. Point the variable at the `<player name>` folder. The server never lists accounts or infers anything from the folder name, and the path is never logged or returned.
+- It is independent of `OSRS_MCP_RUNELITE_EXPORT_DIR`; either, both or neither may be set. Unset or empty means not configured.
+- Only the fixed file name `progress.json` is read, read-only, at most `MAX_DATA_SYNC_PROGRESS_BYTES` (1 MiB). The same rules apply as for the Character Exporter: regular files only, no cache, every call reads the file again.
+- Only the datasets a tool needs are parsed, and each has its own parser, so a problem in one dataset does not affect a tool that reads another. The account name (`player`), quests, skills and everything else are never read, returned or logged. Bank, inventory, equipment, collection log, quests and skills keep their existing sources.
+- The file has one `updated` timestamp, which the plugin sets each time it writes the file. It is reported like `exported_at`, described as the last write. The plugin writes atomically, so a half-written file is not expected, though a premature end is still reported as retryable.
+
 ## What is read, and limits
 
 - Only the fixed file names `character.json`, `bank.json`, `inventory.json`, `equipment.json`, `quests.json` and `diaries.json`. Callers cannot pass a path, and no other file in the directory is opened.
@@ -113,13 +127,21 @@ Read-only, no input. Reads `inventory.json` on each call and returns the same ro
 
 ## The `diary_status` tool
 
-Read-only. Reads `diaries.json` on each call. Input (all optional): `area` (exact area name, ignoring case), `tier` (`easy`, `medium`, `hard` or `elite`), `include_tasks` (default false; **allowed only together with `area`**), `offset` (matching areas to skip, default 0) and `limit` (1 to 64, default 25). There is no path or file input.
+Read-only. Reads `diaries.json` (Character Exporter) or `progress.json` (OSRS Data Sync, see above) on each call. Input (all optional): `source` (`character_exporter` or `osrs_data_sync`; the default is `osrs_data_sync` when `OSRS_MCP_DATA_SYNC_DIR` is set and `character_exporter` otherwise, and the response's `source` says which file was read), `area` (exact area name, ignoring case), `tier` (`easy`, `medium`, `hard` or `elite`), `include_tasks` (default false; **allowed only together with `area`**), `offset` (matching areas to skip, default 0) and `limit` (1 to 64, default 25). There is no path or file input.
 
 For each recorded tier the exporter supplies three observations that are **independent and often disagree**, so they are reported side by side and never reconciled:
 
 - `flagged_complete`: the exporter's tier completion flag.
 - `tasks_done`: the exporter's count of done tasks.
 - `tasks_listed` and `tasks_listed_complete`: how many named tasks the file lists for the tier and how many of those carry a complete flag. Both are `null` when the file has no task list for the tier (unrecorded, not zero). The task names and flags (`tasks`) are returned only with `include_tasks`.
+
+**OSRS Data Sync** supplies a tier flag and, in `diaryTasks`, one unnamed flag per task in the order of the Wiki's task tables:
+
+- `flagged_complete`: the tier flag. For Karamja's Easy, Medium and Hard tiers the plugin derives it from the individual task flags, because the game's own completion variable is set before every task is done; for every other tier it is the game's tier-complete variable.
+- `tasks_done` is `null`: there is no separate count.
+- `tasks_listed` and `tasks_listed_complete` count the task flags and those that are set, and are `null` when the file has no flags for the tier. An incomplete tier with some tasks done is reported as incomplete with, for example, 2 of 4 flags set.
+- **Individual task flags and task names are not returned.** Their order has not been verified against a task catalogue in this repository, so a flag's position must not be read as a particular task; counts do not depend on the order. `tasks` stays `null` even with `include_tasks`.
+- Warnings are `complete_with_incomplete_task`, `incomplete_with_all_tasks_done` and `unknown_tier`.
 
 None of these is an authoritative statement that a diary is complete. `warnings` name the disagreements the parser found, using the area name instead of a position: `task_count_mismatch`, `complete_with_incomplete_task`, `unknown_tier` (a tier name this server does not recognise is omitted) and `summary_mismatch` (the file's own summary contradicts its observations). Warnings never change the observations.
 
@@ -130,3 +152,15 @@ None of these is an authoritative statement that a diary is complete. `warnings`
 - The same timing fields as the other account tools; the file is **not** guaranteed consistent with any other export file. No account name, world, session id, path or raw JSON.
 
 Failures use the same fixed statuses as `character_summary`, with messages naming `diaries.json`.
+
+### Smoke test for OSRS Data Sync diaries
+
+Automated tests use only synthetic data. To check the real thing on your own machine, once per plugin update:
+
+1. Set `OSRS_MCP_DATA_SYNC_DIR` to your account's OSRS Data Sync folder and start the server.
+2. In RuneLite, open the OSRS Data Sync panel and select **Export**, so `progress.json` reflects the game now.
+3. Call `diary_status` with `{"source": "osrs_data_sync"}` and check `source` is `osrs_data_sync` and `exported_at` is recent.
+4. Open each region's Achievement Diary journal in the game. For every tier, `flagged_complete` should match whether the tier is complete, including **Karamja**. For a tier that is not complete, `tasks_listed_complete` should equal the number of tasks the journal shows as done.
+5. Call it again with `{"source": "character_exporter"}` to compare with the old source, if both are configured.
+
+Do not paste results into an issue without checking them first: they contain no account name or path, but the diary state is still account data.

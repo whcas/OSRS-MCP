@@ -1,0 +1,18 @@
+{
+  "updated": "2026-11-03T18:04:12.345Z",
+  "player": "Synthetic Player",
+  "questPoints": 0,
+  "quests": {"Example Quest": 2},
+  "diaries": {
+    "Example Region": {"Easy": true, "Medium": false},
+    "Karamja": {"Easy": true, "Medium": false, "Hard": false, "Elite": false}
+  },
+  "diaryTasks": {
+    "Example Region": {"Easy": "111", "Medium": "100"},
+    "Karamja": {"Easy": "11111", "Medium": "1010", "Hard": "0000", "Elite": "0"}
+  },
+  "ca": [],
+  "totalLevel": 0,
+  "totalXp": 0,
+  "skills": {}
+}
