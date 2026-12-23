@@ -19,8 +19,11 @@ pub const EXCERPTS_ENV: &str = "OSRS_MCP_WIKI_EXCERPTS";
 /// leave it off.
 pub const QUEUE_WRITES_ENV: &str = "OSRS_MCP_WIKI_QUEUE_WRITES";
 
-/// Whether a variable's value is one of the accepted true spellings.
-fn is_enabled(value: Option<&OsStr>) -> bool {
+/// Whether an environment variable's value is one of the accepted true
+/// spellings: `1`, `true`, `on` or `yes`, in any case, ignoring surrounding
+/// space. Every opt-in setting of the MCP server is read this way.
+#[must_use]
+pub fn is_enabled(value: Option<&OsStr>) -> bool {
     value
         .and_then(OsStr::to_str)
         .map(str::trim)

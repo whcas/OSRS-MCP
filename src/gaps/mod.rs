@@ -7,7 +7,8 @@
 //!   ([`GapReport`]).
 //! - `store`: the reports' own `SQLite` file, with counts and triage state
 //!   ([`GapStore`], ADR-0007).
-//! - `commands`: the operations behind `osrs-mcp gaps`.
+//! - `commands`: the operations behind `osrs-mcp gaps` and the MCP tool.
+//! - `source`: where the file is and whether the MCP server may write it.
 //!
 //! Nothing here contacts a site, files an issue or changes the Wiki database
 //! or the request queue. A page that is simply not imported is not a gap
@@ -15,10 +16,12 @@
 
 pub mod commands;
 mod report;
+mod source;
 mod store;
 
 pub use report::{
     GapError, GapField, GapKind, GapReport, GapText, MAX_TEXT_CHARS, MAX_TOOL_NAME_CHARS,
     MAX_TOOLS, MissingCapability, RetrievalProblem, ToolName,
 };
+pub use source::{GAP_REPORT_WRITES_ENV, GapReportSetting, GapReportSource};
 pub use store::{GapId, GapStatus, GapStore, GapStoreError, MAX_OPEN_REPORTS, Recorded, StoredGap};
