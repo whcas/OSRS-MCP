@@ -5,16 +5,18 @@
 //! keyword search, maps the hits onto the dataset's canonical titles and hands
 //! both to the pure scorer. Aggregation and reporting live in `summary`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
-use super::scorer::{self, CorpusTitle, Hit, QueryScore, ScoringTier, SectionContent};
+use super::scorer::{
+    self, CorpusTitle, Hit, QueryScore, ReadableArguments, ScoringTier, SectionContent,
+};
 use super::{Dataset, Query};
 use crate::wiki::{
     ChunkKind, InvalidSearch, MAX_RESULTS, PageId, Resolution, SearchHit, SearchQuery, SourceId,
-    Store, StoreError, StoredChunk, has_argument_prose,
+    Store, StoreError, StoredChunk, readable_arguments,
 };
 
 /// Rank cutoffs reported next to the run's own `k`, where they fit within it.
@@ -99,6 +101,7 @@ struct ObservedPage {
     id: PageId,
     revision: u64,
     sections: BTreeMap<String, SectionContent>,
+    readable_arguments: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// What the corpus holds for one dataset title.
@@ -218,6 +221,22 @@ impl CorpusObservations {
                 _ => None,
             })
             .collect();
+        let argument_maps: BTreeMap<&str, ReadableArguments<'_>> = self
+            .titles
+            .iter()
+            .filter_map(|(title, observation)| match observation {
+                Observation::Present(page) => Some((
+                    title.as_str(),
+                    page.readable_arguments
+                        .iter()
+                        .map(|(path, names)| {
+                            (path.as_str(), names.iter().map(String::as_str).collect())
+                        })
+                        .collect(),
+                )),
+                _ => None,
+            })
+            .collect();
         let corpus = self
             .titles
             .iter()
@@ -226,6 +245,7 @@ impl CorpusObservations {
                     Observation::Present(page) => CorpusTitle::Present {
                         revision: Some(page.revision),
                         sections: &section_maps[title.as_str()],
+                        readable_arguments: &argument_maps[title.as_str()],
                     },
                     Observation::Missing => CorpusTitle::Missing,
                     Observation::RedirectTargetMissing(target) => {
@@ -259,6 +279,7 @@ fn observe_title(
                 id: page.id,
                 revision: page.revision.get(),
                 sections: section_contents(&chunks),
+                readable_arguments: section_arguments(&chunks),
             }))
         }
         Resolution::Absent => Some(Observation::Missing),
@@ -283,20 +304,28 @@ fn title_outcome(resolution: Resolution, canonical: Option<PageId>) -> TitleOutc
     }
 }
 
-/// The content status of every section path that has chunks, and of every
-/// ancestor of one: a parent whose text lives in its subsections is still a
-/// section a hit can fall under. A section has the most readable content of any
-/// chunk at or beneath it: prose, then readable template arguments, then bare
-/// template calls. The lead, the text before the first heading, is the empty
-/// path; it has no ancestors and no descendants.
+/// The section paths a chunk belongs to: its own and every ancestor's, since a
+/// parent whose text lives in its subsections is still a section a hit can fall
+/// under. The lead, the text before the first heading, is the empty path; it has
+/// no ancestors and no descendants.
+fn section_paths(chunk: &StoredChunk) -> impl Iterator<Item = String> + '_ {
+    let lead = chunk.section_path.is_empty().then(String::new);
+    let ancestors = (1..=chunk.section_path.len())
+        .map(|depth| chunk.section_path[..depth].join(SECTION_SEPARATOR));
+    lead.into_iter().chain(ancestors)
+}
+
+/// The content status of every section path that has chunks. A section has the
+/// most readable content of any chunk at or beneath it: prose, then bare
+/// template calls.
 fn section_contents(chunks: &[StoredChunk]) -> BTreeMap<String, SectionContent> {
     let mut contents: BTreeMap<String, SectionContent> = BTreeMap::new();
     for chunk in chunks {
-        let content = chunk_content(chunk);
-        let lead = chunk.section_path.is_empty().then(String::new);
-        let ancestors = (1..=chunk.section_path.len())
-            .map(|depth| chunk.section_path[..depth].join(SECTION_SEPARATOR));
-        for path in lead.into_iter().chain(ancestors) {
+        let content = match chunk.kind {
+            ChunkKind::Prose => SectionContent::Usable,
+            ChunkKind::TemplateOnly => SectionContent::TemplateOnly,
+        };
+        for path in section_paths(chunk) {
             let entry = contents.entry(path).or_insert(content);
             *entry = (*entry).max(content);
         }
@@ -304,14 +333,27 @@ fn section_contents(chunks: &[StoredChunk]) -> BTreeMap<String, SectionContent> 
     contents
 }
 
-fn chunk_content(chunk: &StoredChunk) -> SectionContent {
-    match chunk.kind {
-        ChunkKind::Prose => SectionContent::Usable,
-        ChunkKind::TemplateOnly if has_argument_prose(&chunk.text) => {
-            SectionContent::TemplateArguments
+/// The readable named template arguments at or beneath each section path that
+/// has template-only chunks. Only the chunks that are bare template calls
+/// contribute: prose already makes its section usable.
+fn section_arguments(chunks: &[StoredChunk]) -> BTreeMap<String, BTreeSet<String>> {
+    let mut arguments: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for chunk in chunks
+        .iter()
+        .filter(|chunk| chunk.kind == ChunkKind::TemplateOnly)
+    {
+        let names = readable_arguments(&chunk.text);
+        if names.is_empty() {
+            continue;
         }
-        ChunkKind::TemplateOnly => SectionContent::TemplateOnly,
+        for path in section_paths(chunk) {
+            arguments
+                .entry(path)
+                .or_default()
+                .extend(names.iter().cloned());
+        }
     }
+    arguments
 }
 
 /// One result in rank order, mapped onto the dataset's titles.
@@ -437,7 +479,7 @@ impl EvaluationRun {
     /// for a redirect whose target was not imported, that target.
     #[must_use]
     pub fn missing_pages(&self, dataset: &Dataset) -> Vec<String> {
-        let mut titles = std::collections::BTreeSet::new();
+        let mut titles = BTreeSet::new();
         for (query, run) in dataset.queries().iter().zip(&self.queries) {
             let Some(score) = run.scores.last().map(|entry| &entry.score) else {
                 continue;
@@ -844,28 +886,35 @@ mod tests {
         run(&corpus.store, &corpus.source, &dataset, config(10)).unwrap()
     }
 
-    /// A page of three template-only sections, each judged by one query:
-    /// `q001` an infobox whose named argument holds a sentence, `q002` a
-    /// template whose only argument is a title, `q003` a row of short values.
-    /// A fourth query judges a parent whose only text is such an infobox in a
-    /// subsection.
+    /// A page of template-only sections judged by six queries:
+    /// - `q001` the infobox's readable `description`, which it names;
+    /// - `q002` a template whose only argument is a title;
+    /// - `q003` a row of short values;
+    /// - `q004` a parent whose only text is a named, readable argument in a
+    ///   subsection;
+    /// - `q005` the infobox's `reward`, which is a nested template's output;
+    /// - `q006` the same infobox without naming an argument.
     fn template_run() -> (Dataset, EvaluationRun) {
         let corpus = corpus(&[Page(
             1,
             "Workshop",
             7,
             None,
-            "== Details ==\n{{Quest details|description = Ask the foreman at the main door|length = Medium}}\n\
+            "== Details ==\n{{Quest details|description = Ask the foreman at the main door|reward = {{Quest reward table|Workshop}}}}\n\
              == Hours ==\n{{Opening hours|Weekdays and weekend mornings}}\n\
              == Stock ==\n{{StoreLine|name=Nails|stock=100}}\n\
              == Parent ==\n=== Child ===\n{{Quest details|description = Ask the clerk at the front desk}}",
         )]);
-        let judged = |id: &str, text: &str, section: &str| {
+        let judged = |id: &str, text: &str, section: &str, argument: Option<&str>| {
+            let mut judgement = json!({"page": "Workshop", "section": section, "grade": 2});
+            if let Some(argument) = argument {
+                judgement["argument"] = json!(argument);
+            }
             json!({
                 "id": id, "category": "lookup", "mode": "mode_independent", "query": text,
                 "intent": "Exercise template arguments", "references": "verified",
                 "relevance": "reviewed", "tags": [],
-                "judgements": [{"page": "Workshop", "section": section, "grade": 2}],
+                "judgements": [judgement],
                 "notes": null
             })
         };
@@ -882,10 +931,12 @@ mod tests {
                        "observed_sections": ["Details", "Hours", "Stock", "Parent", "Parent > Child"],
                        "note": null}],
             "queries": [
-                judged("q001", "foreman", "Details"),
-                judged("q002", "weekdays", "Hours"),
-                judged("q003", "nails", "Stock"),
-                judged("q004", "clerk", "Parent")
+                judged("q001", "foreman", "Details", Some("description")),
+                judged("q002", "weekdays", "Hours", Some("title")),
+                judged("q003", "nails", "Stock", None),
+                judged("q004", "clerk", "Parent", Some("description")),
+                judged("q005", "reward table", "Details", Some("reward")),
+                judged("q006", "main door", "Details", None)
             ],
             "retired_query_ids": []
         });
@@ -895,7 +946,7 @@ mod tests {
     }
 
     #[test]
-    fn readable_template_arguments_are_credited_and_bare_template_calls_are_not() {
+    fn only_the_template_argument_a_judgement_names_is_credited() {
         let (_, run) = template_run();
         let availability = |id: &str| at(query(&run, id), 10).assessments[0].availability;
         assert_eq!(availability("q001"), Availability::TemplateArguments);
@@ -904,13 +955,37 @@ mod tests {
         assert_eq!(
             availability("q004"),
             Availability::TemplateArguments,
-            "a parent takes the best content of its subsections"
+            "a parent takes the arguments of its subsections"
         );
+        assert_eq!(
+            availability("q005"),
+            Availability::TemplateOnly,
+            "a generated reward needs template expansion"
+        );
+        assert_eq!(
+            availability("q006"),
+            Availability::TemplateOnly,
+            "readable text elsewhere in the section is not the judged evidence"
+        );
+    }
+
+    #[test]
+    fn a_hit_on_a_template_only_section_scores_only_when_its_evidence_is_literal() {
+        let (_, run) = template_run();
+        let reward = query(&run, "q005");
+        assert_eq!(
+            reward.hits[0].section(),
+            Some("Details"),
+            "search finds the section by the nested template's name"
+        );
+        let missed = at(reward, 10).section.unwrap();
+        assert_eq!(missed.end_to_end.matched, 0);
+        assert!(missed.conditional.is_none());
 
         let found = at(query(&run, "q001"), 10).section.unwrap();
         assert_eq!(found.end_to_end.matched, 1);
         assert!(found.conditional.is_some());
-        for id in ["q002", "q003"] {
+        for id in ["q002", "q003", "q006"] {
             let missed = at(query(&run, id), 10).section.unwrap();
             assert_eq!(missed.end_to_end.matched, 0, "{id}");
             assert!(missed.conditional.is_none(), "{id}");
@@ -925,10 +1000,10 @@ mod tests {
             .into_iter()
             .find(|entry| entry.group == Group::Overall)
             .unwrap();
-        assert_eq!(overall.coverage.judgements, 4);
+        assert_eq!(overall.coverage.judgements, 6);
         assert_eq!(overall.coverage.available, 0);
         assert_eq!(overall.coverage.template_arguments, 2);
-        assert_eq!(overall.coverage.template_only, 2);
+        assert_eq!(overall.coverage.template_only, 4);
     }
 
     #[test]

@@ -1,16 +1,19 @@
-//! Tells whether a chunk of template calls carries readable text in its named
-//! arguments.
+//! Finds the named arguments of template calls that hold readable text.
 //!
 //! A [`ChunkKind::TemplateOnly`](super::ChunkKind::TemplateOnly) chunk such as
 //! an infobox can still hold sentences the author wrote as `|name = value`
 //! arguments, which a reader and a text search see as written. What the
 //! template would render from them is never produced here. Only a named
 //! argument whose own words, outside nested templates, reach a short
-//! sentence's length counts; positional arguments are names, titles and numbers
-//! that a template looks up, so they never do.
+//! sentence's length is readable; positional arguments are names, titles and
+//! numbers that a template looks up, so they never are. A bare URL or file name
+//! is metadata, not prose, however many words it spells.
 //!
-//! The answer is a property of the text, not of what a judgement needs: it says
-//! that some argument is readable, not that it holds a particular fact.
+//! The answer is a property of the text, not of what a judgement needs: it
+//! names the arguments that are readable and leaves it to the caller to ask for
+//! the one that holds a particular fact.
+
+use std::collections::BTreeSet;
 
 use super::scan::{self, Literal};
 
@@ -25,16 +28,23 @@ const MIN_WORDS: usize = 5;
 /// that happens to contain one.
 const MAX_NAME_BYTES: usize = 40;
 
-/// Whether any top-level template call in `text` has a named argument with at
-/// least [`MIN_WORDS`] words of its own text.
-pub(super) fn has_argument_prose(text: &str) -> bool {
-    call_bodies(text).into_iter().any(|body| {
-        split_top_level(body, b'|')
-            .into_iter()
-            .skip(1)
-            .filter_map(named_value)
-            .any(|value| word_count(value) >= MIN_WORDS)
-    })
+/// File extensions that mark a value as a file name. Media and documents an
+/// infobox points at; a sentence does not end in one.
+const FILE_EXTENSIONS: [&str; 10] = [
+    "png", "jpg", "jpeg", "gif", "svg", "webp", "ogg", "mp3", "wav", "pdf",
+];
+
+/// The names of the named arguments, across every top-level template call in
+/// `text`, that hold at least [`MIN_WORDS`] words of readable text. A name that
+/// appears more than once is listed if any of its values is readable.
+pub(super) fn readable_arguments(text: &str) -> BTreeSet<String> {
+    call_bodies(text)
+        .into_iter()
+        .flat_map(|body| split_top_level(body, b'|').into_iter().skip(1))
+        .filter_map(named_argument)
+        .filter(|(_, value)| is_readable(value))
+        .map(|(name, _)| name.to_owned())
+        .collect()
 }
 
 /// The text between the braces of every outermost `{{...}}` call, in order.
@@ -105,14 +115,39 @@ fn split_top_level(text: &str, separator: u8) -> Vec<&str> {
     parts
 }
 
-/// The value of a `name = value` argument, or `None` for a positional one.
-/// The value is everything after the first top-level `=`, which may hold more.
-fn named_value(argument: &str) -> Option<&str> {
+/// The name and value of a `name = value` argument, or `None` for a
+/// positional one. The value is everything after the first top-level `=`,
+/// which may hold more.
+fn named_argument(argument: &str) -> Option<(&str, &str)> {
     let name = split_top_level(argument, b'=').into_iter().next()?;
     let value = argument.get(name.len() + 1..)?;
     let name = name.trim();
     let is_name = !name.is_empty() && name.len() <= MAX_NAME_BYTES && !name.contains('\n');
-    is_name.then_some(value)
+    is_name.then_some((name, value))
+}
+
+/// Whether the value reads as text: enough visible words, and not a URL or a
+/// file name that only spells them.
+fn is_readable(value: &str) -> bool {
+    !is_metadata(value) && word_count(value) >= MIN_WORDS
+}
+
+/// A bare URL or file name: one unbroken token, so a sentence that merely
+/// mentions one is not caught.
+fn is_metadata(value: &str) -> bool {
+    let value = value.trim();
+    let is_url = ["http://", "https://", "//"]
+        .iter()
+        .any(|scheme| value.starts_with(scheme))
+        && !value.contains(char::is_whitespace);
+    let is_file_name = value.rsplit_once('.').is_some_and(|(stem, extension)| {
+        !stem.is_empty()
+            && !value.contains('\n')
+            && FILE_EXTENSIONS
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+    });
+    is_url || is_file_name
 }
 
 /// How many words of the value are visible text: nested templates and comments
@@ -193,6 +228,14 @@ fn push_visible(text: &mut String, rest: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn has_argument_prose(text: &str) -> bool {
+        !readable_arguments(text).is_empty()
+    }
+
+    fn names(text: &str) -> Vec<String> {
+        readable_arguments(text).into_iter().collect()
+    }
 
     #[test]
     fn a_named_argument_with_sentences_counts() {
@@ -307,5 +350,42 @@ mod tests {
     fn scanning_a_large_hostile_text_stays_linear_enough() {
         let text = format!("{{{{A|b={}}}}}", "[[".repeat(5_000));
         assert!(!has_argument_prose(&text));
+    }
+
+    #[test]
+    fn the_readable_arguments_are_named_apart_from_the_unreadable_ones() {
+        let text = "{{Infobox quest\n|name = Fairytale II\n\
+                    |description = Help to cure the queen of the fairies\n\
+                    |reward = {{Quest reward table|Workshop}}\n\
+                    |requirements = Level 40 Farming and level 57 Thieving needed\n}}";
+        assert_eq!(names(text), ["description", "requirements"]);
+    }
+
+    #[test]
+    fn a_name_is_listed_once_when_any_call_holds_readable_text_in_it() {
+        let text = "{{A|note = short}}{{B|note = this second note is a full sentence}}";
+        assert_eq!(names(text), ["note"]);
+    }
+
+    #[test]
+    fn a_bare_url_or_file_name_is_metadata_however_many_words_it_spells() {
+        for text in [
+            "{{Box|link=https://oldschool.runescape.wiki/w/Fairytale_II}}",
+            "{{Box|link=//oldschool.runescape.wiki/w/Fairytale_II_Cure_a_Queen}}",
+            "{{Box|image=Fairytale II quest reward interface screenshot.png}}",
+            "{{Box|sound=Fairy ring teleport sound effect example.OGG}}",
+        ] {
+            assert!(!has_argument_prose(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_sentence_that_mentions_a_url_or_file_name_is_still_text() {
+        for text in [
+            "{{Box|note = Open https://oldschool.runescape.wiki/w/Fairytale_II for the walkthrough}}",
+            "{{Box|note = The picture Fairytale II interface screenshot.png shows the rewards}}",
+        ] {
+            assert!(has_argument_prose(text), "{text:?}");
+        }
     }
 }

@@ -14,15 +14,16 @@ const ESSENTIAL: u8 = 2;
 /// subsections is the greatest of its parts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SectionContent {
-    /// The section's substance is unavailable without template expansion.
+    /// The section's substance is unavailable without template expansion,
+    /// except for the named arguments the corpus reports as readable.
     TemplateOnly,
-    /// The section is only template calls, but a named argument holds readable
-    /// text that search sees as written. Scored as available, and reported
-    /// apart so the credit stays visible.
-    TemplateArguments,
     /// The section contains usable searchable text.
     Usable,
 }
+
+/// Names of the readable template arguments of each section path, for the
+/// sections that are only template calls.
+pub type ReadableArguments<'a> = BTreeMap<&'a str, BTreeSet<&'a str>>;
 
 /// What the corpus reports for a dataset title.
 #[derive(Clone, Copy)]
@@ -33,6 +34,8 @@ pub enum CorpusTitle<'a> {
         revision: Option<u64>,
         /// Section paths present on the page.
         sections: &'a BTreeMap<&'a str, SectionContent>,
+        /// Named template arguments whose text reads as written, by section.
+        readable_arguments: &'a ReadableArguments<'a>,
     },
     /// The title was checked and no page or redirect was recorded.
     Missing,
@@ -43,7 +46,9 @@ pub enum CorpusTitle<'a> {
 impl fmt::Debug for CorpusTitle<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Present { revision, sections } => formatter
+            Self::Present {
+                revision, sections, ..
+            } => formatter
                 .debug_struct("Present")
                 .field("revision", revision)
                 .field("section_count", &sections.len())
@@ -85,9 +90,10 @@ pub enum Availability {
     SectionMissing,
     /// The page is present and the section requires template expansion.
     TemplateOnly,
-    /// The section is template calls whose named arguments hold the readable
-    /// text. Everything the corpus has for it is searchable, so scoring treats
-    /// it as available; only the report tells it apart.
+    /// The section is only template calls, but the argument the judgement
+    /// names holds readable text that search sees as written. Scoring treats
+    /// it as available; only the report tells it apart. Generated text, such as
+    /// a nested template's output, is not covered.
     TemplateArguments,
     /// The corpus has no observation for this title.
     Unknown,
@@ -276,8 +282,12 @@ fn assess(
     observation: Option<CorpusTitle<'_>>,
 ) -> Assessment {
     let (availability, observed_revision) = match observation {
-        Some(CorpusTitle::Present { revision, sections }) => (
-            section_availability(judgement.section.as_deref(), sections),
+        Some(CorpusTitle::Present {
+            revision,
+            sections,
+            readable_arguments,
+        }) => (
+            section_availability(judgement, sections, readable_arguments),
             revision,
         ),
         Some(CorpusTitle::Missing) => (Availability::PageMissing, None),
@@ -296,18 +306,38 @@ fn assess(
 }
 
 fn section_availability(
-    path: Option<&str>,
+    judgement: &Judgement,
     sections: &BTreeMap<&str, SectionContent>,
+    readable_arguments: &ReadableArguments<'_>,
 ) -> Availability {
-    let Some(path) = path else {
+    let Some(path) = judgement.section.as_deref() else {
         return Availability::Available;
     };
     match sections.get(path) {
         Some(SectionContent::Usable) => Availability::Available,
+        Some(SectionContent::TemplateOnly)
+            if names_readable_argument(judgement, path, readable_arguments) =>
+        {
+            Availability::TemplateArguments
+        }
         Some(SectionContent::TemplateOnly) => Availability::TemplateOnly,
-        Some(SectionContent::TemplateArguments) => Availability::TemplateArguments,
         None => Availability::SectionMissing,
     }
+}
+
+/// A template-only section holds the judged evidence only when the judgement
+/// names an argument and that argument reads as written. Readable text in some
+/// other argument says nothing about the fact the judgement asks for.
+fn names_readable_argument(
+    judgement: &Judgement,
+    path: &str,
+    readable_arguments: &ReadableArguments<'_>,
+) -> bool {
+    judgement.argument.as_deref().is_some_and(|argument| {
+        readable_arguments
+            .get(path)
+            .is_some_and(|names| names.contains(argument))
+    })
 }
 
 fn score_pages(
@@ -530,6 +560,8 @@ mod tests {
         Dataset::parse(&data.to_string()).unwrap()
     }
 
+    static NO_ARGUMENTS: ReadableArguments<'static> = BTreeMap::new();
+
     const fn hit(page: &'static str, section: Option<&'static str>) -> Hit<'static> {
         Hit { page, section }
     }
@@ -555,6 +587,7 @@ mod tests {
                 CorpusTitle::Present {
                     revision: Some(7),
                     sections: &sections,
+                    readable_arguments: &NO_ARGUMENTS,
                 },
             ),
             ("Storehouse", CorpusTitle::Missing),
@@ -598,6 +631,7 @@ mod tests {
                 CorpusTitle::Present {
                     revision: Some(8),
                     sections: &sections,
+                    readable_arguments: &NO_ARGUMENTS,
                 },
             ),
             (
@@ -649,6 +683,7 @@ mod tests {
                 CorpusTitle::Present {
                     revision: Some(9),
                     sections: &sections,
+                    readable_arguments: &NO_ARGUMENTS,
                 },
             ),
             ("Storehouse", CorpusTitle::Missing),
@@ -692,6 +727,7 @@ mod tests {
             CorpusTitle::Present {
                 revision: Some(7),
                 sections: &sections,
+                readable_arguments: &NO_ARGUMENTS,
             },
         )]);
         let hits = [hit("Workshop", None), hit("Workshop", Some("Tools"))];

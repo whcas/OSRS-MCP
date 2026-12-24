@@ -35,7 +35,7 @@ pub use export::{
 pub use model::{ExportedHash, ImportedPage, PageId, PageTitle, RevisionId, SourceField, SourceId};
 pub use sections::{
     Chunk, ChunkKind, InvalidLimits, Loss, PrepareError, PrepareLimits, PreparedPage, Section,
-    SectionId, SectionPath, has_argument_prose, prepare,
+    SectionId, SectionPath, prepare, readable_arguments,
 };
 pub use source::{
     EXCERPTS_ENV, ExcerptSetting, LocalWikiSource, QUEUE_WRITES_ENV, QueueWriteSetting, is_enabled,

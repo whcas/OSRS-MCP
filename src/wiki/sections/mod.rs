@@ -51,7 +51,7 @@ mod references;
 mod scan;
 mod structure;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::ops::Range;
@@ -252,17 +252,17 @@ pub enum ChunkKind {
     TemplateOnly,
 }
 
-/// Whether template calls in `text` carry readable sentences in their named
-/// arguments, as `|description = ...` in an infobox does.
+/// The names of the named arguments of template calls in `text` that carry
+/// readable sentences, as `|description = ...` in an infobox does.
 ///
 /// This is a property of the written text, not of what the templates render,
-/// and not a judgement that a particular fact is present: it holds when some
-/// named argument has at least five words of its own text, outside nested
-/// templates. Positional arguments, short names, dates and quantities never
-/// count.
+/// and not a judgement that a particular fact is present: an argument is
+/// listed when it has at least five words of its own text, outside nested
+/// templates. Positional arguments, short names, dates, quantities, bare URLs
+/// and file names never are.
 #[must_use]
-pub fn has_argument_prose(text: &str) -> bool {
-    arguments::has_argument_prose(text)
+pub fn readable_arguments(text: &str) -> BTreeSet<String> {
+    arguments::readable_arguments(text)
 }
 
 /// A bounded retrieval unit: verbatim wikitext from one section.
