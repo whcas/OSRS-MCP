@@ -67,5 +67,6 @@
 
 - Check the issue's acceptance criteria and keep unrelated changes out.
 - Authors and reviewers should assess whether the PR can be meaningfully reviewed as a coherent change. Explain unusually broad changes and propose a split when it would materially improve reviewability; do not require retrospective splitting merely to satisfy a size preference.
-- Summarise what changed, why, test evidence, assumptions and remaining limitations.
+- Use the PR template to explain what the maintainer should decide, where to look and what evidence supports the change. Flag changes to public behaviour, data or migrations, permissions, and other decisions that need closer maintainer review.
+- The coordinator refreshes the PR description after verification and independent review. Record the reviewed commit, what the reviewer checked, how findings were addressed, and any outstanding verification or decisions. Have substantive changes made after review independently re-reviewed before handing the PR to the maintainer.
 - Human review is required before merge, even if automated checks and AI review pass.
