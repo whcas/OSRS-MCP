@@ -28,8 +28,8 @@ use super::OsrsMcpServer;
 use super::export_output::bounded_name_to;
 use crate::wiki::commands::{self, CommandError, SearchReport, SearchRequest, StatusReport};
 use crate::wiki::{
-    ChunkKind, ExcerptSetting, InvalidSearch, Loss, PageId, RevisionId, RevisionTimestamp,
-    SearchHit, SearchQuery, SourceId, SourceStats, StoreError,
+    ChunkKind, ExcerptSetting, InvalidSearch, Loss, MatchMode, PageId, RevisionId,
+    RevisionTimestamp, SearchHit, SearchQuery, SourceId, SourceStats, StoreError,
 };
 
 /// Hits returned when `limit` is not given.
@@ -105,6 +105,13 @@ pub enum WikiFailureStatus {
     /// `request_wiki_pages` was refused by the queue's rules (a title or the
     /// reason is not allowed, or the queue is full). Nothing was recorded.
     RequestRefused,
+    /// `report_gap` was asked to request a missing page but the person has not
+    /// enabled queue writes, so the server may not add to the request queue.
+    /// Nothing was recorded.
+    QueueWritesDisabled,
+    /// `report_gap` was asked to request a page whose title leads to an
+    /// imported page, so nothing is missing. Nothing was recorded.
+    PageAlreadyImported,
 }
 
 /// A failed Wiki tool call, sent as the text of an error result.
@@ -119,6 +126,10 @@ pub struct WikiFailure {
     /// exported, so it can be requested. Untrusted, cut to 200 characters.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub missing_title: Option<String>,
+    /// For a title that is not imported, only when the server can record a
+    /// missing page: what to do if the answer had to come from elsewhere.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 impl WikiFailure {
@@ -127,7 +138,13 @@ impl WikiFailure {
             status,
             message: message.to_owned(),
             missing_title: None,
+            hint: None,
         }
+    }
+
+    pub(super) fn with_hint(mut self, hint: &str) -> Self {
+        self.hint = Some(hint.to_owned());
+        self
     }
 
     pub(super) fn with_missing_title(mut self, title: &str) -> Self {
@@ -187,14 +204,66 @@ impl From<&CommandError> for WikiFailure {
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
 struct WikiSearchInput {
-    /// The words to search for. Every word must match; operators and
-    /// punctuation are searched as text. At most 16 words and 256 bytes.
+    /// The words to search for. Operators and punctuation are searched as
+    /// text. At most 16 words and 512 bytes.
     query: String,
+    /// How the words combine: `all_words` (the default) needs every word in a
+    /// chunk; `any_word` needs at least one, ranks chunks with more or rarer
+    /// words first, and keeps words such as "without" in the query.
+    match_mode: Option<WikiMatchMode>,
     /// Most hits to return, 1 to 10. Defaults to 5.
     limit: Option<u32>,
     /// The site name of the source to search, as `wiki_status` lists it. Only
     /// needed when the database holds more than one source.
     site: Option<String>,
+}
+
+/// How the words of a `wiki_search` query combine.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+pub enum WikiMatchMode {
+    /// Every word must match.
+    #[default]
+    AllWords,
+    /// At least one word must match.
+    AnyWord,
+}
+
+impl From<WikiMatchMode> for MatchMode {
+    fn from(mode: WikiMatchMode) -> Self {
+        match mode {
+            WikiMatchMode::AllWords => Self::AllWords,
+            WikiMatchMode::AnyWord => Self::AnyWord,
+        }
+    }
+}
+
+impl From<MatchMode> for WikiMatchMode {
+    fn from(mode: MatchMode) -> Self {
+        match mode {
+            MatchMode::AllWords => Self::AllWords,
+            MatchMode::AnyWord => Self::AnyWord,
+        }
+    }
+}
+
+impl WikiMatchMode {
+    /// The rule in words, as `match_rule` states it. Both rules search the
+    /// same columns and rank with the same unweighted `bm25`.
+    const fn rule(self) -> &'static str {
+        match self {
+            Self::AllWords => {
+                "Every word must match, in any order and any column (title, section path \
+                 or wikitext). Words are literal text."
+            }
+            Self::AnyWord => {
+                "At least one word must match, in any column (title, section path or \
+                 wikitext); every word of the query is kept, and chunks with more of the \
+                 words, or rarer ones, rank first. Words are literal text."
+            }
+        }
+    }
 }
 
 /// Always `ok`; failures are error results instead.
@@ -371,7 +440,9 @@ pub struct WikiSearch {
     pub licence: LicenceOutput,
     /// The source searched.
     pub source: WikiSourceOutput,
-    /// How words are matched.
+    /// The match mode that was applied.
+    pub match_mode: WikiMatchMode,
+    /// How words are matched, in words.
     pub match_rule: String,
     /// The hit limit applied.
     pub limit: usize,
@@ -379,6 +450,10 @@ pub struct WikiSearch {
     pub hits: Vec<WikiHitOutput>,
     /// True if the number of hits equals the limit, so more may match.
     pub may_have_more: bool,
+    /// Present only when the server can record a retrieval problem: when to do
+    /// so. Fixed text that does not depend on the hits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 /// What one source holds.
@@ -452,8 +527,11 @@ impl OsrsMcpServer {
     #[tool(
         name = "wiki_search",
         description = "Keyword search over the local Wiki database built from manually exported \
-                       pages. Every word must match (words are literal; operators and \
-                       punctuation are searched as text), best matches first, at most 10. Each \
+                       pages. By default every word must match; with match_mode \
+                       `any_word` at least one must, which can recover passages that omit a \
+                       word such as \"without\" or when no chunk has every word. Words are \
+                       literal (operators and punctuation are searched as text), best matches \
+                       first, at most 10. Each \
                        hit is one chunk of wikitext (not rendered) from one section, with its \
                        page title, section path and occurrence (which select that section in \
                        wiki_page), a bounded excerpt, and a citation with page id, revision id, \
@@ -486,9 +564,12 @@ impl OsrsMcpServer {
             return into_wiki_result::<WikiSearch>(Err(WikiFailure::not_configured()));
         };
         let limit = query.limit();
+        let match_mode = query.mode().into();
         let excerpts = self.wiki_source.excerpts();
         let outcome = blocking(move || commands::search(&SearchRequest { corpus, query })).await?;
-        into_wiki_result(outcome.map(|report| search_output(&report, limit, excerpts)))
+        into_wiki_result(outcome.map(|report| {
+            self.with_retrieval_hint(search_output(&report, limit, match_mode, excerpts))
+        }))
     }
 }
 
@@ -508,7 +589,8 @@ impl WikiSearchInput {
         {
             return Err(format!("site must be at most {MAX_SITE_CHARS} characters"));
         }
-        let query = SearchQuery::new(&self.query, limit).map_err(search_message)?;
+        let mode = self.match_mode.unwrap_or_default().into();
+        let query = SearchQuery::with_mode(&self.query, limit, mode).map_err(search_message)?;
         Ok((query, self.site))
     }
 }
@@ -586,7 +668,12 @@ fn source_status(source: &SourceId, stats: &SourceStats) -> WikiSourceStatus {
     }
 }
 
-fn search_output(report: &SearchReport, limit: usize, excerpts: ExcerptSetting) -> WikiSearch {
+fn search_output(
+    report: &SearchReport,
+    limit: usize,
+    match_mode: WikiMatchMode,
+    excerpts: ExcerptSetting,
+) -> WikiSearch {
     WikiSearch {
         status: WikiOk::Ok,
         content_notice: CONTENT_NOTICE.to_owned(),
@@ -594,9 +681,8 @@ fn search_output(report: &SearchReport, limit: usize, excerpts: ExcerptSetting) 
         excerpts_note: (!excerpts.returns_excerpts()).then(|| EXCERPTS_WITHHELD_NOTE.to_owned()),
         licence: LicenceOutput::new(),
         source: source_output(&report.source),
-        match_rule: "Every word must match, in any order and any column (title, section path \
-                     or wikitext). Words are literal text."
-            .to_owned(),
+        match_mode,
+        match_rule: match_mode.rule().to_owned(),
         limit,
         hits: report
             .hits
@@ -605,6 +691,7 @@ fn search_output(report: &SearchReport, limit: usize, excerpts: ExcerptSetting) 
             .map(|(index, hit)| hit_output(index + 1, hit, &report.source, excerpts))
             .collect(),
         may_have_more: report.hits.len() >= limit,
+        hint: None,
     }
 }
 
@@ -806,12 +893,12 @@ mod tests {
             source,
             hits: vec![hit(marker.to_owned(), ChunkKind::Prose, Vec::new())],
         };
-        let output = search_output(&report, 5, ExcerptSetting::Off);
+        let output = search_output(&report, 5, WikiMatchMode::AllWords, ExcerptSetting::Off);
         assert_eq!(output.excerpts, ExcerptsOutput::Withheld);
         assert!(output.excerpts_note.is_some());
         let json = serde_json::to_string(&output).unwrap();
         assert!(!json.contains(marker), "{json}");
-        let included = search_output(&report, 5, ExcerptSetting::On);
+        let included = search_output(&report, 5, WikiMatchMode::AllWords, ExcerptSetting::On);
         assert_eq!(included.excerpts, ExcerptsOutput::Included);
         assert_eq!(included.excerpts_note, None);
     }
@@ -871,10 +958,14 @@ mod tests {
                 hit("b".to_owned(), ChunkKind::Prose, Vec::new()),
             ],
         };
-        assert!(search_output(&report, 2, ExcerptSetting::On).may_have_more);
-        assert!(!search_output(&report, 3, ExcerptSetting::On).may_have_more);
+        assert!(
+            search_output(&report, 2, WikiMatchMode::AllWords, ExcerptSetting::On).may_have_more
+        );
+        assert!(
+            !search_output(&report, 3, WikiMatchMode::AllWords, ExcerptSetting::On).may_have_more
+        );
         assert_eq!(
-            search_output(&report, 3, ExcerptSetting::On).hits[1].rank,
+            search_output(&report, 3, WikiMatchMode::AllWords, ExcerptSetting::On).hits[1].rank,
             2
         );
     }

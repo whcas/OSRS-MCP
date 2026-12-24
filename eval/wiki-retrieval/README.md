@@ -57,7 +57,7 @@ A **section path** is heading texts from the top level down, joined by ` > `, fo
 | `references` | Whether the judged pages and sections were seen to exist: `verified`, `partial` or `unverified` |
 | `relevance` | How far the grades have been checked: `provisional`, `reviewed`, `ambiguous` or `unresolved` |
 | `tags` | Free labels such as `redirect`, `lexical_gap` (the query avoids the page's own words), `cross_page`, `numeric_range`, `exploratory` |
-| `judgements` | List of `{page, section, grade}`. `section` is a section path, or `null` for the page as a whole |
+| `judgements` | List of `{page, section, grade}`, with an optional `argument` naming the template argument that holds the evidence (see [Template arguments](#template-arguments)). `section` is a section path, or `null` for the page as a whole |
 | `notes` | Required unless `references` is `verified` and `relevance` is `provisional` or `reviewed` |
 
 **Grades:** `2` means the section directly answers the query; `1` means useful supporting context. Anything not listed is treated as not relevant. A query's judgements never overlap: no two judgements on one page may name the same section, a section and its ancestor, or a whole page and any of its sections. This keeps a single result from satisfying two judgements.
@@ -168,6 +168,7 @@ For each judgement, the scorer assigns one state against the corpus under test:
 | `page_missing` | Neither the page nor a redirect to it was imported |
 | `section_missing` | The page was imported but the section path was not found, for example because of a renamed heading or a different revision |
 | `template_only` | The section exists, but its substance sits in unexpanded templates or dynamically generated tables that are not searchable text |
+| `template_arguments` | The section is only template calls, but the named argument the judgement cites holds at least five words of its own text outside nested templates (see [Template arguments](#template-arguments)). Scored as available; reported apart so the credit stays visible |
 | `unknown` | Availability cannot be determined (for example, the corpus carries no record of what was requested) |
 
 Rules:
@@ -194,6 +195,19 @@ Rankings and corpora below are invented to show the counting rules.
 **One page missing (`q004`).** The corpus has `Rune crossbow` but not `Armadyl crossbow`. Coverage is 1/2. If the engine returns `Rune crossbow > Comparison between other ranged weapons` at rank 1, conditional recall@3 is 1/1 = 1.0 and end-to-end recall@3 is 1/2 = 0.5. The gap between the two figures is the cost of missing material, not of ranking.
 
 **Template-only section.** A judged section exists, but its content is only a template call. It is `template_only`, so it counts against coverage even though the page was found. It goes in the unsupported-content part of the report as a limitation of the imported article. A title is added to the missing-pages part only when the specific template or page it depends on is known and not yet imported.
+
+### Template arguments
+
+An infobox such as `{{Quest details|requirements = ...}}` is a template call, yet its named arguments can hold sentences that search sees as written. A readable argument is not evidence by itself: the same infobox can hold a readable `description` beside a `reward` that is a nested template's output. So the scorer credits a template-only section only for the argument a judgement names, with no template expansion:
+
+- **Named, readable argument (`template_arguments`).** The judgement carries `"argument": "<name>"` and the section, or one of its subsections, has a `|name = value` argument of that name with at least five words of its own text. Words inside nested templates do not count (a `{{SCP|Farming|49}}` is not a word), a link counts by its label, comments do not count, and a bare URL, the value of a media field (`image`, `file`, `sound`, `icon`, `link` and similar, with or without a trailing number) or a value that starts with `File:` or `Image:` is metadata however many words it spells; a sentence that merely ends in a file name is still text. The section is scored as available, which puts the judgement in the conditional denominator. A hit satisfies it only when the returned text itself carries the named readable argument, so a hit on a sibling chunk or subsection with only generated values is a miss.
+- **Everything else (`template_only`).** A judgement with no `argument`, a named argument that is absent or unreadable (a generated `reward = {{Quest reward table|...}}` has no words of its own), and every other template-only section: positional arguments (page names, titles, numbers that a template looks up), short named values such as names, dates and quantities, and calls with no arguments. These stay in the end-to-end denominator and cannot be credited.
+
+`argument` is optional, needs a `section`, and holds one plain argument name of at most 40 bytes (no `=`, `|`, braces, brackets, angle brackets or line breaks). It is ignored when the section has prose of its own, which is already available. The name is matched exactly, as the wikitext spells it. The marker names where the evidence sits, not what it says: it does not check that the argument contains the particular fact, so the reviewer who adds it reads the argument first.
+
+The threshold of five words is a judgement call: on a real 334-page snapshot four words already admitted name-like arguments (a `mobname` of four words, sound-file names), while higher thresholds start removing note-like arguments. It applies only to the argument a judgement names. A section takes the arguments of its own chunks and of its subsections' chunks.
+
+Effect on reports: `available` counts both prose and readable-argument sections, the coverage line shows how many of the available are template arguments, and `template_only` keeps listing only the sections that are bare calls. A judgement that moves from `template_only` to `template_arguments` enters the conditional denominator and can be matched; the end-to-end denominator is unchanged.
 
 ## Evaluation procedure
 
@@ -261,7 +275,7 @@ Latency is one pass in one process, so it is not split into cold and warm runs, 
 - **Heading text drifts.** Section identity is heading text, which edits can change. Revision fields help but cover only some pages (`oldid` is `null` for several).
 - **Observed through a model-assisted fetch tool**, not by reading raw pages in a browser; re-verify before relying on any single reference.
 - **Relevance is not safety.** Grades measure whether a section is relevant to a query. Some relevant sections describe risky options (for example `q017` lists a Wilderness course as grade 2). Nothing here implies that retrieval should rank safe options first; advice on risk belongs to the advisor and the account's constraints.
-- **Coverage depends on manual selection.** Real-corpus results reflect which pages a human exported, and unexpanded templates and generated tables can hide content. `q032` is a known case: its primary target is a section made of one infobox call, which the scorer treats as template-only, so it cannot be credited even though search returns the passage containing the answer. That is why coverage is reported next to ranking quality, and a high conditional score with low coverage says little about the advisor as a whole.
+- **Coverage depends on manual selection.** Real-corpus results reflect which pages a human exported, and unexpanded templates and generated tables can hide content. `q032` was the known case: its primary target is a section made of one infobox call. The scorer used to treat it as template-only and could not credit it even though search returns the passage containing the answer; the judgement now names its `requirements` argument and is credited while that argument holds readable text (see [Template arguments](#template-arguments)), while generated text still is not. That is why coverage is reported next to ranking quality, and a high conditional score with low coverage says little about the advisor as a whole.
 - **Time-sensitive content.** Game updates change both pages and the right answers (for example, rates, requirements and prices).
 - **No Hardcore Worlds economy reference.** The Hardcore Worlds page has no heading devoted to the economy, and no other page was identified (`q025`), so that area cannot be scored from the Wiki.
 - **Small mode-specific subset.** Only five queries concern Hardcore Worlds, and their grades rest on section titles. The Hardcore Worlds page is recent and may change quickly.

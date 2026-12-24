@@ -238,14 +238,27 @@ impl RequestStore {
 
 /// Brings a new or older file to [`LATEST`].
 fn initialise(connection: &mut Connection) -> Result<(), RequestStoreError> {
+    // The write lock comes before the version is read: with a deferred
+    // transaction two first opens can both read version 0, and the second then
+    // fails to upgrade its read lock instead of waiting its turn.
     let transaction = connection
-        .transaction()
+        .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(RequestStoreError::database(Operation::Prepare))?;
     let found = user_version(&transaction, Operation::Prepare)?;
     if found > LATEST {
         return Err(RequestStoreError::UnsupportedSchema {
             found,
             supported: LATEST,
+        });
+    }
+    if found != LATEST && (found != 0 || holds_objects(&transaction)?) {
+        // Only a database at exactly version 0 that holds nothing of its own is
+        // new. Version 0 is also what every database that never set a version
+        // reports, and SQLite accepts negative versions, so anything else is
+        // not a queue file and must not be adopted.
+        return Err(RequestStoreError::NotCurrentSchema {
+            found,
+            required: LATEST,
         });
     }
     if found < LATEST {
@@ -258,6 +271,23 @@ fn initialise(connection: &mut Connection) -> Result<(), RequestStoreError> {
     }
     transaction
         .commit()
+        .map_err(RequestStoreError::database(Operation::Prepare))
+}
+
+/// Whether the database holds any table, index, view or trigger of its own.
+///
+/// `GLOB` rather than `LIKE`: in `LIKE` the `_` of `sqlite_` is a wildcard, so a
+/// table named `sqliteNotes` would be mistaken for SQLite's own.
+///
+/// Version 0 is what every database that never set a version reports, so it
+/// does not by itself mean the file is new.
+fn holds_objects(connection: &Connection) -> Result<bool, RequestStoreError> {
+    connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*')",
+            [],
+            |row| row.get(0),
+        )
         .map_err(RequestStoreError::database(Operation::Prepare))
 }
 
@@ -953,5 +983,74 @@ mod tests {
                 "request queue already has 1000 entries",
             ]
         );
+    }
+
+    #[test]
+    fn processes_opening_a_new_file_at_once_all_succeed() {
+        const OPENERS: usize = 8;
+        for round in 0..20 {
+            let directory = TempDir::new().unwrap();
+            let path = directory.path().join("queue.sqlite");
+            let barrier = std::sync::Barrier::new(OPENERS);
+            let failures = std::thread::scope(|scope| {
+                let openers: Vec<_> = (0..OPENERS)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            barrier.wait();
+                            RequestStore::open(&path).map(drop)
+                        })
+                    })
+                    .collect();
+                openers
+                    .into_iter()
+                    .map(|opener| opener.join().unwrap())
+                    .filter(Result::is_err)
+                    .count()
+            });
+            assert_eq!(failures, 0, "round {round}");
+        }
+    }
+
+    #[test]
+    fn a_database_that_is_not_a_new_store_is_not_adopted_and_not_changed() {
+        let cases = [
+            (
+                "a populated table",
+                "CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('keep me');",
+            ),
+            // `_` is a wildcard in LIKE, so this name once looked like SQLite's own.
+            (
+                "a table named like sqlite_",
+                "CREATE TABLE sqliteNotes (body TEXT);",
+            ),
+            ("a negative version", "PRAGMA user_version = -1;"),
+            (
+                "a negative version and a table",
+                "CREATE TABLE notes (body TEXT); PRAGMA user_version = -5;",
+            ),
+        ];
+        for (name, setup) in cases {
+            let fixture = Fixture::new();
+            Connection::open(fixture.path())
+                .unwrap()
+                .execute_batch(setup)
+                .unwrap();
+            let before = fs::read(fixture.path()).unwrap();
+            assert!(
+                matches!(
+                    RequestStore::open(&fixture.path()),
+                    Err(RequestStoreError::NotCurrentSchema { .. })
+                ),
+                "{name}"
+            );
+            assert_eq!(fs::read(fixture.path()).unwrap(), before, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_existing_empty_file_is_initialised() {
+        let fixture = Fixture::new();
+        fs::write(fixture.path(), b"").unwrap();
+        fixture.open();
     }
 }

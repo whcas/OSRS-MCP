@@ -1,21 +1,17 @@
-## Summary
+<!-- Link the issue. Use "Closes #123" when this PR completes it. -->
 
-Describe what changed and why.
+## Merge decision
 
-Closes #<!-- issue number -->
+<!-- What changes for users or callers, why should it merge, and what decision still needs the maintainer? Note any material assumption, limitation or follow-up. -->
 
-## Verification
+## Where to look
 
-List commands run and results, or explain why checks were not applicable or could not be run.
+<!-- Link up to three places to inspect. Say what to verify and why it matters. Flag any behaviour, data or permissions that deserve a closer look. -->
 
-## Decisions and limitations
+## Evidence
 
-Document assumptions, significant design decisions, known limitations and follow-up work.
+<!-- Map the issue's acceptance criteria to tests or other evidence. Link CI for the current PR head and report any failed, pending or skipped verification. -->
 
-## Checklist
+## Independent review
 
-- [ ] Changes satisfy the linked issue and stay within scope.
-- [ ] Relevant tests and checks pass, or exceptions are explained.
-- [ ] Documentation and ADRs are updated where needed.
-- [ ] No secrets, personal data or generated datasets are committed.
-- [ ] Ready for human review; do not merge without it.
+<!-- Link the review, name the reviewer and give the commit reviewed. Summarise findings, fixes and remaining concerns. If there were no findings, say what the reviewer inspected. If review is pending, say so. -->

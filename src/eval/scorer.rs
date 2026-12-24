@@ -9,13 +9,21 @@ use super::{Dataset, Judgement, Query, References, Relevance, covers};
 const ESSENTIAL: u8 = 2;
 
 /// The searchable content available for a section in the corpus.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// Ordered from least to most readable, so the content of a section with
+/// subsections is the greatest of its parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SectionContent {
+    /// The section's substance is unavailable without template expansion,
+    /// except for the named arguments the corpus reports as readable.
+    TemplateOnly,
     /// The section contains usable searchable text.
     Usable,
-    /// The section's substance is unavailable without template expansion.
-    TemplateOnly,
 }
+
+/// Names of the readable template arguments of each section path, for the
+/// sections that are only template calls.
+pub type ReadableArguments<'a> = BTreeMap<&'a str, BTreeSet<&'a str>>;
 
 /// What the corpus reports for a dataset title.
 #[derive(Clone, Copy)]
@@ -26,6 +34,8 @@ pub enum CorpusTitle<'a> {
         revision: Option<u64>,
         /// Section paths present on the page.
         sections: &'a BTreeMap<&'a str, SectionContent>,
+        /// Named template arguments whose text reads as written, by section.
+        readable_arguments: &'a ReadableArguments<'a>,
     },
     /// The title was checked and no page or redirect was recorded.
     Missing,
@@ -36,7 +46,9 @@ pub enum CorpusTitle<'a> {
 impl fmt::Debug for CorpusTitle<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Present { revision, sections } => formatter
+            Self::Present {
+                revision, sections, ..
+            } => formatter
                 .debug_struct("Present")
                 .field("revision", revision)
                 .field("section_count", &sections.len())
@@ -54,6 +66,9 @@ pub struct Hit<'a> {
     pub page: &'a str,
     /// Section path, if this is a section result.
     pub section: Option<&'a str>,
+    /// Named template arguments of the returned text that read as written.
+    /// Empty for prose, which needs no such evidence.
+    pub readable_arguments: &'a BTreeSet<String>,
 }
 
 impl fmt::Debug for Hit<'_> {
@@ -78,6 +93,11 @@ pub enum Availability {
     SectionMissing,
     /// The page is present and the section requires template expansion.
     TemplateOnly,
+    /// The section is only template calls, but the argument the judgement
+    /// names holds readable text that search sees as written. Scoring treats
+    /// it as available; only the report tells it apart. Generated text, such as
+    /// a nested template's output, is not covered.
+    TemplateArguments,
     /// The corpus has no observation for this title.
     Unknown,
 }
@@ -86,8 +106,14 @@ impl Availability {
     const fn page_is_present(self) -> bool {
         matches!(
             self,
-            Self::Available | Self::SectionMissing | Self::TemplateOnly
+            Self::Available | Self::SectionMissing | Self::TemplateOnly | Self::TemplateArguments
         )
+    }
+
+    /// Whether a hit on the section can be scored as finding the judged text.
+    #[must_use]
+    pub const fn is_searchable(self) -> bool {
+        matches!(self, Self::Available | Self::TemplateArguments)
     }
 }
 
@@ -259,8 +285,12 @@ fn assess(
     observation: Option<CorpusTitle<'_>>,
 ) -> Assessment {
     let (availability, observed_revision) = match observation {
-        Some(CorpusTitle::Present { revision, sections }) => (
-            section_availability(judgement.section.as_deref(), sections),
+        Some(CorpusTitle::Present {
+            revision,
+            sections,
+            readable_arguments,
+        }) => (
+            section_availability(judgement, sections, readable_arguments),
             revision,
         ),
         Some(CorpusTitle::Missing) => (Availability::PageMissing, None),
@@ -279,17 +309,38 @@ fn assess(
 }
 
 fn section_availability(
-    path: Option<&str>,
+    judgement: &Judgement,
     sections: &BTreeMap<&str, SectionContent>,
+    readable_arguments: &ReadableArguments<'_>,
 ) -> Availability {
-    let Some(path) = path else {
+    let Some(path) = judgement.section.as_deref() else {
         return Availability::Available;
     };
     match sections.get(path) {
         Some(SectionContent::Usable) => Availability::Available,
+        Some(SectionContent::TemplateOnly)
+            if names_readable_argument(judgement, path, readable_arguments) =>
+        {
+            Availability::TemplateArguments
+        }
         Some(SectionContent::TemplateOnly) => Availability::TemplateOnly,
         None => Availability::SectionMissing,
     }
+}
+
+/// A template-only section holds the judged evidence only when the judgement
+/// names an argument and that argument reads as written. Readable text in some
+/// other argument says nothing about the fact the judgement asks for.
+fn names_readable_argument(
+    judgement: &Judgement,
+    path: &str,
+    readable_arguments: &ReadableArguments<'_>,
+) -> bool {
+    judgement.argument.as_deref().is_some_and(|argument| {
+        readable_arguments
+            .get(path)
+            .is_some_and(|names| names.contains(argument))
+    })
 }
 
 fn score_pages(
@@ -337,9 +388,9 @@ fn match_sections(
                 .iter()
                 .zip(assessments)
                 .position(|(judgement, assessment)| {
-                    assessment.availability == Availability::Available
-                        && hit.page == judgement.page
+                    hit.page == judgement.page
                         && covers(judgement.section.as_deref(), hit.section)
+                        && hit_shows_evidence(judgement, assessment, hit)
                 });
         if let Some(index) = matching
             && seen.insert(index)
@@ -348,6 +399,22 @@ fn match_sections(
         }
     }
     matches
+}
+
+/// Whether a hit in the judged section is the text that makes it available. A
+/// section credited through a named template argument has other chunks that
+/// hold none of it, so a hit counts only when the returned text carries that
+/// argument; availability, and so the conditional denominator, still comes from
+/// anywhere in the section.
+fn hit_shows_evidence(judgement: &Judgement, assessment: &Assessment, hit: &Hit<'_>) -> bool {
+    match assessment.availability {
+        Availability::Available => true,
+        Availability::TemplateArguments => judgement
+            .argument
+            .as_deref()
+            .is_some_and(|argument| hit.readable_arguments.contains(argument)),
+        _ => false,
+    }
 }
 
 fn score_sections(
@@ -362,7 +429,7 @@ fn score_sections(
         .filter(|(judgement, _)| judgement.grade == ESSENTIAL);
     let relevant = Count::from_values(essential.clone());
     let available = Count::from_values(
-        essential.filter(|(_, assessment)| assessment.availability == Availability::Available),
+        essential.filter(|(_, assessment)| assessment.availability.is_searchable()),
     );
     let matching = first_ranks
         .iter()
@@ -512,8 +579,16 @@ mod tests {
         Dataset::parse(&data.to_string()).unwrap()
     }
 
+    static NO_ARGUMENTS: ReadableArguments<'static> = BTreeMap::new();
+
+    static NO_NAMES: BTreeSet<String> = BTreeSet::new();
+
     const fn hit(page: &'static str, section: Option<&'static str>) -> Hit<'static> {
-        Hit { page, section }
+        Hit {
+            page,
+            section,
+            readable_arguments: &NO_NAMES,
+        }
     }
 
     fn assert_score(actual: f64, expected: f64) {
@@ -537,6 +612,7 @@ mod tests {
                 CorpusTitle::Present {
                     revision: Some(7),
                     sections: &sections,
+                    readable_arguments: &NO_ARGUMENTS,
                 },
             ),
             ("Storehouse", CorpusTitle::Missing),
@@ -580,6 +656,7 @@ mod tests {
                 CorpusTitle::Present {
                     revision: Some(8),
                     sections: &sections,
+                    readable_arguments: &NO_ARGUMENTS,
                 },
             ),
             (
@@ -631,6 +708,7 @@ mod tests {
                 CorpusTitle::Present {
                     revision: Some(9),
                     sections: &sections,
+                    readable_arguments: &NO_ARGUMENTS,
                 },
             ),
             ("Storehouse", CorpusTitle::Missing),
@@ -674,6 +752,7 @@ mod tests {
             CorpusTitle::Present {
                 revision: Some(7),
                 sections: &sections,
+                readable_arguments: &NO_ARGUMENTS,
             },
         )]);
         let hits = [hit("Workshop", None), hit("Workshop", Some("Tools"))];

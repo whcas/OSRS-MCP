@@ -11,7 +11,7 @@ use rmcp::{
 use serde::Serialize;
 
 use super::OsrsMcpServer;
-use crate::runelite::{ExportReadError, ExportedAt, LocalExportSource};
+use crate::runelite::{DataSyncSource, ExportReadError, ExportedAt, LocalExportSource};
 
 /// Longest display name returned, in characters. Names come from the export
 /// and are untrusted.
@@ -20,6 +20,11 @@ pub(super) const MAX_NAME_CHARS: usize = 32;
 const MAX_VERSION_BYTES: usize = 16;
 
 pub(super) const EXPORTED_AT_MEANING: &str = "Time of the last change to the exported data. It is not when \
+this file was read and does not show whether the player is online.";
+
+/// How `exported_at` is described for OSRS Data Sync, whose `updated` time is
+/// set on every write.
+pub(super) const DATA_SYNC_UPDATED_MEANING: &str = "Time the plugin last wrote progress.json. It is not when \
 this file was read and does not show whether the player is online.";
 
 /// The exporter's timestamp, as written and normalised.
@@ -83,12 +88,25 @@ impl ObservationTime {
     }
 }
 
+impl ObservationTime {
+    /// The same observation with `exported_at_meaning` replaced, for a file
+    /// whose timestamp means something other than the Character Exporter's.
+    #[must_use]
+    pub(super) fn with_meaning(self, meaning: &str) -> Self {
+        Self {
+            exported_at_meaning: meaning.to_owned(),
+            ..self
+        }
+    }
+}
+
 /// Why no result was produced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
 pub enum FailureStatus {
-    /// `OSRS_MCP_RUNELITE_EXPORT_DIR` is unset or empty.
+    /// The directory setting the tool reads from (`OSRS_MCP_RUNELITE_EXPORT_DIR`
+    /// or `OSRS_MCP_DATA_SYNC_DIR`) is unset or empty.
     NotConfigured,
     /// The configured path is missing or not a directory.
     DirectoryUnavailable,
@@ -172,14 +190,54 @@ impl OsrsMcpServer {
         O: Serialize,
     {
         let source = self.export_source.clone();
-        let read = tokio::task::spawn_blocking(move || read(&source))
-            .await
-            .map_err(|_| ErrorData::internal_error("the export read task failed", None))?;
-        let outcome = read
-            .map_err(|error| failure_for(&error, file))
-            .and_then(|export| build(&export, Timestamp::now()));
-        into_result(outcome)
+        read_blocking(source, read, |error| failure_for(error, file), build).await
     }
+
+    /// As [`read_export`](Self::read_export), for the OSRS Data Sync file
+    /// `file` read from the configured Data Sync directory.
+    pub(super) async fn read_data_sync<T, O>(
+        &self,
+        file: &'static str,
+        read: impl FnOnce(&DataSyncSource) -> Result<T, ExportReadError> + Send + 'static,
+        build: impl FnOnce(&T, Timestamp) -> O + Send,
+    ) -> Result<CallToolResult, ErrorData>
+    where
+        T: Send + 'static,
+        O: Serialize,
+    {
+        let source = self.data_sync_source.clone();
+        read_blocking(
+            source,
+            read,
+            |error| data_sync_failure_for(error, file),
+            |export, read_at| Ok(build(export, read_at)),
+        )
+        .await
+    }
+}
+
+/// Runs `read` on a blocking thread, since it is file I/O, then builds the
+/// tool result from the parsed export and the time of reading. A single clock
+/// sample taken after the read serves both `read_at` and the age. A read
+/// failure becomes the failure `failure` gives for it.
+async fn read_blocking<S, T, O>(
+    source: S,
+    read: impl FnOnce(&S) -> Result<T, ExportReadError> + Send + 'static,
+    failure: impl FnOnce(&ExportReadError) -> ExportFailure,
+    build: impl FnOnce(&T, Timestamp) -> Result<O, ExportFailure> + Send,
+) -> Result<CallToolResult, ErrorData>
+where
+    S: Send + 'static,
+    T: Send + 'static,
+    O: Serialize,
+{
+    let read = tokio::task::spawn_blocking(move || read(&source))
+        .await
+        .map_err(|_| ErrorData::internal_error("the export read task failed", None))?;
+    let outcome = read
+        .map_err(|error| failure(&error))
+        .and_then(|export| build(&export, Timestamp::now()));
+    into_result(outcome)
 }
 
 /// Serialises the outcome. A failure is an error result whose text is the
@@ -355,6 +413,23 @@ pub(super) fn failure_for(error: &ExportReadError, file: &str) -> ExportFailure 
                 ..failure(FailureStatus::InvalidExport, &message)
             }
         }
+    }
+}
+
+/// As [`failure_for`], for a file in the OSRS Data Sync directory: only the
+/// not-configured message differs, because it names a different setting.
+pub(super) fn data_sync_failure_for(error: &ExportReadError, file: &str) -> ExportFailure {
+    match error {
+        ExportReadError::NotConfigured => ExportFailure {
+            status: FailureStatus::NotConfigured,
+            message: "No OSRS Data Sync directory is configured. Set OSRS_MCP_DATA_SYNC_DIR to \
+                      the account's OSRS Data Sync folder in the server configuration."
+                .to_owned(),
+            reason: None,
+            retryable: None,
+            detail: None,
+        },
+        _ => failure_for(error, file),
     }
 }
 

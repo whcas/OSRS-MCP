@@ -35,14 +35,14 @@ pub use export::{
 pub use model::{ExportedHash, ImportedPage, PageId, PageTitle, RevisionId, SourceField, SourceId};
 pub use sections::{
     Chunk, ChunkKind, InvalidLimits, Loss, PrepareError, PrepareLimits, PreparedPage, Section,
-    SectionId, SectionPath, prepare,
+    SectionId, SectionPath, prepare, readable_arguments,
 };
 pub use source::{
-    EXCERPTS_ENV, ExcerptSetting, LocalWikiSource, QUEUE_WRITES_ENV, QueueWriteSetting,
+    EXCERPTS_ENV, ExcerptSetting, LocalWikiSource, QUEUE_WRITES_ENV, QueueWriteSetting, is_enabled,
 };
 pub use store::{
     ImportSession, ImportSummary, InvalidSearch, MAX_QUERY_BYTES, MAX_QUERY_TERMS, MAX_RESULTS,
-    Operation, PageOutcome, Resolution, SearchHit, SearchQuery, SourceStats, Store, StoreError,
-    StoredChunk, StoredPage, TitleMatch,
+    MatchMode, Operation, PageOutcome, Resolution, SearchHit, SearchQuery, SourceStats, Store,
+    StoreError, StoredChunk, StoredPage, TitleMatch,
 };
 pub use timestamp::{InvalidTimestamp, RevisionTimestamp};

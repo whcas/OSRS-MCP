@@ -648,6 +648,7 @@ mod tests {
         let client = connect().await;
 
         let tools = client.list_all_tools().await.expect("tools/list");
+        drop(client);
 
         let tool = tools
             .iter()
@@ -683,6 +684,7 @@ mod tests {
             }),
         )
         .await;
+        drop(client);
 
         let loss = loss.structured_content.expect("structured content");
         assert_eq!(loss["net_profit_gp"], -100);
@@ -715,6 +717,7 @@ mod tests {
             }),
         )
         .await;
+        drop(client);
 
         let structured = result.structured_content.expect("structured content");
         assert_eq!(structured["acquisition_cost_gp"], 200);
@@ -735,6 +738,7 @@ mod tests {
             }),
         )
         .await;
+        drop(client);
 
         let structured = result.structured_content.expect("structured content");
         assert_eq!(structured["fees_gp"], 50);
@@ -766,5 +770,6 @@ mod tests {
             let result = call(&client, arguments.clone()).await;
             assert_eq!(result.is_error, Some(true), "{arguments}: {result:?}");
         }
+        drop(client);
     }
 }

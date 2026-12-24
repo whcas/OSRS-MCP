@@ -9,6 +9,7 @@
 - Implementing agents should flag material scope growth and reassess delivery boundaries with the coordinator before continuing. Avoid oversized PRs, arbitrary line limits, artificial fragmentation and unnecessary dependencies between PRs. Never reduce test coverage to meet a size target.
 - Prefer TDD for business logic: define behaviour, write a failing test, implement, then refactor. For significant logic, obtain maintainer agreement on the expected behaviour before implementing.
 - Open a PR linked to the issue. Report assumptions, verification results and limitations. Do not merge PRs, change repository protections or deploy without explicit maintainer action.
+- In T3, before handing off a PR the agent opened, have the parent thread enable the native PR watch and confirm it is active. Report any blocker to enabling it. When the watch wakes the thread, check the current PR head, address clear in-scope review feedback or CI failures, and reply on GitHub with verification where appropriate. Leave final approval and merge to the maintainer.
 - Record significant architectural decisions in `docs/adr/`; avoid ADRs for routine implementation details.
 
 ## Commit discipline
@@ -66,5 +67,6 @@
 
 - Check the issue's acceptance criteria and keep unrelated changes out.
 - Authors and reviewers should assess whether the PR can be meaningfully reviewed as a coherent change. Explain unusually broad changes and propose a split when it would materially improve reviewability; do not require retrospective splitting merely to satisfy a size preference.
-- Summarise what changed, why, test evidence, assumptions and remaining limitations.
+- Use the PR template to explain what the maintainer should decide, where to look and what evidence supports the change. Flag changes to public behaviour, data or migrations, permissions, and other decisions that need closer maintainer review.
+- The coordinator refreshes the PR description after verification and independent review. Record the reviewed commit, what the reviewer checked, how findings were addressed, and any outstanding verification or decisions. Have substantive changes made after review independently re-reviewed before handing the PR to the maintainer.
 - Human review is required before merge, even if automated checks and AI review pass.

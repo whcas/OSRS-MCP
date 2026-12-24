@@ -1,13 +1,20 @@
 //! The `diary_status` tool: achievement diary observations from the local
-//! Character Exporter file.
+//! Character Exporter file or the OSRS Data Sync `progress.json`.
 //!
 //! This module only adapts. Reading is [`LocalExportSource`](crate::runelite::LocalExportSource)
-//! and parsing is [`parse_diary_export`](crate::runelite::parse_diary_export).
-//! The exporter reports three independent observations per tier: a completion
-//! flag, a count of done tasks and an optional list of named tasks with their
-//! own flags. They often disagree, so they are reported side by side and never
-//! reconciled, and nothing here claims that a diary is complete. Area names are
-//! untrusted text; nothing maps tasks to Wiki pages or requirements.
+//! or [`DataSyncSource`](crate::runelite::DataSyncSource) and parsing is
+//! [`parse_diary_export`](crate::runelite::parse_diary_export) or
+//! [`parse_data_sync_diaries`](crate::runelite::parse_data_sync_diaries).
+//! Character Exporter reports three independent observations per tier: a
+//! completion flag, a count of done tasks and an optional list of named tasks
+//! with their own flags. They often disagree, so they are reported side by
+//! side and never reconciled, and nothing here claims that a diary is
+//! complete. OSRS Data Sync reports a tier flag and unnamed task flags; only
+//! counts of those flags are returned, because no task catalogue verifies
+//! their order. Area names are untrusted text; nothing maps tasks to Wiki
+//! pages or requirements.
+
+use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use rmcp::{
@@ -20,10 +27,13 @@ use serde::{Deserialize, Serialize};
 
 use super::OsrsMcpServer;
 use super::containers::ContentsStatus;
-use super::export_output::{ObservationTime, Page, bounded, bounded_name_to};
+use super::export_output::{
+    DATA_SYNC_UPDATED_MEANING, ObservationTime, Page, bounded, bounded_name_to,
+};
 use crate::runelite::{
-    DIARY_FILE_NAME, DiaryArea, DiaryProgress, DiaryTask, DiaryTier, DiaryTierProgress,
-    DiaryWarning, LocalExportSource,
+    DATA_SYNC_PROGRESS_FILE_NAME, DIARY_FILE_NAME, DataSyncDiaries, DataSyncDiaryWarning,
+    DataSyncSource, DiaryProgress, DiaryTask, DiaryTier, DiaryWarning, ExportedAt,
+    LocalExportSource,
 };
 
 /// Areas returned when `limit` is not given.
@@ -63,11 +73,25 @@ impl From<DiaryTier> for DiaryTierOutput {
     }
 }
 
+/// The local file a diary result was read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+pub enum DiarySourceOutput {
+    /// The `RuneLite` Character Exporter plugin's `diaries.json`.
+    CharacterExporter,
+    /// The OSRS Data Sync plugin's `progress.json`.
+    OsrsDataSync,
+}
+
 /// Arguments of the `diary_status` tool.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
 struct DiaryStatusInput {
+    /// Which file to read. Defaults to `osrs_data_sync` when this server has an
+    /// OSRS Data Sync directory configured and to `character_exporter` otherwise.
+    source: Option<DiarySourceOutput>,
     /// Only this area, matched exactly but ignoring case. The counts in the
     /// response ignore this filter.
     area: Option<String>,
@@ -75,6 +99,7 @@ struct DiaryStatusInput {
     tier: Option<DiaryTierOutput>,
     /// Also return each tier's named tasks. Allowed only together with `area`,
     /// so a response cannot carry every task of every diary. Defaults to false.
+    /// OSRS Data Sync has no task names, so its tasks stay null.
     include_tasks: Option<bool>,
     /// Matching areas to skip, in name order. Defaults to 0.
     offset: Option<u32>,
@@ -85,6 +110,7 @@ struct DiaryStatusInput {
 /// A validated request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Query {
+    source: Option<DiarySourceOutput>,
     /// The requested area name, lower-cased for comparison.
     area: Option<String>,
     tier: Option<DiaryTierOutput>,
@@ -109,6 +135,7 @@ impl DiaryStatusInput {
         }
         let page = Page::from_arguments(self.offset, self.limit, DEFAULT_LIMIT, MAX_LIMIT)?;
         Ok(Query {
+            source: self.source,
             area,
             tier: self.tier,
             include_tasks,
@@ -152,9 +179,11 @@ pub struct DiaryTierOutputRow {
     /// with `tasks_done` and with the listed tasks; not authoritative.
     pub flagged_complete: bool,
     /// The exporter's count of done tasks. An observation, not authoritative.
-    pub tasks_done: u16,
-    /// Number of named tasks the file lists for this tier. Null when the file
-    /// has no task list for the tier (unrecorded, not zero).
+    /// Null for OSRS Data Sync, which has no such count.
+    pub tasks_done: Option<u16>,
+    /// Number of tasks the file lists for this tier: named tasks for the
+    /// Character Exporter, unnamed task flags for OSRS Data Sync. Null when the
+    /// file has no list for the tier (unrecorded, not zero).
     pub tasks_listed: Option<usize>,
     /// How many of the listed tasks carry a complete flag. Null when no list.
     pub tasks_listed_complete: Option<usize>,
@@ -193,6 +222,14 @@ pub enum DiaryWarningOutput {
         /// The tier.
         tier: DiaryTierOutput,
     },
+    /// OSRS Data Sync only: the tier is flagged incomplete but every task flag
+    /// is set.
+    IncompleteWithAllTasksDone {
+        /// The area name, cut to 64 characters.
+        area: String,
+        /// The tier.
+        tier: DiaryTierOutput,
+    },
     /// The area has a tier name this server does not recognise; it is omitted.
     UnknownTier {
         /// The area name, cut to 64 characters.
@@ -208,6 +245,8 @@ pub enum DiaryWarningOutput {
 pub struct DiaryStatus {
     /// Always `ok`.
     pub status: ContentsStatus,
+    /// The file the observations were read from.
+    pub source: DiarySourceOutput,
     /// Timing of this file only. Other files have their own timestamps and
     /// are not guaranteed to be consistent with this one.
     #[serde(flatten)]
@@ -234,24 +273,32 @@ pub struct DiaryStatus {
 
 #[tool_router(router = diaries_router, vis = "pub(super)")]
 impl OsrsMcpServer {
-    /// Reports achievement diary observations from the local Character Exporter file.
+    /// Reports achievement diary observations from a local export file.
     #[tool(
         name = "diary_status",
-        description = "Read the exporter's achievement diary observations from the local \
-                       RuneLite Character Exporter file configured for this server, with the \
-                       exporter timestamp and import warnings. Reads the file on every call. \
-                       Per area and tier it reports three independent observations: \
-                       flagged_complete (the exporter's tier flag), tasks_done (its count) and, \
-                       when the file lists tasks, tasks_listed and tasks_listed_complete. They \
-                       often disagree and are never reconciled; none is authoritative \
+        description = "Read achievement diary observations from a local export file configured \
+                       for this server: OSRS Data Sync's progress.json (osrs_data_sync) or the \
+                       RuneLite Character Exporter's diaries.json (character_exporter). The \
+                       source argument picks one; by default OSRS Data Sync is used when it is \
+                       configured, and the response's source says which file was read. Reads the \
+                       file on every call, with its timestamp and import warnings. Per area and \
+                       tier it reports independent observations and never reconciles them: \
+                       flagged_complete (the tier flag), and for the Character Exporter \
+                       tasks_done (its count) and, when the file lists named tasks, tasks_listed \
+                       and tasks_listed_complete. OSRS Data Sync has no count and no task \
+                       names: tasks_done is null, and tasks_listed and tasks_listed_complete \
+                       count its unnamed task flags, whose order is not verified against any \
+                       task catalogue, so no individual task is identified. Its Karamja tier \
+                       flags are derived from its task flags. None of these is authoritative \
                        completion, and warnings name the disagreements. Optionally filter by \
                        area (exact name, ignoring case) and tier; offset and limit (default 25, \
                        at most 64) page the matching areas in name order. Task names are \
-                       returned only with include_tasks, which requires area. counts covers \
-                       every recorded area and ignores filters. A missing area or tier is \
-                       unrecorded, not incomplete. The timestamp is the last change to the \
-                       diary file, not the time of reading, and the file is not consistent \
-                       with any other export file. A missing file is reported as \
+                       returned only with include_tasks, which requires area, and only from the \
+                       Character Exporter. counts covers every recorded area and ignores \
+                       filters. A missing area, tier or task list is unrecorded, not incomplete. \
+                       The timestamp is the last change (Character Exporter) or last write \
+                       (OSRS Data Sync) of that file, not the time of reading, and the file is \
+                       not consistent with any other export file. A missing file is reported as \
                        file_not_found. Does not check requirements or say which diaries are \
                        available. Failures report a status such as not_configured or \
                        file_not_found.",
@@ -272,35 +319,163 @@ impl OsrsMcpServer {
             .into_query()
             .map_err(|message| ErrorData::invalid_params(message, None))?;
 
-        self.read_export(
-            DIARY_FILE_NAME,
-            LocalExportSource::read_diaries,
-            |progress, read_at| diary_status(progress, &query, read_at),
-        )
-        .await
+        match query.source.unwrap_or_else(|| self.default_diary_source()) {
+            DiarySourceOutput::OsrsDataSync => {
+                self.read_data_sync(
+                    DATA_SYNC_PROGRESS_FILE_NAME,
+                    DataSyncSource::read_diaries,
+                    |diaries, read_at| diary_status(&DiaryReport::from(diaries), &query, read_at),
+                )
+                .await
+            }
+            DiarySourceOutput::CharacterExporter => {
+                self.read_export(
+                    DIARY_FILE_NAME,
+                    LocalExportSource::read_diaries,
+                    |progress, read_at| diary_status(&DiaryReport::from(progress), &query, read_at),
+                )
+                .await
+            }
+        }
+    }
+}
+
+impl OsrsMcpServer {
+    /// OSRS Data Sync when it is configured, because its tier flags are the
+    /// more reliable ones; the Character Exporter otherwise.
+    const fn default_diary_source(&self) -> DiarySourceOutput {
+        if self.data_sync_source.is_configured() {
+            DiarySourceOutput::OsrsDataSync
+        } else {
+            DiarySourceOutput::CharacterExporter
+        }
+    }
+}
+
+/// Task counts for one tier, from named tasks or unnamed task flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ListedTasks {
+    total: usize,
+    complete: usize,
+}
+
+/// One tier's observations, whichever file they came from.
+#[derive(Debug, Clone, Copy)]
+struct TierReport<'a> {
+    tier: DiaryTier,
+    flagged_complete: bool,
+    tasks_done: Option<u16>,
+    listed: Option<ListedTasks>,
+    /// Named tasks, which only the Character Exporter provides.
+    named_tasks: Option<&'a [DiaryTask]>,
+}
+
+/// The observations of one file, ready to filter and page.
+struct DiaryReport<'a> {
+    source: DiarySourceOutput,
+    exported_at: &'a ExportedAt,
+    plugin_version: Option<&'a str>,
+    /// Areas by untrusted name, with their recorded tiers in difficulty order.
+    areas: BTreeMap<&'a str, Vec<TierReport<'a>>>,
+    warnings: Vec<DiaryWarningOutput>,
+}
+
+impl<'a> From<&'a DiaryProgress> for DiaryReport<'a> {
+    fn from(progress: &'a DiaryProgress) -> Self {
+        let area_names: Vec<&String> = progress.areas().keys().collect();
+        Self {
+            source: DiarySourceOutput::CharacterExporter,
+            exported_at: progress.exported_at(),
+            plugin_version: progress.plugin_version(),
+            areas: progress
+                .areas()
+                .iter()
+                .map(|(name, area)| {
+                    let tiers = area
+                        .tiers()
+                        .iter()
+                        .map(|(tier, observed)| {
+                            let tasks = observed.tasks.as_deref();
+                            TierReport {
+                                tier: *tier,
+                                flagged_complete: observed.complete,
+                                tasks_done: Some(observed.tasks_done),
+                                listed: tasks.map(|tasks| ListedTasks {
+                                    total: tasks.len(),
+                                    complete: tasks.iter().filter(|task| task.complete).count(),
+                                }),
+                                named_tasks: tasks,
+                            }
+                        })
+                        .collect();
+                    (name.as_str(), tiers)
+                })
+                .collect(),
+            warnings: progress
+                .warnings()
+                .iter()
+                .map(|warning| warning_output(*warning, &area_names))
+                .collect(),
+        }
+    }
+}
+
+impl<'a> From<&'a DataSyncDiaries> for DiaryReport<'a> {
+    fn from(diaries: &'a DataSyncDiaries) -> Self {
+        let area_names: Vec<&String> = diaries.areas().keys().collect();
+        Self {
+            source: DiarySourceOutput::OsrsDataSync,
+            exported_at: diaries.updated(),
+            plugin_version: None,
+            areas: diaries
+                .areas()
+                .iter()
+                .map(|(name, area)| {
+                    let tiers = area
+                        .tiers()
+                        .iter()
+                        .map(|(tier, observed)| TierReport {
+                            tier: *tier,
+                            flagged_complete: observed.complete(),
+                            tasks_done: None,
+                            listed: observed.task_flags().map(|flags| ListedTasks {
+                                total: flags.len(),
+                                complete: flags.iter().filter(|done| **done).count(),
+                            }),
+                            named_tasks: None,
+                        })
+                        .collect();
+                    (name.as_str(), tiers)
+                })
+                .collect(),
+            warnings: diaries
+                .warnings()
+                .iter()
+                .map(|warning| data_sync_warning_output(*warning, &area_names))
+                .collect(),
+        }
     }
 }
 
 /// Builds the response for a parsed export, read at `read_at`.
-fn diary_status(progress: &DiaryProgress, query: &Query, read_at: Timestamp) -> DiaryStatus {
+fn diary_status(report: &DiaryReport<'_>, query: &Query, read_at: Timestamp) -> DiaryStatus {
     // Filtering looks at every area; the page is taken afterwards.
-    let matching: Vec<(&String, &DiaryArea)> = progress
-        .areas()
+    let matching: Vec<(&str, &[TierReport<'_>])> = report
+        .areas
         .iter()
-        .filter(|(name, area)| matches_filters(name, area, query))
+        .filter(|(name, tiers)| matches_filters(name, tiers, query))
+        .map(|(name, tiers)| (*name, tiers.as_slice()))
         .collect();
     let (shown, truncated) = query
         .page
-        .select(&matching, |(name, area)| area_output(name, area, query));
-    let area_names: Vec<&String> = progress.areas().keys().collect();
-    let (warnings, warning_count) = bounded(progress.warnings(), MAX_WARNINGS, |warning| {
-        warning_output(*warning, &area_names)
-    });
+        .select(&matching, |(name, tiers)| area_output(name, tiers, query));
+    let (warnings, warning_count) = bounded(&report.warnings, MAX_WARNINGS, Clone::clone);
 
     DiaryStatus {
         status: ContentsStatus::Ok,
-        observed: ObservationTime::new(progress.exported_at(), progress.plugin_version(), read_at),
-        counts: counts(progress),
+        source: report.source,
+        observed: observation_time(report, read_at),
+        counts: counts(report),
         truncated,
         areas: shown,
         matched: matching.len(),
@@ -312,46 +487,48 @@ fn diary_status(progress: &DiaryProgress, query: &Query, read_at: Timestamp) -> 
     }
 }
 
+fn observation_time(report: &DiaryReport<'_>, read_at: Timestamp) -> ObservationTime {
+    let observed = ObservationTime::new(report.exported_at, report.plugin_version, read_at);
+    match report.source {
+        DiarySourceOutput::CharacterExporter => observed,
+        DiarySourceOutput::OsrsDataSync => observed.with_meaning(DATA_SYNC_UPDATED_MEANING),
+    }
+}
+
 /// Whether `area` passes the `area` and `tier` filters. An area with no
 /// tier of the requested kind does not match.
-fn matches_filters(name: &str, area: &DiaryArea, query: &Query) -> bool {
+fn matches_filters(name: &str, tiers: &[TierReport<'_>], query: &Query) -> bool {
     let named = query
         .area
         .as_deref()
         .is_none_or(|wanted| name.to_lowercase() == wanted);
     let has_tier = query.tier.is_none_or(|wanted| {
-        area.tiers()
-            .keys()
-            .any(|tier| DiaryTierOutput::from(*tier) == wanted)
+        tiers
+            .iter()
+            .any(|tier| DiaryTierOutput::from(tier.tier) == wanted)
     });
     named && has_tier
 }
 
-fn counts(progress: &DiaryProgress) -> DiaryCounts {
-    let tiers = || {
-        progress
-            .areas()
-            .values()
-            .flat_map(|area| area.tiers().values())
-    };
+fn counts(report: &DiaryReport<'_>) -> DiaryCounts {
+    let tiers = || report.areas.values().flatten();
     DiaryCounts {
-        areas_recorded: progress.areas().len(),
+        areas_recorded: report.areas.len(),
         tiers_recorded: tiers().count(),
-        tiers_flagged_complete: tiers().filter(|tier| tier.complete).count(),
+        tiers_flagged_complete: tiers().filter(|tier| tier.flagged_complete).count(),
     }
 }
 
-fn area_output(name: &str, area: &DiaryArea, query: &Query) -> DiaryAreaOutput {
+fn area_output(name: &str, tiers: &[TierReport<'_>], query: &Query) -> DiaryAreaOutput {
     let (name, name_truncated) = bounded_name_to(name, MAX_NAME_CHARS);
-    let tiers = area
-        .tiers()
+    let tiers = tiers
         .iter()
-        .filter(|(tier, _)| {
+        .filter(|tier| {
             query
                 .tier
-                .is_none_or(|wanted| DiaryTierOutput::from(**tier) == wanted)
+                .is_none_or(|wanted| DiaryTierOutput::from(tier.tier) == wanted)
         })
-        .map(|(tier, progress)| tier_output(*tier, progress, query.include_tasks))
+        .map(|tier| tier_output(tier, query.include_tasks))
         .collect();
     DiaryAreaOutput {
         name,
@@ -360,20 +537,15 @@ fn area_output(name: &str, area: &DiaryArea, query: &Query) -> DiaryAreaOutput {
     }
 }
 
-fn tier_output(
-    tier: DiaryTier,
-    progress: &DiaryTierProgress,
-    include_tasks: bool,
-) -> DiaryTierOutputRow {
-    let listed = progress.tasks.as_deref();
+fn tier_output(tier: &TierReport<'_>, include_tasks: bool) -> DiaryTierOutputRow {
     DiaryTierOutputRow {
-        tier: tier.into(),
-        flagged_complete: progress.complete,
-        tasks_done: progress.tasks_done,
-        tasks_listed: listed.map(<[DiaryTask]>::len),
-        tasks_listed_complete: listed
-            .map(|tasks| tasks.iter().filter(|task| task.complete).count()),
-        tasks: listed
+        tier: tier.tier.into(),
+        flagged_complete: tier.flagged_complete,
+        tasks_done: tier.tasks_done,
+        tasks_listed: tier.listed.map(|listed| listed.total),
+        tasks_listed_complete: tier.listed.map(|listed| listed.complete),
+        tasks: tier
+            .named_tasks
             .filter(|_| include_tasks)
             .map(|tasks| tasks.iter().map(task_output).collect()),
     }
@@ -388,14 +560,18 @@ fn task_output(task: &DiaryTask) -> DiaryTaskOutput {
     }
 }
 
+/// The name of the area at a parser's one-based position in name order, cut
+/// for output.
+fn area_name_at(area_names: &[&String], position: usize) -> String {
+    area_names
+        .get(position.saturating_sub(1))
+        .map_or_else(String::new, |name| bounded_name_to(name, MAX_NAME_CHARS).0)
+}
+
 /// Maps a parser warning to its output, naming the area the parser located by
 /// its one-based position in name order.
 fn warning_output(warning: DiaryWarning, area_names: &[&String]) -> DiaryWarningOutput {
-    let area = |position: usize| {
-        area_names
-            .get(position.saturating_sub(1))
-            .map_or_else(String::new, |name| bounded_name_to(name, MAX_NAME_CHARS).0)
-    };
+    let area = |position| area_name_at(area_names, position);
     match warning {
         DiaryWarning::TaskCountMismatch {
             area: position,
@@ -418,11 +594,38 @@ fn warning_output(warning: DiaryWarning, area_names: &[&String]) -> DiaryWarning
     }
 }
 
+/// As [`warning_output`], for a warning about an OSRS Data Sync file.
+fn data_sync_warning_output(
+    warning: DataSyncDiaryWarning,
+    area_names: &[&String],
+) -> DiaryWarningOutput {
+    let area = |position| area_name_at(area_names, position);
+    match warning {
+        DataSyncDiaryWarning::UnknownTier { area: position } => DiaryWarningOutput::UnknownTier {
+            area: area(position),
+        },
+        DataSyncDiaryWarning::CompleteWithIncompleteTask {
+            area: position,
+            tier,
+        } => DiaryWarningOutput::CompleteWithIncompleteTask {
+            area: area(position),
+            tier: tier.into(),
+        },
+        DataSyncDiaryWarning::IncompleteWithAllTasksDone {
+            area: position,
+            tier,
+        } => DiaryWarningOutput::IncompleteWithAllTasksDone {
+            area: area(position),
+            tier: tier.into(),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::export_output::failure_for;
+    use super::super::export_output::{data_sync_failure_for, failure_for};
     use super::*;
-    use crate::runelite::{ExportReadError, parse_diary_export};
+    use crate::runelite::{ExportReadError, parse_data_sync_diaries, parse_diary_export};
 
     fn ts(text: &str) -> Timestamp {
         text.parse().unwrap()
@@ -450,6 +653,7 @@ mod tests {
 
     fn query() -> Query {
         Query {
+            source: None,
             area: None,
             tier: None,
             include_tasks: false,
@@ -462,6 +666,7 @@ mod tests {
 
     fn input() -> DiaryStatusInput {
         DiaryStatusInput {
+            source: None,
             area: None,
             tier: None,
             include_tasks: None,
@@ -471,7 +676,11 @@ mod tests {
     }
 
     fn run(query: &Query) -> DiaryStatus {
-        diary_status(&sample(), query, ts("2026-01-01T12:01:00Z"))
+        diary_status(
+            &DiaryReport::from(&sample()),
+            query,
+            ts("2026-01-01T12:01:00Z"),
+        )
     }
 
     fn names(result: &DiaryStatus) -> Vec<&str> {
@@ -485,7 +694,7 @@ mod tests {
         let medium = &result.areas[0].tiers[1];
         assert_eq!(medium.tier, DiaryTierOutput::Medium);
         assert!(medium.flagged_complete);
-        assert_eq!(medium.tasks_done, 5);
+        assert_eq!(medium.tasks_done, Some(5));
         assert_eq!(
             (medium.tasks_listed, medium.tasks_listed_complete),
             (Some(2), Some(1))
@@ -626,7 +835,11 @@ mod tests {
 
     #[test]
     fn a_future_export_time_gives_no_age() {
-        let result = diary_status(&sample(), &query(), ts("2025-12-31T00:00:00Z"));
+        let result = diary_status(
+            &DiaryReport::from(&sample()),
+            &query(),
+            ts("2025-12-31T00:00:00Z"),
+        );
 
         assert_eq!(result.observed.seconds_since_last_change, None);
         assert!(result.observed.exported_at_in_future);
@@ -645,7 +858,11 @@ mod tests {
             ..query()
         };
 
-        let result = diary_status(&progress, &wanted, ts("2026-01-01T12:00:00Z"));
+        let result = diary_status(
+            &DiaryReport::from(&progress),
+            &wanted,
+            ts("2026-01-01T12:00:00Z"),
+        );
 
         assert!(result.areas[0].name_truncated);
         assert_eq!(result.areas[0].name.chars().count(), MAX_NAME_CHARS);
@@ -704,5 +921,175 @@ mod tests {
             "{}",
             failure.message
         );
+    }
+
+    const DATA_SYNC_PROGRESS: &[u8] =
+        include_bytes!("../../tests/fixtures/data_sync/progress.synthetic.json");
+
+    fn data_sync_run(query: &Query) -> DiaryStatus {
+        let diaries = parse_data_sync_diaries(DATA_SYNC_PROGRESS).unwrap();
+        diary_status(
+            &DiaryReport::from(&diaries),
+            query,
+            ts("2026-11-03T18:05:12.345Z"),
+        )
+    }
+
+    fn karamja_medium(result: &DiaryStatus) -> &DiaryTierOutputRow {
+        let karamja = result
+            .areas
+            .iter()
+            .find(|area| area.name == "Karamja")
+            .unwrap();
+        karamja
+            .tiers
+            .iter()
+            .find(|tier| tier.tier == DiaryTierOutput::Medium)
+            .unwrap()
+    }
+
+    #[test]
+    fn data_sync_reports_an_incomplete_tier_with_some_tasks_done_as_incomplete() {
+        let result = data_sync_run(&query());
+
+        assert_eq!(result.source, DiarySourceOutput::OsrsDataSync);
+        let medium = karamja_medium(&result);
+        assert!(!medium.flagged_complete);
+        assert_eq!(
+            (medium.tasks_listed, medium.tasks_listed_complete),
+            (Some(4), Some(2))
+        );
+        assert_eq!(result.warnings, []);
+    }
+
+    #[test]
+    fn data_sync_has_no_exporter_count_and_never_names_or_identifies_tasks() {
+        let wanted = Query {
+            area: Some("karamja".to_owned()),
+            include_tasks: true,
+            ..query()
+        };
+
+        let result = data_sync_run(&wanted);
+
+        for tier in &result.areas[0].tiers {
+            assert_eq!(tier.tasks_done, None);
+            assert_eq!(tier.tasks, None);
+        }
+        let json = serde_json::to_string(&result).unwrap();
+        assert!(!json.contains("Synthetic Player"), "{json}");
+    }
+
+    #[test]
+    fn data_sync_counts_and_time_describe_its_own_file() {
+        let result = data_sync_run(&query());
+
+        assert_eq!(
+            result.counts,
+            DiaryCounts {
+                areas_recorded: 2,
+                tiers_recorded: 6,
+                tiers_flagged_complete: 2
+            }
+        );
+        assert_eq!(result.observed.exported_at.text, "2026-11-03T18:04:12.345Z");
+        assert_eq!(result.observed.seconds_since_last_change, Some(60));
+        assert_eq!(result.observed.plugin_version, None);
+        assert_eq!(
+            result.observed.exported_at_meaning,
+            DATA_SYNC_UPDATED_MEANING
+        );
+    }
+
+    #[test]
+    fn the_exporter_keeps_its_own_time_meaning_and_source() {
+        let result = run(&query());
+
+        assert_eq!(result.source, DiarySourceOutput::CharacterExporter);
+        assert_ne!(
+            result.observed.exported_at_meaning,
+            DATA_SYNC_UPDATED_MEANING
+        );
+    }
+
+    #[test]
+    fn data_sync_warnings_name_the_area_and_tier() {
+        let json = r#"{
+          "updated": "2026-11-03T18:04:12Z",
+          "diaries": {"Alpha": {"Easy": true, "Medium": false, "Mystery": true}},
+          "diaryTasks": {"Alpha": {"Easy": "10", "Medium": "11"}}
+        }"#;
+        let diaries = parse_data_sync_diaries(json.as_bytes()).unwrap();
+
+        let result = diary_status(
+            &DiaryReport::from(&diaries),
+            &query(),
+            ts("2026-11-03T18:05:00Z"),
+        );
+
+        assert_eq!(
+            result.warnings,
+            [
+                DiaryWarningOutput::CompleteWithIncompleteTask {
+                    area: "Alpha".to_owned(),
+                    tier: DiaryTierOutput::Easy
+                },
+                DiaryWarningOutput::IncompleteWithAllTasksDone {
+                    area: "Alpha".to_owned(),
+                    tier: DiaryTierOutput::Medium
+                },
+                DiaryWarningOutput::UnknownTier {
+                    area: "Alpha".to_owned()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn data_sync_is_the_default_source_only_when_it_is_configured() {
+        let server = OsrsMcpServer::new().unwrap();
+        assert_eq!(
+            server.default_diary_source(),
+            DiarySourceOutput::CharacterExporter
+        );
+
+        let server =
+            server.with_data_sync_source(DataSyncSource::new(std::path::PathBuf::from("unused")));
+
+        assert_eq!(
+            server.default_diary_source(),
+            DiarySourceOutput::OsrsDataSync
+        );
+    }
+
+    #[test]
+    fn an_explicit_source_is_kept_in_the_query() {
+        let input = DiaryStatusInput {
+            source: Some(DiarySourceOutput::CharacterExporter),
+            ..input()
+        };
+
+        assert_eq!(
+            input.into_query().unwrap().source,
+            Some(DiarySourceOutput::CharacterExporter)
+        );
+    }
+
+    #[test]
+    fn data_sync_failures_name_progress_json_and_its_setting() {
+        let missing =
+            data_sync_failure_for(&ExportReadError::FileNotFound, DATA_SYNC_PROGRESS_FILE_NAME);
+        assert!(
+            missing.message.contains("progress.json"),
+            "{}",
+            missing.message
+        );
+
+        let unset = data_sync_failure_for(
+            &ExportReadError::NotConfigured,
+            DATA_SYNC_PROGRESS_FILE_NAME,
+        );
+        assert!(unset.message.contains("OSRS_MCP_DATA_SYNC_DIR"));
+        assert!(!unset.message.contains("RUNELITE"));
     }
 }

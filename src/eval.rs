@@ -153,6 +153,12 @@ pub struct Judgement {
     pub section: Option<String>,
     /// Relevance grade declared in the dataset.
     pub grade: u8,
+    /// The named template argument whose own text is the evidence, for a
+    /// section made of template calls. Without it, a section that is only
+    /// template calls cannot be credited: that its arguments are readable does
+    /// not show that the judged fact is among them.
+    #[serde(default)]
+    pub argument: Option<String>,
 }
 
 /// An invalid retrieval evaluation dataset.
@@ -339,7 +345,7 @@ impl Dataset {
         if !self.grades.contains_key(&judgement.grade.to_string()) {
             return Err("undeclared grade");
         }
-        Ok(())
+        validate_argument(judgement)
     }
 
     fn validate_retired_ids(&self, query_ids: &HashSet<&str>) -> Result<(), DatasetError> {
@@ -388,6 +394,7 @@ impl Dataset {
             for judgement in &query.judgements {
                 fields.push(&judgement.page);
                 fields.extend(judgement.section.as_deref());
+                fields.extend(judgement.argument.as_deref());
             }
         }
         fields
@@ -460,6 +467,30 @@ impl Query {
                         || covers(b.section.as_deref(), a.section.as_deref()))
             })
         })
+    }
+}
+
+/// The longest template argument name a judgement may cite, matching what the
+/// wiki section scan accepts as a name.
+const MAX_ARGUMENT_NAME_BYTES: usize = 40;
+
+/// An argument marker names one argument of a section, so it needs a section
+/// and a plain name: no markup, no separators.
+fn validate_argument(judgement: &Judgement) -> Result<(), &'static str> {
+    let Some(argument) = judgement.argument.as_deref() else {
+        return Ok(());
+    };
+    if judgement.section.is_none() {
+        return Err("argument evidence needs a section");
+    }
+    let is_plain_name = !argument.is_empty()
+        && argument == argument.trim()
+        && argument.len() <= MAX_ARGUMENT_NAME_BYTES
+        && !argument.contains(['=', '|', '{', '}', '[', ']', '<', '>', '\n']);
+    if is_plain_name {
+        Ok(())
+    } else {
+        Err("argument evidence must be a plain template argument name")
     }
 }
 
@@ -815,6 +846,44 @@ mod tests {
                 rule: "judgement names an unobserved section"
             },
         );
+    }
+
+    #[test]
+    fn a_judgement_may_cite_the_template_argument_that_holds_its_evidence() {
+        let mut data = fixture();
+        data["queries"][0]["judgements"][0]["argument"] = json!("requirements");
+        let dataset = parse(&data).unwrap();
+        assert_eq!(
+            dataset.queries()[0].judgements[0].argument.as_deref(),
+            Some("requirements")
+        );
+    }
+
+    #[test]
+    fn an_argument_marker_needs_a_section_and_a_plain_name() {
+        let rule = |data: &Value| match parse(data).unwrap_err() {
+            DatasetError::Query { rule, .. } => rule,
+            other => panic!("unexpected error {other:?}"),
+        };
+        for name in ["", " padded ", "a=b", "a|b", "{{a}}", "[[a]]", "a\nb"] {
+            let mut data = fixture();
+            data["queries"][0]["judgements"][0]["argument"] = json!(name);
+            assert_eq!(
+                rule(&data),
+                "argument evidence must be a plain template argument name",
+                "{name:?}"
+            );
+        }
+        let mut data = fixture();
+        data["queries"][0]["judgements"][0]["argument"] = json!("x".repeat(41));
+        assert_eq!(
+            rule(&data),
+            "argument evidence must be a plain template argument name"
+        );
+        let mut data = fixture();
+        data["queries"][0]["judgements"][0]["section"] = json!(null);
+        data["queries"][0]["judgements"][0]["argument"] = json!("requirements");
+        assert_eq!(rule(&data), "argument evidence needs a section");
     }
 
     #[test]

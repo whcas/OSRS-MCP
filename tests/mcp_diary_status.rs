@@ -5,7 +5,9 @@
 use std::fs;
 
 use osrs_mcp::mcp::OsrsMcpServer;
-use osrs_mcp::runelite::{DIARY_FILE_NAME, LocalExportSource};
+use osrs_mcp::runelite::{
+    DATA_SYNC_PROGRESS_FILE_NAME, DIARY_FILE_NAME, DataSyncSource, LocalExportSource,
+};
 use rmcp::{
     ServiceExt,
     model::{CallToolRequestParams, CallToolResult},
@@ -18,15 +20,25 @@ use tokio::task::JoinHandle;
 type Client = RunningService<RoleClient, ()>;
 
 async fn connect(source: LocalExportSource) -> (Client, JoinHandle<()>) {
+    connect_with(source, DataSyncSource::unconfigured()).await
+}
+
+async fn connect_with(
+    source: LocalExportSource,
+    data_sync: DataSyncSource,
+) -> (Client, JoinHandle<()>) {
     let (client_io, server_io) = tokio::io::duplex(65536);
     let server = tokio::spawn(async move {
-        let running = OsrsMcpServer::new()
+        OsrsMcpServer::new()
             .expect("server should be configured")
             .with_export_source(source)
+            .with_data_sync_source(data_sync)
             .serve(server_io)
             .await
-            .expect("server should initialise");
-        running.waiting().await.expect("clean shutdown");
+            .expect("server should initialise")
+            .waiting()
+            .await
+            .expect("clean shutdown");
     });
     let client = ().serve(client_io).await.expect("client should initialise");
     (client, server)
@@ -112,7 +124,7 @@ async fn diary_status_is_discoverable_read_only_with_a_typed_output() {
     properties.sort_unstable();
     assert_eq!(
         properties,
-        ["area", "include_tasks", "limit", "offset", "tier"],
+        ["area", "include_tasks", "limit", "offset", "source", "tier"],
         "no path-like input"
     );
 }
@@ -309,4 +321,144 @@ async fn the_response_carries_no_session_identifier_or_path() {
     for private in ["private-session", "session_id", directory.as_str()] {
         assert!(!text.contains(private), "response contains {private}");
     }
+}
+
+/// A synthetic `progress.json`: Karamja's Medium tier is incomplete although
+/// two of its four tasks are done, and the account name must never be returned.
+const PROGRESS: &str = include_str!("fixtures/data_sync/progress.synthetic.json");
+
+fn data_sync_in(content: &str) -> (TempDir, DataSyncSource) {
+    let dir = TempDir::with_prefix("osrs-mcp-data-sync-").unwrap();
+    fs::write(dir.path().join(DATA_SYNC_PROGRESS_FILE_NAME), content).unwrap();
+    let source = DataSyncSource::new(dir.path().to_path_buf());
+    (dir, source)
+}
+
+#[tokio::test]
+async fn data_sync_reports_an_incomplete_karamja_medium_with_some_tasks_done() {
+    let (_dir, data_sync) = data_sync_in(PROGRESS);
+    let (client, _server) = connect_with(LocalExportSource::unconfigured(), data_sync).await;
+
+    let result = call(&client, json!({ "area": "karamja" })).await;
+
+    let result = result.structured_content.expect("structured content");
+    assert_eq!(result["status"], "ok");
+    assert_eq!(result["source"], "osrs_data_sync");
+    assert_eq!(result["exported_at"]["text"], "2026-11-03T18:04:12.345Z");
+    let tiers = &result["areas"][0]["tiers"];
+    let medium = tiers
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tier| tier["tier"] == "medium")
+        .expect("medium tier");
+    assert_eq!(medium["flagged_complete"], false);
+    assert_eq!(medium["tasks_listed"], 4);
+    assert_eq!(medium["tasks_listed_complete"], 2);
+    assert_eq!(medium["tasks_done"], Value::Null);
+    assert_eq!(medium["tasks"], Value::Null);
+    let easy = &tiers[0];
+    assert_eq!(
+        (easy["tier"].as_str(), easy["flagged_complete"].as_bool()),
+        (Some("easy"), Some(true))
+    );
+    assert!(!result.to_string().contains("Synthetic Player"));
+}
+
+#[tokio::test]
+async fn data_sync_never_returns_task_names_even_when_asked() {
+    let (_dir, data_sync) = data_sync_in(PROGRESS);
+    let (client, _server) = connect_with(LocalExportSource::unconfigured(), data_sync).await;
+
+    let result = call(&client, json!({ "area": "Karamja", "include_tasks": true })).await;
+
+    let result = result.structured_content.expect("structured content");
+    for tier in result["areas"][0]["tiers"].as_array().unwrap() {
+        assert_eq!(tier["tasks"], Value::Null);
+    }
+}
+
+#[tokio::test]
+async fn data_sync_is_the_default_when_configured_and_the_source_argument_overrides_it() {
+    let (_exporter_dir, exporter) = source_with(DIARIES);
+    let (_data_sync_dir, data_sync) = data_sync_in(PROGRESS);
+    let (client, _server) = connect_with(exporter, data_sync).await;
+
+    let default = call(&client, json!({})).await;
+    let exporter = call(&client, json!({ "source": "character_exporter" })).await;
+    let data_sync = call(&client, json!({ "source": "osrs_data_sync" })).await;
+
+    let source = |result: CallToolResult| {
+        let result = result.structured_content.expect("structured content");
+        (
+            result["source"].as_str().unwrap().to_owned(),
+            area_names(&result).len(),
+        )
+    };
+    assert_eq!(source(default), ("osrs_data_sync".to_owned(), 2));
+    assert_eq!(source(exporter), ("character_exporter".to_owned(), 3));
+    assert_eq!(source(data_sync), ("osrs_data_sync".to_owned(), 2));
+}
+
+#[tokio::test]
+async fn the_character_exporter_is_unchanged_when_data_sync_is_not_configured() {
+    let (_dir, source) = source_with(DIARIES);
+    let (client, _server) = connect(source).await;
+
+    let result = call(&client, json!({})).await;
+
+    let result = result.structured_content.expect("structured content");
+    assert_eq!(result["source"], "character_exporter");
+    assert_eq!(result["areas"][0]["tiers"][1]["tasks_done"], 5);
+}
+
+#[tokio::test]
+async fn an_unconfigured_data_sync_source_names_its_own_setting() {
+    let (_dir, exporter) = source_with(DIARIES);
+    let (client, _server) = connect(exporter).await;
+
+    let failure = failure_json(&call(&client, json!({ "source": "osrs_data_sync" })).await);
+
+    assert_eq!(failure["status"], "not_configured");
+    let message = failure["message"].as_str().unwrap();
+    assert!(message.contains("OSRS_MCP_DATA_SYNC_DIR"), "{message}");
+}
+
+#[tokio::test]
+async fn malformed_and_missing_progress_files_fail_without_file_content_or_paths() {
+    let dir = TempDir::with_prefix("osrs-mcp-data-sync-").unwrap();
+    let data_sync = DataSyncSource::new(dir.path().to_path_buf());
+    let (client, _server) = connect_with(LocalExportSource::unconfigured(), data_sync).await;
+    let failure = failure_json(&call(&client, json!({})).await);
+    assert_eq!(failure["status"], "file_not_found");
+    assert!(
+        failure["message"]
+            .as_str()
+            .unwrap()
+            .contains("progress.json")
+    );
+
+    let invalid = r#"{"updated":"2026-11-03T18:04:12Z","player":"PRIVATE-NAME","diaries":{"Karamja":{"Easy":"MARKER"}}}"#;
+    let (invalid_dir, data_sync) = data_sync_in(invalid);
+    let (client, _server) = connect_with(LocalExportSource::unconfigured(), data_sync).await;
+    let failure = failure_json(&call(&client, json!({})).await);
+    assert_eq!(failure["status"], "invalid_export");
+    assert_eq!(failure["retryable"], false);
+    let text = failure.to_string();
+    for private in ["MARKER", "PRIVATE-NAME"] {
+        assert!(!text.contains(private), "{text}");
+    }
+    let directory = invalid_dir.path().to_string_lossy().into_owned();
+    assert!(!text.contains(&directory), "{text}");
+}
+
+#[tokio::test]
+async fn a_progress_file_without_diaries_is_invalid_not_an_empty_diary_set() {
+    let (_dir, data_sync) = data_sync_in(r#"{"updated":"2026-11-03T18:04:12Z","ca":[]}"#);
+    let (client, _server) = connect_with(LocalExportSource::unconfigured(), data_sync).await;
+
+    let failure = failure_json(&call(&client, json!({})).await);
+
+    assert_eq!(failure["status"], "invalid_export");
+    assert!(failure["detail"].as_str().unwrap().contains("diaries"));
 }

@@ -14,12 +14,11 @@ use tokio::task::JoinHandle;
 async fn connect() -> (RunningService<RoleClient, ()>, JoinHandle<()>) {
     let (client_io, server_io) = tokio::io::duplex(8192);
     let server = tokio::spawn(async move {
-        let running = OsrsMcpServer::new()
+        OsrsMcpServer::new()
             .expect("server should be configured")
             .serve(server_io)
             .await
-            .expect("server should initialise");
-        running
+            .expect("server should initialise")
             .waiting()
             .await
             .expect("server should shut down cleanly");
@@ -62,6 +61,7 @@ async fn tool_discovery_lists_only_described_read_only_tools_including_server_in
             "bank_contents",
             "calculate_profit",
             "character_summary",
+            "combat_achievements",
             "diary_status",
             "equipment_contents",
             "inventory_contents",

@@ -1,7 +1,7 @@
 {
   "format_version": 1,
   "dataset_id": "osrs-wiki-retrieval",
-  "dataset_version": "0.3.0",
+  "dataset_version": "0.3.1",
   "created": "2026-11-26",
   "source": {
     "site": "https://oldschool.runescape.wiki",
@@ -1173,7 +1173,8 @@
         {
           "page": "Fairytale II - Cure a Queen",
           "section": "Details",
-          "grade": 2
+          "grade": 2,
+          "argument": "requirements"
         },
         {
           "page": "Fairytale II - Cure a Queen",
@@ -1181,7 +1182,7 @@
           "grade": 1
         }
       ],
-      "notes": "Maintainer-reviewed expectation. Primary: the Requirements field within Details. Supporting: the unlock walkthrough, which sits beside Master Gardener. In the revision 15372454 export, strict search returned the Details passage at rank 2 and it contained the requirements note, but the current scorer classifies Details as template-only (one infobox call) and cannot credit it. Known limitation; grades unchanged."
+      "notes": "Maintainer-reviewed expectation. Primary: the Requirements field within Details. Supporting: the unlock walkthrough, which sits beside Master Gardener. In the revision 15372454 export, strict search returned the Details passage at rank 2 and it contained the requirements note. Details is one infobox call, so the judgement names the literal `requirements` argument as its evidence; the scorer credits the section only while that argument holds readable text. Grades unchanged."
     },
     {
       "id": "q033",
