@@ -1,7 +1,7 @@
 {
   "format_version": 1,
   "dataset_id": "osrs-wiki-retrieval",
-  "dataset_version": "0.3.0",
+  "dataset_version": "0.3.1",
   "created": "2026-11-26",
   "source": {
     "site": "https://oldschool.runescape.wiki",
