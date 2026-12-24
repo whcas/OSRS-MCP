@@ -8,7 +8,10 @@
 //!
 //! The user's words are never passed to the index as query syntax: each one
 //! becomes a quoted term, so operators, column filters and prefix marks in the
-//! input are searched for as words, and all terms must match (in any order).
+//! input are searched for as words. By default all terms must match (in any
+//! order); [`MatchMode::AnyWord`] instead accepts a chunk that has at least one
+//! of them and lets `bm25` rank the chunks that have more of them, or rarer
+//! ones, first.
 //! Order is by the index's `bm25` relevance with equal column weights, then by
 //! page id, section index and chunk index, so the same database and query
 //! always give the same list. The equal weights are a starting point to be
@@ -57,11 +60,25 @@ pub enum InvalidSearch {
     LimitTooLarge,
 }
 
-/// A validated keyword search: its words and how many hits to return.
+/// How many of a query's words a chunk must contain to match.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MatchMode {
+    /// Every word must match.
+    #[default]
+    AllWords,
+    /// At least one word must match. Words are not dropped, so a word such as
+    /// "without" still counts toward relevance.
+    AnyWord,
+}
+
+/// A validated keyword search: its words, how they combine, and how many hits
+/// to return.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SearchQuery {
-    /// The words, each quoted, ready to hand to the index.
+    /// The words, each quoted and joined by the mode's operator, ready to hand
+    /// to the index.
     expression: String,
+    mode: MatchMode,
     limit: usize,
 }
 
@@ -70,19 +87,30 @@ impl std::fmt::Debug for SearchQuery {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("SearchQuery")
+            .field("mode", &self.mode)
             .field("limit", &self.limit)
             .finish_non_exhaustive()
     }
 }
 
 impl SearchQuery {
-    /// Builds a search for the words of `text`, returning at most `limit`
-    /// hits. Whitespace and control characters separate words.
+    /// Builds a search that requires every word of `text`, returning at most
+    /// `limit` hits. Whitespace and control characters separate words.
     ///
     /// # Errors
     ///
     /// See [`InvalidSearch`].
     pub fn new(text: &str, limit: usize) -> Result<Self, InvalidSearch> {
+        Self::with_mode(text, limit, MatchMode::AllWords)
+    }
+
+    /// Builds a search for the words of `text` that combines them as `mode`
+    /// says. The same validation applies in every mode.
+    ///
+    /// # Errors
+    ///
+    /// See [`InvalidSearch`].
+    pub fn with_mode(text: &str, limit: usize, mode: MatchMode) -> Result<Self, InvalidSearch> {
         if limit == 0 {
             return Err(InvalidSearch::ZeroLimit);
         }
@@ -104,16 +132,35 @@ impl SearchQuery {
                     .iter()
                     .map(|word| quoted(word))
                     .collect::<Vec<_>>()
-                    .join(" "),
+                    .join(mode.separator()),
+                mode,
                 limit,
             }),
         }
+    }
+
+    /// How the words combine.
+    #[must_use]
+    pub const fn mode(&self) -> MatchMode {
+        self.mode
     }
 
     /// The most hits this search returns.
     #[must_use]
     pub const fn limit(&self) -> usize {
         self.limit
+    }
+}
+
+impl MatchMode {
+    /// What joins two quoted terms in the index's query language. Every term is
+    /// a quoted phrase, so the keyword `OR` can only be this separator, never
+    /// a word from the user.
+    const fn separator(self) -> &'static str {
+        match self {
+            Self::AllWords => " ",
+            Self::AnyWord => " OR ",
+        }
     }
 }
 
@@ -265,6 +312,161 @@ mod tests {
             SearchQuery::new("a\u{0}b", 5).unwrap().expression,
             "\"a\" \"b\""
         );
+    }
+
+    fn any_word(text: &str) -> SearchQuery {
+        SearchQuery::with_mode(text, 10, MatchMode::AnyWord).unwrap()
+    }
+
+    fn found_pages_any(store: &Store, fixture: &Fixture, text: &str) -> Vec<u64> {
+        store
+            .search(&fixture.source, &any_word(text))
+            .unwrap()
+            .iter()
+            .map(|hit| hit.page.get())
+            .collect()
+    }
+
+    #[test]
+    fn any_word_joins_the_quoted_terms_with_or_and_new_stays_strict() {
+        let any = SearchQuery::with_mode("say \"hi\" OR x", 5, MatchMode::AnyWord).unwrap();
+        assert_eq!(
+            any.expression,
+            "\"say\" OR \"\"\"hi\"\"\" OR \"OR\" OR \"x\""
+        );
+        assert_eq!(any.mode(), MatchMode::AnyWord);
+        let single = SearchQuery::with_mode("AJR", 5, MatchMode::AnyWord).unwrap();
+        assert_eq!(single.expression, "\"AJR\"");
+        let strict = SearchQuery::new("a b", 5).unwrap();
+        assert_eq!(strict.mode(), MatchMode::AllWords);
+        assert_eq!(
+            strict,
+            SearchQuery::with_mode("a b", 5, MatchMode::AllWords).unwrap()
+        );
+    }
+
+    #[test]
+    fn any_word_applies_the_same_validation_as_strict() {
+        let refuse =
+            |text: &str, limit: usize| SearchQuery::with_mode(text, limit, MatchMode::AnyWord);
+        assert_eq!(refuse("", 5), Err(InvalidSearch::Empty));
+        assert_eq!(refuse("a", 0), Err(InvalidSearch::ZeroLimit));
+        assert_eq!(
+            refuse("a", MAX_RESULTS + 1),
+            Err(InvalidSearch::LimitTooLarge)
+        );
+        assert_eq!(
+            refuse(&"a".repeat(MAX_QUERY_BYTES + 1), 5),
+            Err(InvalidSearch::TooLong)
+        );
+        let many = vec!["a"; MAX_QUERY_TERMS + 1].join(" ");
+        assert_eq!(refuse(&many, 5), Err(InvalidSearch::TooManyTerms));
+    }
+
+    #[test]
+    fn any_word_finds_chunks_that_strict_matching_excludes_even_when_strict_has_hits() {
+        let fixture = Fixture::new();
+        let store = store_with(
+            &fixture,
+            &[
+                titled(
+                    1,
+                    "Guide",
+                    "Going without gloves is possible. Ice gloves matter.",
+                ),
+                titled(2, "Answer", "Wear ice gloves and pick the coal bag up."),
+            ],
+        );
+        assert_eq!(found_pages(&store, &fixture, "without ice gloves"), [1]);
+        let mut any = found_pages_any(&store, &fixture, "without ice gloves");
+        assert_eq!(any[0], 1, "the chunk with every word still ranks first");
+        any.sort_unstable();
+        assert_eq!(any, [1, 2]);
+    }
+
+    #[test]
+    fn any_word_recovers_a_query_that_strict_matching_answers_with_nothing() {
+        let fixture = Fixture::new();
+        let store = store_with(&fixture, &[titled(1, "Pick", "Mines rocks.")]);
+        assert_eq!(
+            found_pages(&store, &fixture, "mines absent"),
+            Vec::<u64>::new()
+        );
+        assert_eq!(found_pages_any(&store, &fixture, "mines absent"), [1]);
+    }
+
+    #[test]
+    fn a_single_word_matches_the_same_chunks_in_either_mode() {
+        let fixture = Fixture::new();
+        let store = store_with(
+            &fixture,
+            &[
+                titled(1, "Ring", "The AJR is a ring."),
+                titled(2, "Other", "Nothing here."),
+            ],
+        );
+        assert_eq!(found_pages(&store, &fixture, "ajr"), [1]);
+        assert_eq!(found_pages_any(&store, &fixture, "ajr"), [1]);
+    }
+
+    #[test]
+    fn any_word_ranks_more_matching_words_first_and_breaks_ties_by_page_id() {
+        let fixture = Fixture::new();
+        let store = store_with(
+            &fixture,
+            &[
+                titled(9, "A", "axe"),
+                titled(2, "B", "axe pick"),
+                titled(5, "C", "axe"),
+            ],
+        );
+        let order = found_pages_any(&store, &fixture, "axe pick");
+        assert_eq!(order, [2, 5, 9]);
+        assert_eq!(order, found_pages_any(&store, &fixture, "axe pick"));
+    }
+
+    #[test]
+    fn any_word_query_syntax_is_still_searched_for_not_interpreted() {
+        let fixture = Fixture::new();
+        let store = store_with(
+            &fixture,
+            &[
+                titled(1, "A", "axe"),
+                titled(2, "B", "pick"),
+                titled(3, "C", "or"),
+            ],
+        );
+        // `NOT pick` would exclude page 2 as syntax; as words it matches `not`
+        // or `pick`.
+        assert_eq!(found_pages_any(&store, &fixture, "axe NOT pick"), [1, 2]);
+        assert_eq!(
+            found_pages_any(&store, &fixture, "title:axe"),
+            Vec::<u64>::new()
+        );
+    }
+
+    #[test]
+    fn any_word_stays_within_the_source_and_the_limit() {
+        let fixture = Fixture::new();
+        let other = SourceId::new(
+            "Other Wiki".to_owned(),
+            None,
+            "https://other.example/wiki/Main_Page".to_owned(),
+        )
+        .unwrap();
+        let mut store = store_with(
+            &fixture,
+            &[titled(1, "A", "needle"), titled(2, "B", "needle")],
+        );
+        import(&mut store, &other, &[titled(3, "C", "needle elsewhere")]);
+        assert_eq!(found_pages_any(&store, &fixture, "needle nothing"), [1, 2]);
+        let one = store
+            .search(
+                &fixture.source,
+                &SearchQuery::with_mode("needle nothing", 1, MatchMode::AnyWord).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(one.len(), 1);
     }
 
     #[test]
