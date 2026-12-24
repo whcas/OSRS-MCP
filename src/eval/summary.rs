@@ -77,6 +77,9 @@ pub struct Coverage {
     pub section_missing: usize,
     /// The section exists, but only as unexpanded template calls.
     pub template_only: usize,
+    /// The section is template calls whose named arguments hold the readable
+    /// text. Scored as available; counted here so the credit stays visible.
+    pub template_arguments: usize,
     /// The corpus could not say.
     pub unknown: usize,
     /// Judgements on a page whose imported revision differs from the dataset's.
@@ -293,6 +296,7 @@ fn coverage(members: &[(&Query, &QueryRun)]) -> Coverage {
                 Availability::RedirectTargetMissing => &mut coverage.redirect_target_missing,
                 Availability::SectionMissing => &mut coverage.section_missing,
                 Availability::TemplateOnly => &mut coverage.template_only,
+                Availability::TemplateArguments => &mut coverage.template_arguments,
                 Availability::Unknown => &mut coverage.unknown,
             };
             *state += 1;
@@ -493,6 +497,7 @@ mod tests {
                 redirect_target_missing: 1,
                 section_missing: 0,
                 template_only: 1,
+                template_arguments: 0,
                 unknown: 0,
                 revision_mismatches: 0,
             }

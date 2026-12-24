@@ -183,14 +183,16 @@ fn write_coverage(text: &mut String, coverage: Coverage) {
     let _ = writeln!(
         text,
         "  Essential targets available: {} of {} (page missing {}, redirect target missing {}, \
-         section missing {}, template only {}, unknown {}); revision mismatches {}",
-        coverage.available,
+         section missing {}, template only {}, unknown {}); {} of the available are template \
+         arguments read as written; revision mismatches {}",
+        coverage.available + coverage.template_arguments,
         coverage.judgements,
         coverage.page_missing,
         coverage.redirect_target_missing,
         coverage.section_missing,
         coverage.template_only,
         coverage.unknown,
+        coverage.template_arguments,
         coverage.revision_mismatches,
     );
 }
@@ -635,7 +637,8 @@ mod tests {
                     queries: 4,
                     coverage: Coverage {
                         judgements: 5,
-                        available: 3,
+                        available: 2,
+                        template_arguments: 1,
                         page_missing: 1,
                         template_only: 1,
                         ..Coverage::default()
@@ -678,6 +681,7 @@ mod tests {
         assert!(text.contains("top 10 hits per query"));
         assert!(text.contains("Provisional, overall: 4 queries"));
         assert!(text.contains("Essential targets available: 3 of 5 (page missing 1,"));
+        assert!(text.contains("1 of the available are template arguments read as written;"));
         assert!(text.contains(
             "@10 page    end-to-end recall 0.500 hit 0.500 MRR 0.250 (n=4); \
              conditional recall 0.750 hit 0.500 MRR 0.250 (n=3)"
