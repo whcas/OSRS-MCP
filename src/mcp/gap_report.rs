@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use super::OsrsMcpServer;
 use super::export_output::bounded_name_to;
 use super::wiki::{
-    MAX_SITE_CHARS, MAX_TITLE_CHARS, WikiFailure, WikiFailureStatus, WikiSourceOutput,
+    MAX_SITE_CHARS, MAX_TITLE_CHARS, WikiFailure, WikiFailureStatus, WikiSearch, WikiSourceOutput,
     into_wiki_result, source_output,
 };
 use super::wiki_page::found_page;
@@ -61,6 +61,10 @@ it. Carry on answering the person's question; do not report the same gap again i
 const NEXT_STEPS: &str = "The report is kept in a local file for the person to review. Nothing \
 was sent anywhere, no issue was filed and no Wiki page was requested. Carry on answering the \
 person's question; do not report the same gap again in this task.";
+
+const RETRIEVAL_HINT: &str = "If a fallback confirms that an already-imported page or section \
+held the answer but search missed it, call report_gap with kind: \"retrieval_problem\" at most \
+once per task for that gap. Zero hits alone prove neither a retrieval problem nor a missing page.";
 
 /// What kind of gap is being reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -376,6 +380,17 @@ impl OsrsMcpServer {
              wanted. It is re-checked here before it is queued. Do not report it again in this \
              task, and keep answering either way.",
         )
+    }
+
+    /// Adds the retrieval-problem reminder to a search result, if a report
+    /// could be recorded. It is on every result, not only empty ones: the
+    /// server cannot tell whether hits answer the question.
+    pub(super) fn with_retrieval_hint(&self, mut search: WikiSearch) -> WikiSearch {
+        search.hint = self
+            .gap_source
+            .writable_reports()
+            .map(|_| RETRIEVAL_HINT.to_owned());
+        search
     }
 }
 

@@ -981,13 +981,13 @@ async fn the_hint_says_to_carry_over_the_site_and_doing_so_works() {
 }
 
 #[tokio::test]
-async fn the_hint_is_only_on_exact_title_misses() {
+async fn the_missing_page_hint_is_only_on_exact_title_misses() {
     let fixture = Fixture::new();
     let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
     let (client, server) = connect(fixture.enabled(), wiki).await;
 
-    // A found page, a missing section and a keyword search with no hits carry
-    // no hint: none of them shows that an article is missing.
+    // A found page, a missing section and a keyword search with no hits do not
+    // suggest `missing_page`: none of them shows that an article is missing.
     let found = call(&client, "wiki_page", json!({"title": "Workshop"})).await;
     assert!(!success(&found).to_string().contains("hint"));
     let section = call(
@@ -999,7 +999,104 @@ async fn the_hint_is_only_on_exact_title_misses() {
     assert!(failure(&section).get("hint").is_none());
     let search = call(&client, "wiki_search", json!({"query": "zzzzunknown"})).await;
     assert_eq!(success(&search)["hits"], json!([]));
-    assert!(!success(&search).to_string().contains("hint"));
+    assert!(!success(&search).to_string().contains("missing_page"));
+    shut_down(client, server).await;
+}
+
+/// A search with no hits. The answer, a hammer by the door, is in the imported
+/// "Tools" section of "Workshop".
+const ZERO_HIT_QUERY: &str = "implements rack";
+/// A search that hits only the lead of "Workshop", which lacks that answer.
+const NON_ANSWERING_QUERY: &str = "workshop opens";
+
+/// Searches and checks that the result is the case the query stands for.
+async fn search_that_misses_the_answer(client: &Client, query: &str) -> Value {
+    let result = call(client, "wiki_search", json!({"query": query})).await;
+    let output = success(&result).clone();
+    let sections: Vec<&Value> = output["hits"]
+        .as_array()
+        .expect("hits")
+        .iter()
+        .map(|hit| &hit["section_path"])
+        .collect();
+    if query == ZERO_HIT_QUERY {
+        assert!(sections.is_empty(), "{output}");
+    } else {
+        assert_eq!(sections, [&json!([])], "{output}");
+    }
+    output
+}
+
+#[tokio::test]
+async fn enabled_a_search_that_misses_the_answer_leads_to_a_retrieval_report() {
+    for query in [ZERO_HIT_QUERY, NON_ANSWERING_QUERY] {
+        let fixture = Fixture::new();
+        let database = fs::read(&fixture.database).unwrap();
+        let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
+        let (client, server) = connect(fixture.enabled(), wiki).await;
+
+        let output = search_that_misses_the_answer(&client, query).await;
+        let hint = output["hint"].as_str().expect("hint");
+        for expected in [
+            "report_gap",
+            "retrieval_problem",
+            "already-imported page or section",
+            "at most once per task",
+            "Zero hits alone prove neither a retrieval problem nor a missing page",
+        ] {
+            assert!(hint.contains(expected), "{query}: {hint}");
+        }
+        assert!(!fixture.reports.exists(), "searching records nothing");
+        assert!(!fixture.queue.exists(), "searching queues nothing");
+        assert_eq!(fs::read(&fixture.database).unwrap(), database);
+
+        // The fallback pointed at an imported section, so the hint applies.
+        let section = json!({"title": "Workshop", "section": {"section_path": ["Tools"]}});
+        let page = call(&client, "wiki_page", section).await;
+        assert_eq!(success(&page)["status"], "ok");
+        let report = json!({
+            "kind": "retrieval_problem",
+            "query": query,
+            "page": "Workshop",
+            "section": "Tools",
+        });
+        let result = call(&client, TOOL, report).await;
+        assert_eq!(success(&result)["is_new"], true, "{query}");
+        assert_eq!(fixture.stored().len(), 1, "{query}");
+        assert!(!fixture.queue.exists(), "not a missing page");
+        shut_down(client, server).await;
+    }
+}
+
+#[tokio::test]
+async fn a_search_carries_no_hint_when_a_retrieval_report_could_not_be_recorded() {
+    let fixture = Fixture::new();
+    let sources = [
+        ("disabled", fixture.source(GapReportSetting::Off)),
+        (
+            "enabled with no file",
+            GapReportSource::unconfigured().with_writes(GapReportSetting::On),
+        ),
+    ];
+    for (name, source) in sources {
+        // Queue writes do not matter: they only serve `missing_page`.
+        let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
+        let (client, server) = connect(source, wiki).await;
+        for query in [ZERO_HIT_QUERY, NON_ANSWERING_QUERY] {
+            let output = search_that_misses_the_answer(&client, query).await;
+            assert!(output.get("hint").is_none(), "{name}, {query}: {output}");
+            assert!(!output.to_string().contains(TOOL), "{name}, {query}");
+        }
+        shut_down(client, server).await;
+    }
+}
+
+#[tokio::test]
+async fn the_search_hint_does_not_need_queue_writes() {
+    let fixture = Fixture::new();
+    let (client, server) = connect(fixture.enabled(), fixture.wiki()).await;
+    let output = search_that_misses_the_answer(&client, ZERO_HIT_QUERY).await;
+    assert!(output["hint"].is_string(), "{output}");
     shut_down(client, server).await;
 }
 

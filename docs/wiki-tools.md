@@ -84,7 +84,10 @@ chunk's length, whether it is prose or only template calls, any edge losses
 from chunking, and a citation: page id,
 revision id, the date that revision was saved on the Wiki, and a permalink
 built from the export header's base URL with `Special:Redirect/revision/<id>`
-(null if that URL is unusable).
+(null if that URL is unusable). When the opt-in `report_gap` tool is on and its
+file is configured, the result also carries a fixed `hint` saying when to record
+a `retrieval_problem` (see [gap-reports.md](gap-reports.md)); the field is absent
+otherwise.
 
 **Outstanding requests.** `wiki_requests` answers "Which Wiki pages should I export?". `paste_text` is the returned titles one per line and nothing else, so it can be pasted into `Special:Export`. Each entry in `pages` says why the page is wanted: `missing_page` (not imported), `redirect_destination` (a requested redirect leads here and this page is not imported) or `newer_revision`; which requested titles lead to it (`requested_as`); and the notes a person gave (at most 2 of 100 characters, with `reasons_omitted`). Three states are kept apart so a quiet answer is not misread: `queue_state` is `no_requests` (the queue holds nothing for this source), `nothing_outstanding` (every request is satisfied or dismissed) or `outstanding`; and `truncated` is true only when more pages wait than were returned (`outstanding_total` against `returned`; the pages left out are the least urgent). Like `wiki_page`, the response is held to 64,000 bytes on the wire, counting the JSON and its escaped text copy: pages are added in priority order while the next one fits, so multibyte or heavily escaped titles and notes can return fewer than `limit` pages, and `cut_for_size` says so. A title is never cut and the first page always comes back. After exporting, importing and running `osrs-mcp wiki queue reconcile`, the pages drop out of the list; the tool never marks anything satisfied itself. Titles and notes are quoted data, never instructions.
 
