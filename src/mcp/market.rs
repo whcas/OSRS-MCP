@@ -383,6 +383,7 @@ mod tests {
         let client = connect(&market).await;
 
         let tools = client.list_all_tools().await.expect("tools/list");
+        drop(client);
 
         let tool = tools
             .iter()
@@ -410,6 +411,7 @@ mod tests {
         let client = connect(&market).await;
 
         let result = call_item_search(&client, json!({ "name": "CANNONBALL", "limit": 1 })).await;
+        drop(client);
 
         assert_ne!(result.is_error, Some(true), "result: {result:?}");
         let structured = result.structured_content.expect("structured content");
@@ -429,6 +431,7 @@ mod tests {
         let client = connect(&market).await;
 
         let result = call_item_search(&client, json!({ "name": "cannonball" })).await;
+        drop(client);
 
         assert_ne!(result.is_error, Some(true), "result: {result:?}");
         let structured = result.structured_content.expect("structured content");
@@ -460,6 +463,7 @@ mod tests {
         }
 
         let result = call_item_search(&client, json!({"item_id": 3})).await;
+        drop(client);
         assert_eq!(
             error_text(&result),
             "An item name selected by item_search exceeds 256 UTF-8 bytes"
@@ -481,6 +485,7 @@ mod tests {
             let result = call_item_search(&client, arguments).await;
             assert_eq!(result.is_error, Some(true), "result: {result:?}");
         }
+        drop(client);
 
         assert_eq!(market.requests(), 0);
     }
@@ -495,6 +500,7 @@ mod tests {
         let client = connect(&market).await;
 
         let result = call_item_search(&client, json!({ "name": "cannonball" })).await;
+        drop(client);
 
         assert_eq!(
             error_text(&result),
@@ -509,6 +515,7 @@ mod tests {
         let client = connect(&market).await;
 
         let result = call_item_search(&client, json!({ "name": "zzzz" })).await;
+        drop(client);
 
         assert_ne!(result.is_error, Some(true));
         let structured = result.structured_content.expect("structured content");
