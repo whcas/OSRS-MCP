@@ -362,6 +362,9 @@ pub struct RankedHit {
     page: String,
     section: Option<String>,
     text_chars: usize,
+    /// Named template arguments of the returned text that read as written;
+    /// only a template-only chunk has any.
+    readable_arguments: BTreeSet<String>,
 }
 
 impl fmt::Debug for RankedHit {
@@ -398,6 +401,7 @@ impl RankedHit {
         Hit {
             page: &self.page,
             section: self.section.as_deref(),
+            readable_arguments: &self.readable_arguments,
         }
     }
 }
@@ -599,6 +603,10 @@ fn rank_hits(
                     .to_owned(),
                 section: (!path.is_empty()).then_some(path),
                 text_chars: hit.chunk.text.chars().count(),
+                readable_arguments: match hit.chunk.kind {
+                    ChunkKind::TemplateOnly => readable_arguments(&hit.chunk.text),
+                    ChunkKind::Prose => BTreeSet::new(),
+                },
             }
         })
         .collect()
@@ -893,7 +901,9 @@ mod tests {
     /// - `q004` a parent whose only text is a named, readable argument in a
     ///   subsection;
     /// - `q005` the infobox's `reward`, which is a nested template's output;
-    /// - `q006` the same infobox without naming an argument.
+    /// - `q006` the same infobox without naming an argument;
+    /// - `q007` the parent of two subsections, one holding the named argument
+    ///   and one holding only a generated value, found by the second.
     fn template_run() -> (Dataset, EvaluationRun) {
         let corpus = corpus(&[Page(
             1,
@@ -903,7 +913,8 @@ mod tests {
             "== Details ==\n{{Quest details|description = Ask the foreman at the main door|reward = {{Quest reward table|Workshop}}}}\n\
              == Hours ==\n{{Opening hours|Weekdays and weekend mornings}}\n\
              == Stock ==\n{{StoreLine|name=Nails|stock=100}}\n\
-             == Parent ==\n=== Child ===\n{{Quest details|description = Ask the clerk at the front desk}}",
+             == Parent ==\n=== Child ===\n{{Quest details|description = Ask the clerk at the front desk}}\n\
+             === Other ===\n{{Box|code={{Blueprint index|Workshop}}}}",
         )]);
         let judged = |id: &str, text: &str, section: &str, argument: Option<&str>| {
             let mut judgement = json!({"page": "Workshop", "section": section, "grade": 2});
@@ -928,7 +939,7 @@ mod tests {
             "pages": [{"title": "Workshop", "requested_as": [], "oldid": null,
                        "last_modified": null, "revision_basis": "not_observed",
                        "headings_complete": true,
-                       "observed_sections": ["Details", "Hours", "Stock", "Parent", "Parent > Child"],
+                       "observed_sections": ["Details", "Hours", "Stock", "Parent", "Parent > Child", "Parent > Other"],
                        "note": null}],
             "queries": [
                 judged("q001", "foreman", "Details", Some("description")),
@@ -936,7 +947,8 @@ mod tests {
                 judged("q003", "nails", "Stock", None),
                 judged("q004", "clerk", "Parent", Some("description")),
                 judged("q005", "reward table", "Details", Some("reward")),
-                judged("q006", "main door", "Details", None)
+                judged("q006", "main door", "Details", None),
+                judged("q007", "blueprint index", "Parent", Some("description"))
             ],
             "retired_query_ids": []
         });
@@ -993,6 +1005,32 @@ mod tests {
     }
 
     #[test]
+    fn a_hit_must_carry_the_named_argument_even_when_a_sibling_section_does() {
+        let (_, run) = template_run();
+        let unrelated = query(&run, "q007");
+        assert_eq!(unrelated.hits[0].section(), Some("Parent > Other"));
+        let score = at(unrelated, 10);
+        assert_eq!(
+            score.assessments[0].availability,
+            Availability::TemplateArguments,
+            "the parent is available through its other subsection"
+        );
+        let section = score.section.unwrap();
+        assert_eq!(section.end_to_end.matched, 0, "the unrelated hit misses");
+        assert_eq!(
+            section.conditional.unwrap().matched,
+            0,
+            "the judgement stays in the conditional denominator"
+        );
+
+        let found = at(query(&run, "q004"), 10).section.unwrap();
+        assert_eq!(
+            found.end_to_end.matched, 1,
+            "a hit on the subsection that carries it still scores"
+        );
+    }
+
+    #[test]
     fn coverage_reports_template_argument_credit_apart_from_prose() {
         let (dataset, run) = template_run();
         let overall = summarise(&dataset, &run)
@@ -1000,9 +1038,9 @@ mod tests {
             .into_iter()
             .find(|entry| entry.group == Group::Overall)
             .unwrap();
-        assert_eq!(overall.coverage.judgements, 6);
+        assert_eq!(overall.coverage.judgements, 7);
         assert_eq!(overall.coverage.available, 0);
-        assert_eq!(overall.coverage.template_arguments, 2);
+        assert_eq!(overall.coverage.template_arguments, 3);
         assert_eq!(overall.coverage.template_only, 4);
     }
 

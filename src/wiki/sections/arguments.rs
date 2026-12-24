@@ -6,8 +6,9 @@
 //! template would render from them is never produced here. Only a named
 //! argument whose own words, outside nested templates, reach a short
 //! sentence's length is readable; positional arguments are names, titles and
-//! numbers that a template looks up, so they never are. A bare URL or file name
-//! is metadata, not prose, however many words it spells.
+//! numbers that a template looks up, so they never are. A bare URL, and any
+//! value of a media field such as `image` or `sound`, is metadata, not prose,
+//! however many words it spells.
 //!
 //! The answer is a property of the text, not of what a judgement needs: it
 //! names the arguments that are readable and leaves it to the caller to ask for
@@ -28,11 +29,15 @@ const MIN_WORDS: usize = 5;
 /// that happens to contain one.
 const MAX_NAME_BYTES: usize = 40;
 
-/// File extensions that mark a value as a file name. Media and documents an
-/// infobox points at; a sentence does not end in one.
-const FILE_EXTENSIONS: [&str; 10] = [
-    "png", "jpg", "jpeg", "gif", "svg", "webp", "ogg", "mp3", "wav", "pdf",
+/// Argument names that hold a file or a link, not text, whatever the value
+/// spells. A trailing number is ignored, so `image2` counts as `image`.
+const METADATA_FIELDS: [&str; 9] = [
+    "image", "img", "file", "sound", "audio", "video", "icon", "thumb", "link",
 ];
+
+/// File namespaces that mark a value as a file reference when it starts with
+/// one, as in `File:Fairytale II reward interface.png`.
+const FILE_NAMESPACES: [&str; 2] = ["file:", "image:"];
 
 /// The names of the named arguments, across every top-level template call in
 /// `text`, that hold at least [`MIN_WORDS`] words of readable text. A name that
@@ -42,7 +47,7 @@ pub(super) fn readable_arguments(text: &str) -> BTreeSet<String> {
         .into_iter()
         .flat_map(|body| split_top_level(body, b'|').into_iter().skip(1))
         .filter_map(named_argument)
-        .filter(|(_, value)| is_readable(value))
+        .filter(|(name, value)| is_readable(name, value))
         .map(|(name, _)| name.to_owned())
         .collect()
 }
@@ -126,28 +131,32 @@ fn named_argument(argument: &str) -> Option<(&str, &str)> {
     is_name.then_some((name, value))
 }
 
-/// Whether the value reads as text: enough visible words, and not a URL or a
-/// file name that only spells them.
-fn is_readable(value: &str) -> bool {
-    !is_metadata(value) && word_count(value) >= MIN_WORDS
+/// Whether the value reads as text: enough visible words, in an argument that
+/// holds text rather than a file or a link.
+fn is_readable(name: &str, value: &str) -> bool {
+    !is_metadata(name, value) && word_count(value) >= MIN_WORDS
 }
 
-/// A bare URL or file name: one unbroken token, so a sentence that merely
-/// mentions one is not caught.
-fn is_metadata(value: &str) -> bool {
+/// A value that is a file or a link by its field or by its own syntax. The
+/// words of a file name or URL are not prose, but a sentence that happens to end
+/// in one is, so the value alone is judged only when it is a bare URL or starts
+/// with an explicit file namespace.
+fn is_metadata(name: &str, value: &str) -> bool {
     let value = value.trim();
+    let field = name.trim_end_matches(|character: char| character.is_ascii_digit());
+    let is_metadata_field = METADATA_FIELDS
+        .iter()
+        .any(|known| field.eq_ignore_ascii_case(known));
     let is_url = ["http://", "https://", "//"]
         .iter()
         .any(|scheme| value.starts_with(scheme))
         && !value.contains(char::is_whitespace);
-    let is_file_name = value.rsplit_once('.').is_some_and(|(stem, extension)| {
-        !stem.is_empty()
-            && !value.contains('\n')
-            && FILE_EXTENSIONS
-                .iter()
-                .any(|known| extension.eq_ignore_ascii_case(known))
+    let is_file_reference = FILE_NAMESPACES.iter().any(|namespace| {
+        value
+            .get(..namespace.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(namespace))
     });
-    is_url || is_file_name
+    is_metadata_field || is_url || is_file_reference
 }
 
 /// How many words of the value are visible text: nested templates and comments
@@ -368,12 +377,24 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_url_or_file_name_is_metadata_however_many_words_it_spells() {
+    fn a_bare_url_or_the_value_of_a_media_field_is_metadata() {
         for text in [
             "{{Box|link=https://oldschool.runescape.wiki/w/Fairytale_II}}",
             "{{Box|link=//oldschool.runescape.wiki/w/Fairytale_II_Cure_a_Queen}}",
             "{{Box|image=Fairytale II quest reward interface screenshot.png}}",
+            "{{Box|Image2 = Fairytale II quest reward interface screenshot.png}}",
             "{{Box|sound=Fairy ring teleport sound effect example.OGG}}",
+            "{{Box|icon=A long description in a field that holds a file}}",
+        ] {
+            assert!(!has_argument_prose(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_value_that_starts_with_a_file_namespace_is_a_file_reference() {
+        for text in [
+            "{{Box|note=File:Fairytale II quest reward interface screenshot.png}}",
+            "{{Box|note=image:Fairytale II quest reward interface screenshot.png}}",
         ] {
             assert!(!has_argument_prose(text), "{text:?}");
         }
@@ -384,6 +405,9 @@ mod tests {
         for text in [
             "{{Box|note = Open https://oldschool.runescape.wiki/w/Fairytale_II for the walkthrough}}",
             "{{Box|note = The picture Fairytale II interface screenshot.png shows the rewards}}",
+            "{{Box|description = Find the route in the diagram labelled route.png}}",
+            "{{Box|description = Find the route in the diagram labelled route.png.}}",
+            "{{Box|description = Read the guide at https://example.com/route now}}",
         ] {
             assert!(has_argument_prose(text), "{text:?}");
         }

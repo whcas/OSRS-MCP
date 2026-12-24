@@ -66,6 +66,9 @@ pub struct Hit<'a> {
     pub page: &'a str,
     /// Section path, if this is a section result.
     pub section: Option<&'a str>,
+    /// Named template arguments of the returned text that read as written.
+    /// Empty for prose, which needs no such evidence.
+    pub readable_arguments: &'a BTreeSet<String>,
 }
 
 impl fmt::Debug for Hit<'_> {
@@ -385,9 +388,9 @@ fn match_sections(
                 .iter()
                 .zip(assessments)
                 .position(|(judgement, assessment)| {
-                    assessment.availability.is_searchable()
-                        && hit.page == judgement.page
+                    hit.page == judgement.page
                         && covers(judgement.section.as_deref(), hit.section)
+                        && hit_shows_evidence(judgement, assessment, hit)
                 });
         if let Some(index) = matching
             && seen.insert(index)
@@ -396,6 +399,22 @@ fn match_sections(
         }
     }
     matches
+}
+
+/// Whether a hit in the judged section is the text that makes it available. A
+/// section credited through a named template argument has other chunks that
+/// hold none of it, so a hit counts only when the returned text carries that
+/// argument; availability, and so the conditional denominator, still comes from
+/// anywhere in the section.
+fn hit_shows_evidence(judgement: &Judgement, assessment: &Assessment, hit: &Hit<'_>) -> bool {
+    match assessment.availability {
+        Availability::Available => true,
+        Availability::TemplateArguments => judgement
+            .argument
+            .as_deref()
+            .is_some_and(|argument| hit.readable_arguments.contains(argument)),
+        _ => false,
+    }
 }
 
 fn score_sections(
@@ -562,8 +581,14 @@ mod tests {
 
     static NO_ARGUMENTS: ReadableArguments<'static> = BTreeMap::new();
 
+    static NO_NAMES: BTreeSet<String> = BTreeSet::new();
+
     const fn hit(page: &'static str, section: Option<&'static str>) -> Hit<'static> {
-        Hit { page, section }
+        Hit {
+            page,
+            section,
+            readable_arguments: &NO_NAMES,
+        }
     }
 
     fn assert_score(actual: f64, expected: f64) {
