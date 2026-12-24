@@ -294,6 +294,238 @@ async fn limit_bounds_the_hits_and_flags_that_more_may_match() {
     shut_down(client, server).await;
 }
 
+/// A page whose strict hit omits the answer: only the "Rumours" chunk has
+/// every word of the query, and the "Cooling" chunk with the answer lacks
+/// "without".
+const FURNACE: &str = "The furnace smelts bars.\n\n== Rumours ==\nSome ask about going without \
+                       ice gloves.\n\n== Cooling ==\nWear ice gloves or pay the foreman \
+                       2500 coins. ANSWER-MARKER";
+
+fn broader_database() -> (TempDir, PathBuf) {
+    let directory = TempDir::with_prefix("osrs-mcp-wiki-tools-").unwrap();
+    let long_chunk = leaked(format!("== Long ==\n{}", "gloves ".repeat(200)));
+    let database = import_pages(
+        directory.path(),
+        "Example Wiki",
+        "https://wiki.example/w/Main_Page",
+        &[
+            Page(1, "Blast Furnace", 11, None, FURNACE),
+            Page(2, "Ring", 21, None, "The AJR is a ring."),
+            Page(3, "Padding", 31, None, long_chunk),
+        ],
+    );
+    (directory, database)
+}
+
+fn hit_titles_and_sections(search: &Value) -> Vec<(String, String)> {
+    search["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hit| {
+            (
+                hit["title"].as_str().unwrap().to_owned(),
+                hit["section_path"].to_string(),
+            )
+        })
+        .collect()
+}
+
+fn answer_rank(search: &Value) -> Option<u64> {
+    search["hits"].as_array()?.iter().find_map(|hit| {
+        hit["excerpt"]
+            .as_str()
+            .filter(|excerpt| excerpt.contains("ANSWER-MARKER"))
+            .and_then(|_| hit["rank"].as_u64())
+    })
+}
+
+const WITHOUT_QUERY: &str = "blast furnace without ice gloves";
+
+#[tokio::test]
+async fn strict_search_omits_the_answer_that_any_word_search_recovers() {
+    let (_directory, database) = broader_database();
+    let (client, server) = connect(with_excerpts(&database)).await;
+
+    let strict = call(&client, "wiki_search", json!({"query": WITHOUT_QUERY})).await;
+    let strict = success(&strict);
+    assert_eq!(answer_rank(strict), None);
+    assert_eq!(strict["hits"].as_array().unwrap().len(), 1);
+
+    let broader = call(
+        &client,
+        "wiki_search",
+        json!({"query": WITHOUT_QUERY, "match_mode": "any_word"}),
+    )
+    .await;
+    let broader = success(&broader);
+    assert_eq!(broader["match_mode"], "any_word");
+    assert!(
+        broader["match_rule"]
+            .as_str()
+            .unwrap()
+            .contains("At least one")
+    );
+    assert!(answer_rank(broader).is_some(), "{broader}");
+    let answer = broader["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|hit| hit["section_path"] == json!(["Cooling"]))
+        .unwrap();
+    assert_eq!(answer["title"], "Blast Furnace");
+    assert_eq!(answer["citation"]["revision_id"], 11);
+    assert_eq!(answer["citation"]["page_id"], 1);
+    assert_eq!(answer["occurrence"], 0);
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn omitting_the_option_or_choosing_all_words_gives_the_same_strict_results() {
+    let (_directory, database) = broader_database();
+    let (client, server) = connect(with_excerpts(&database)).await;
+    let omitted = call(&client, "wiki_search", json!({"query": WITHOUT_QUERY})).await;
+    let explicit = call(
+        &client,
+        "wiki_search",
+        json!({"query": WITHOUT_QUERY, "match_mode": "all_words"}),
+    )
+    .await;
+    assert_eq!(success(&omitted), success(&explicit));
+    let search = success(&omitted);
+    assert_eq!(search["match_mode"], "all_words");
+    assert!(
+        search["match_rule"]
+            .as_str()
+            .unwrap()
+            .contains("Every word")
+    );
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn a_query_with_no_strict_hit_has_any_word_hits() {
+    let (_directory, database) = broader_database();
+    let (client, server) = connect(with_excerpts(&database)).await;
+    let strict = call(&client, "wiki_search", json!({"query": "furnace dragon"})).await;
+    assert_eq!(success(&strict)["hits"], json!([]));
+
+    let broader = call(
+        &client,
+        "wiki_search",
+        json!({"query": "furnace dragon", "match_mode": "any_word"}),
+    )
+    .await;
+    let titles = hit_titles_and_sections(success(&broader));
+    assert_eq!(
+        titles.first().map(|(title, _)| title.as_str()),
+        Some("Blast Furnace")
+    );
+    assert!(titles.iter().all(|(title, _)| title == "Blast Furnace"));
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn an_exact_single_word_lookup_is_the_same_in_both_modes() {
+    let (_directory, database) = broader_database();
+    let (client, server) = connect(with_excerpts(&database)).await;
+    let strict = call(&client, "wiki_search", json!({"query": "AJR"})).await;
+    let broader = call(
+        &client,
+        "wiki_search",
+        json!({"query": "AJR", "match_mode": "any_word"}),
+    )
+    .await;
+    let (strict, broader) = (success(&strict), success(&broader));
+    assert_eq!(
+        hit_titles_and_sections(strict),
+        hit_titles_and_sections(broader)
+    );
+    assert_eq!(strict["hits"], broader["hits"]);
+    assert_eq!(strict["hits"][0]["title"], "Ring");
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn any_word_search_keeps_the_limit_the_excerpt_bound_and_withheld_excerpts() {
+    let (_directory, database) = broader_database();
+    let (client, server) = connect(with_excerpts(&database)).await;
+    let limited = call(
+        &client,
+        "wiki_search",
+        json!({"query": WITHOUT_QUERY, "match_mode": "any_word", "limit": 1}),
+    )
+    .await;
+    let limited = success(&limited);
+    assert_eq!(limited["limit"], 1);
+    assert_eq!(limited["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(limited["may_have_more"], true);
+
+    let long = call(
+        &client,
+        "wiki_search",
+        json!({"query": "gloves", "match_mode": "any_word"}),
+    )
+    .await;
+    let long_hit = success(&long)["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|hit| hit["title"] == "Padding")
+        .unwrap()
+        .clone();
+    assert_eq!(long_hit["excerpt_truncated"], true);
+    assert_eq!(long_hit["excerpt"].as_str().unwrap().chars().count(), 1_000);
+    assert!(long_hit["chunk_chars"].as_u64().unwrap() > 1_000);
+    shut_down(client, server).await;
+
+    let (client, server) = connect(configured(&database)).await;
+    let withheld = call(
+        &client,
+        "wiki_search",
+        json!({"query": WITHOUT_QUERY, "match_mode": "any_word"}),
+    )
+    .await;
+    assert!(!whole_result(&withheld).contains("ANSWER-MARKER"));
+    assert_eq!(success(&withheld)["excerpts"], "withheld");
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn any_word_search_scopes_to_the_requested_source_and_validates_like_strict() {
+    let (_directory, database) = broader_database();
+    let (client, server) = connect(with_excerpts(&database)).await;
+    for arguments in [
+        json!({"query": "", "match_mode": "any_word"}),
+        json!({"query": "a", "match_mode": "any_word", "limit": 11}),
+        json!({"query": "a b c d e f g h i j k l m n o p q", "match_mode": "any_word"}),
+        json!({"query": "a", "match_mode": "any_word", "site": "x".repeat(201)}),
+    ] {
+        let attempt = client
+            .call_tool(
+                CallToolRequestParams::new("wiki_search")
+                    .with_arguments(arguments.as_object().cloned().unwrap()),
+            )
+            .await;
+        assert!(attempt.is_err(), "should be refused: {arguments}");
+    }
+    let unknown_mode = call(
+        &client,
+        "wiki_search",
+        json!({"query": "furnace", "match_mode": "fuzzy"}),
+    )
+    .await;
+    assert_eq!(unknown_mode.is_error, Some(true));
+    let unknown_site = call(
+        &client,
+        "wiki_search",
+        json!({"query": "furnace", "match_mode": "any_word", "site": "Nowhere"}),
+    )
+    .await;
+    assert_eq!(failure_json(&unknown_site)["status"], "unknown_site");
+    shut_down(client, server).await;
+}
+
 #[tokio::test]
 async fn invalid_arguments_are_protocol_errors_not_wiki_failures() {
     let (_directory, database) = workshop_database();

@@ -42,7 +42,7 @@ pub use source::{
 };
 pub use store::{
     ImportSession, ImportSummary, InvalidSearch, MAX_QUERY_BYTES, MAX_QUERY_TERMS, MAX_RESULTS,
-    Operation, PageOutcome, Resolution, SearchHit, SearchQuery, SourceStats, Store, StoreError,
-    StoredChunk, StoredPage, TitleMatch,
+    MatchMode, Operation, PageOutcome, Resolution, SearchHit, SearchQuery, SourceStats, Store,
+    StoreError, StoredChunk, StoredPage, TitleMatch,
 };
 pub use timestamp::{InvalidTimestamp, RevisionTimestamp};

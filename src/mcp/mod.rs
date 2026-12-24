@@ -70,8 +70,8 @@ pub use gap_report::{GapFailure, GapFailureStatus, GapKindInput, GapOk, GapRepor
 pub use quests::{QuestCounts, QuestOutput, QuestStateOutput, QuestStatus, QuestWarningOutput};
 pub use wiki::{
     ChunkKindOutput, CitationOutput, ExcerptsOutput, LicenceOutput, LossOutput, WikiFailure,
-    WikiFailureStatus, WikiHitOutput, WikiOk, WikiSearch, WikiSourceOutput, WikiSourceStatus,
-    WikiStatus,
+    WikiFailureStatus, WikiHitOutput, WikiMatchMode, WikiOk, WikiSearch, WikiSourceOutput,
+    WikiSourceStatus, WikiStatus,
 };
 pub use wiki_page::{
     PageChunkOutput, RESPONSE_BUDGET_BYTES as WIKI_PAGE_RESPONSE_BUDGET_BYTES, SectionOutlineEntry,
