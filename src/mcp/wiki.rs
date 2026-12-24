@@ -450,6 +450,10 @@ pub struct WikiSearch {
     pub hits: Vec<WikiHitOutput>,
     /// True if the number of hits equals the limit, so more may match.
     pub may_have_more: bool,
+    /// Present only when the server can record a retrieval problem: when to do
+    /// so. Fixed text that does not depend on the hits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 /// What one source holds.
@@ -563,7 +567,9 @@ impl OsrsMcpServer {
         let match_mode = query.mode().into();
         let excerpts = self.wiki_source.excerpts();
         let outcome = blocking(move || commands::search(&SearchRequest { corpus, query })).await?;
-        into_wiki_result(outcome.map(|report| search_output(&report, limit, match_mode, excerpts)))
+        into_wiki_result(outcome.map(|report| {
+            self.with_retrieval_hint(search_output(&report, limit, match_mode, excerpts))
+        }))
     }
 }
 
@@ -685,6 +691,7 @@ fn search_output(
             .map(|(index, hit)| hit_output(index + 1, hit, &report.source, excerpts))
             .collect(),
         may_have_more: report.hits.len() >= limit,
+        hint: None,
     }
 }
 
