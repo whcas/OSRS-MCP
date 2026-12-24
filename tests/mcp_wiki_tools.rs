@@ -3,11 +3,15 @@
 //! is imported from a small synthetic export in a temporary directory. No
 //! real Wiki content, network or local data is involved.
 
+#[path = "mcp_wiki_tools/fairy_ring.rs"]
+mod fairy_ring;
+
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use osrs_mcp::mcp::OsrsMcpServer;
+use osrs_mcp::runelite::LocalExportSource;
 use osrs_mcp::wiki::commands::{ImportRequest, import};
 use osrs_mcp::wiki::{ExcerptSetting, LocalWikiSource};
 use rmcp::{
@@ -89,11 +93,19 @@ fn workshop_database() -> (TempDir, PathBuf) {
 }
 
 async fn connect(source: LocalWikiSource) -> (Client, JoinHandle<()>) {
+    connect_with_account(source, LocalExportSource::unconfigured()).await
+}
+
+async fn connect_with_account(
+    source: LocalWikiSource,
+    account: LocalExportSource,
+) -> (Client, JoinHandle<()>) {
     let (client_io, server_io) = tokio::io::duplex(65536);
     let server = tokio::spawn(async move {
         let running = OsrsMcpServer::new()
             .expect("server should be configured")
             .with_wiki_source(source)
+            .with_export_source(account)
             .serve(server_io)
             .await
             .expect("server should initialise");
