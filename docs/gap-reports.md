@@ -73,8 +73,19 @@ configured, `wiki_page` adds a `hint` to an exact-title miss
 (`page_not_imported`, or `redirect_target_not_imported`) saying a client can
 record it once with `missing_page`. The hint asks for the title that was looked
 up and for the same `site` if one was given. Found pages, missing sections and
-searches with no hits carry no hint, and nothing is hinted when the call would
-be refused.
+searches with no hits never suggest `missing_page`, and nothing is hinted when
+the call would be refused.
+
+### The reminder on searches
+
+When `report_gap` is on and `OSRS_MCP_GAP_REPORTS` is set, every successful
+`wiki_search` result carries a fixed `hint`: if a fallback source shows that an
+already-imported page or section held the answer but search did not surface it,
+record it at most once per task with `retrieval_problem`. The server cannot tell
+whether hits answer the question, so the reminder appears even when search
+returns hits. Zero hits alone prove neither a retrieval problem nor a missing
+page. Searching records nothing. The field is absent when reporting is off or
+the file is unconfigured.
 
 The server instructions and the tool description tell the agent to report only
 after it fell back to another source and knows what was missing, at most once

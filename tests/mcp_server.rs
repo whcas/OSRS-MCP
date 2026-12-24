@@ -14,12 +14,11 @@ use tokio::task::JoinHandle;
 async fn connect() -> (RunningService<RoleClient, ()>, JoinHandle<()>) {
     let (client_io, server_io) = tokio::io::duplex(8192);
     let server = tokio::spawn(async move {
-        let running = OsrsMcpServer::new()
+        OsrsMcpServer::new()
             .expect("server should be configured")
             .serve(server_io)
             .await
-            .expect("server should initialise");
-        running
+            .expect("server should initialise")
             .waiting()
             .await
             .expect("server should shut down cleanly");
