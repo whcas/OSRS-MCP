@@ -24,13 +24,15 @@ const PROGRESS: &str = include_str!("fixtures/data_sync/progress.synthetic.json"
 async fn connect(source: DataSyncSource) -> (Client, JoinHandle<()>) {
     let (client_io, server_io) = tokio::io::duplex(65536);
     let server = tokio::spawn(async move {
-        let running = OsrsMcpServer::new()
+        OsrsMcpServer::new()
             .expect("server should be configured")
             .with_data_sync_source(source)
             .serve(server_io)
             .await
-            .expect("server should initialise");
-        running.waiting().await.expect("clean shutdown");
+            .expect("server should initialise")
+            .waiting()
+            .await
+            .expect("clean shutdown");
     });
     let client = ().serve(client_io).await.expect("client should initialise");
     (client, server)
