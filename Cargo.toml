@@ -24,7 +24,7 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 rmcp = { version = "3.11", default-features = false, features = ["server", "macros", "transport-io"] }
 # Local Wiki corpus store (ADR-0004). `bundled` compiles SQLite, with FTS5, into
 # the binary so the database does not depend on the system library.
-rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 # `raw_value` only adds the `RawValue` type: the market client reads average
 # prices from their exact text, and the RuneLite parser reads `stats` in file
