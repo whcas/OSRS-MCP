@@ -102,14 +102,16 @@ async fn connect_with_account(
 ) -> (Client, JoinHandle<()>) {
     let (client_io, server_io) = tokio::io::duplex(65536);
     let server = tokio::spawn(async move {
-        let running = OsrsMcpServer::new()
+        OsrsMcpServer::new()
             .expect("server should be configured")
             .with_wiki_source(source)
             .with_export_source(account)
             .serve(server_io)
             .await
-            .expect("server should initialise");
-        running.waiting().await.expect("clean shutdown");
+            .expect("server should initialise")
+            .waiting()
+            .await
+            .expect("clean shutdown");
     });
     let client = ().serve(client_io).await.expect("client should initialise");
     (client, server)
