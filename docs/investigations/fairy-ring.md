@@ -7,6 +7,16 @@ you have permission yet. Check your quest journal’s latest objective first,
 before travelling to Zanaris. If that still leaves access unclear, try a
 fairy ring with the required staff equipped.
 
+## What the earlier advisor concluded
+
+[The Work Mode pilot notes in #132](https://github.com/whcas/OSRS-MCP/issues/132#work-mode-pilot-feedback)
+report that the advisor could not confirm fairy-ring access from Fairytale II
+being in progress. The maintainer then suggested checking the quest journal
+before travelling to Zanaris. The example above incorporates that feedback.
+
+The issue records neither a shared run nor a tool-call trace. The calls below
+belong to the synthetic test and do not reconstruct the earlier session.
+
 ## Repeat the pilot
 
 Run this from the repository root.
