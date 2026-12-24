@@ -85,8 +85,10 @@ Warm: 3 warm-up calls, then 10 repetitions of each of the 48 queries (480 calls 
 | --- | --- | --- | --- |
 | S via MCP stdio | 0.30 ms | 0.40 ms | Most queries return no hits |
 | O via MCP stdio | 2.81 ms | 4.14 ms | |
-| H, MPS | 10.3 ms | 12.7 ms | Medians: embed 7.34, scan 0.30, FTS 2.75, RRF 0.01, render 0.02 |
-| H, CPU | 14.3 ms | 16.1 ms | Embed 11.12 |
+| H, MPS (Python prototype, whole query) | 10.3 ms | 12.7 ms | Medians: embed 7.34, scan 0.30, FTS 2.75, RRF 0.01, render 0.02 |
+| H, CPU (Python prototype, whole query) | 14.3 ms | 16.1 ms | Embed 11.12 |
+
+The H rows are the total of one warm query in a Python and PyTorch prototype (embedding, vector scan, lexical query, fusion and rendering), measured in-process. They are not an increment over O and not a Rust MCP round-trip latency; the S and O rows are MCP stdio round trips.
 
 Cold start, reported separately. MCP spawn to first search response: 5.1 ms (S), 6.1 ms (O). For H, in fresh `python -I` processes (n = 5, OS file cache warm, so this is not a cold disk read): 1.52 s on MPS (import 0.78, model load 0.67, index load 0.0015, first query 0.071) and 1.33 s on CPU (model load 0.51, first query 0.033). The S334 index is 14,548,992 bytes (4,736 x 768 float32). A one-off build took 33 s on MPS; a CPU build was not measured.
 
@@ -101,7 +103,7 @@ Fixed before any run, on S334 over the 44 answerable questions.
 ## Recommendation
 
 1. **Retain the broader mode as opt-in.** It is a clear gain over strict. A default change is not supported by the pre-set rule because of the volume of text returned; revisit if a result limit, or falling back to broader only when strict returns nothing, is considered. That is a separate decision and was not tested here.
-2. **Pursue a hybrid trial**, as an opt-in local option, keeping the broader mode as the lexical leg. Its added gain is concentrated in vocabulary-mismatch and exact-fact questions outside the reviewed set, at about 10 ms warm and a roughly 1.3 to 1.5 s one-off startup. The local runtime, model distribution and index lifecycle need a separate design decision record before any production dependency is added.
+2. **Pursue a hybrid trial**, as an opt-in local option, keeping the broader mode as the lexical leg. Its added gain is concentrated in vocabulary-mismatch and exact-fact questions outside the reviewed set, at about 10 ms for a whole warm query and a roughly 1.3 to 1.5 s one-off startup in the Python prototype (a Rust MCP round trip is not yet measured). The local runtime, model distribution and index lifecycle need a separate design decision record before any production dependency is added.
 3. **Do not read the margin as settled.** Hybrid equals broader on the six reviewed questions, the differences come from LLM-judged labels, and the snapshot family is a single one.
 
 ## Limitations
