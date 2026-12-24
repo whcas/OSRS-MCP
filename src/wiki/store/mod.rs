@@ -64,7 +64,7 @@ pub use error::{Operation, StoreError};
 use lookup::title_key;
 pub use lookup::{Resolution, TitleMatch};
 pub use search::{
-    InvalidSearch, MAX_QUERY_BYTES, MAX_QUERY_TERMS, MAX_RESULTS, SearchHit, SearchQuery,
+    InvalidSearch, MAX_QUERY_BYTES, MAX_QUERY_TERMS, MAX_RESULTS, MatchMode, SearchHit, SearchQuery,
 };
 pub use stats::SourceStats;
 
