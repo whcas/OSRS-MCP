@@ -8,8 +8,8 @@
 - Issue authors and coordinating agents should plan work around small, independently reviewable PRs. Identify natural delivery boundaries before assigning or implementing work; an issue may span multiple coherent PRs, each leaving the project functional and verified. Assess review complexity (responsibilities, decisions and behavioural changes), not raw diff size; distinguish implementation from tests, documentation and generated files.
 - Implementing agents should flag material scope growth and reassess delivery boundaries with the coordinator before continuing. Avoid oversized PRs, arbitrary line limits, artificial fragmentation and unnecessary dependencies between PRs. Never reduce test coverage to meet a size target.
 - Prefer TDD for business logic: define behaviour, write a failing test, implement, then refactor. For significant logic, obtain maintainer agreement on the expected behaviour before implementing.
-- Open a PR linked to the issue. Report assumptions, verification results and limitations. Do not merge PRs, change repository protections or deploy without explicit maintainer action.
-- In T3, before handing off a PR the agent opened, have the parent thread enable the native PR watch and confirm it is active. Report any blocker to enabling it. When the watch wakes the thread, check the current PR head, address clear in-scope review feedback or CI failures, and reply on GitHub with verification where appropriate. Leave final approval and merge to the maintainer.
+- Open a PR linked to the issue. Report assumptions, verification results and limitations. Follow the squash-merge rules below. Do not change repository protections or deploy without explicit maintainer action.
+- In T3, before handing off a PR the agent opened, have the parent thread enable the native PR watch and confirm it is active. Report any blocker to enabling it. When the watch wakes the thread, check the current PR head, address clear in-scope review feedback or CI failures, and reply on GitHub with verification where appropriate. Leave the merge decision to the maintainer.
 - Record significant architectural decisions in `docs/adr/`; avoid ADRs for routine implementation details.
 
 ## Commit discipline
@@ -18,7 +18,7 @@
 - Each commit should be coherent and independently understandable, with a descriptive message explaining its purpose.
 - Prefer commits that leave the project buildable and relevant tests passing. Separate implementation, configuration, documentation and refactoring when they are independently reviewable.
 - Do not split a small coherent change artificially, commit every red-green-refactor step, or manufacture or rewrite history to satisfy these guidelines.
-- Feature-branch commits support development and review; the maintainer squash-merges the completed PR into `main`.
+- Feature-branch commits support development and review; completed PRs are squash-merged into `main`.
 
 ## Code quality
 
@@ -70,3 +70,10 @@
 - Use the PR template to explain what the maintainer should decide, where to look and what evidence supports the change. Flag changes to public behaviour, data or migrations, permissions, and other decisions that need closer maintainer review.
 - The coordinator refreshes the PR description after verification and independent review. Record the reviewed commit, what the reviewer checked, how findings were addressed, and any outstanding verification or decisions. Have substantive changes made after review independently re-reviewed before handing the PR to the maintainer.
 - Human review is required before merge, even if automated checks and AI review pass.
+
+### Squash merge after maintainer approval
+
+- Present the PR for human review with its current head, outstanding findings and check status. The maintainer can approve while CI is running or the branch is behind `main`. Accept a direct approval of the PR as presented in the agent conversation, or a GitHub Approve review clearly attributable to the maintainer. Record the reviewed head yourself. A GitHub comment under an account shared with agents does not establish who approved.
+- After approval, the coordinator owns the branch sync, CI wait and squash merge. Keep the PR watch active in T3. When the branch needs updating, merge current `main` into the PR branch and push normally. Carry the approval forward only for a clean, mechanical sync that preserves the approved PR changes. Verify the result contains only the previously verified PR head and the intended `main` changes, with no manual edits or unrelated commits. Repeat the sync and CI wait if required.
+- Once CI is green for the current verified head and GitHub allows the merge, squash-merge through GitHub using that full SHA as the expected head (for example `gh pr merge <number> --squash --match-head-commit <full-sha>`). Verify the PR merged and report the squash commit.
+- Ask for a fresh decision if conflict resolution, a CI fix or another change alters the approved PR, or if GitHub requires a fresh review. Report other blockers that the coordinator cannot resolve. Never bypass branch rules or use administrator override.
