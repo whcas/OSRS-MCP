@@ -62,10 +62,9 @@ const NEXT_STEPS: &str = "The report is kept in a local file for the person to r
 was sent anywhere, no issue was filed and no Wiki page was requested. Carry on answering the \
 person's question; do not report the same gap again in this task.";
 
-const RETRIEVAL_HINT: &str = "If you fall back to another source and it shows that an \
-already-imported page or section held the answer but search did not surface it, record that at \
-most once per task with report_gap kind retrieval_problem. No hits alone show neither a retrieval problem \
-nor a missing page.";
+const RETRIEVAL_HINT: &str = "If a fallback confirms that an already-imported page or section \
+held the answer but search missed it, call report_gap with kind: \"retrieval_problem\" at most \
+once per task for that gap. Zero hits alone prove neither a retrieval problem nor a missing page.";
 
 /// What kind of gap is being reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]

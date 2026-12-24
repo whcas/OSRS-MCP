@@ -1040,7 +1040,7 @@ async fn enabled_a_search_that_misses_the_answer_leads_to_a_retrieval_report() {
             "retrieval_problem",
             "already-imported page or section",
             "at most once per task",
-            "No hits alone",
+            "Zero hits alone prove neither a retrieval problem nor a missing page",
         ] {
             assert!(hint.contains(expected), "{query}: {hint}");
         }

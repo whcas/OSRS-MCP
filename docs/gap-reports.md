@@ -81,10 +81,11 @@ the call would be refused.
 When `report_gap` is on and `OSRS_MCP_GAP_REPORTS` is set, every successful
 `wiki_search` result carries a fixed `hint`: if a fallback source shows that an
 already-imported page or section held the answer but search did not surface it,
-record it at most once per task with `retrieval_problem`. It is there whether or not
-there were hits, because the server cannot tell whether hits answer the
-question, and it says that no hits alone show neither a retrieval problem nor a
-missing page. Searching still records nothing. The field is absent otherwise.
+record it at most once per task with `retrieval_problem`. The server cannot tell
+whether hits answer the question, so the reminder appears even when search
+returns hits. Zero hits alone prove neither a retrieval problem nor a missing
+page. Searching records nothing. The field is absent when reporting is off or
+the file is unconfigured.
 
 The server instructions and the tool description tell the agent to report only
 after it fell back to another source and knows what was missing, at most once
