@@ -9,6 +9,7 @@
 - Implementing agents should flag material scope growth and reassess delivery boundaries with the coordinator before continuing. Avoid oversized PRs, arbitrary line limits, artificial fragmentation and unnecessary dependencies between PRs. Never reduce test coverage to meet a size target.
 - Prefer TDD for business logic: define behaviour, write a failing test, implement, then refactor. For significant logic, obtain maintainer agreement on the expected behaviour before implementing.
 - Open a PR linked to the issue. Report assumptions, verification results and limitations. Do not merge PRs, change repository protections or deploy without explicit maintainer action.
+- In T3, before handing off a PR the agent opened, have the parent thread enable the native PR watch and confirm it is active. Report any blocker to enabling it. When the watch wakes the thread, check the current PR head, address clear in-scope review feedback or CI failures, and reply on GitHub with verification where appropriate. Leave final approval and merge to the maintainer.
 - Record significant architectural decisions in `docs/adr/`; avoid ADRs for routine implementation details.
 
 ## Commit discipline
