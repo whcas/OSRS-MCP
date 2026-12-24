@@ -116,7 +116,7 @@ Fixed before any run, on S334 over the 44 answerable questions.
 - Human spot checks that could change a headline comparison. One label cannot move the aggregate margins (+7 for H over O and +21 for O over S), but the zero-regression gates are more fragile than the margins, so q032 and q034 come first:
   - **q032** (Fairytale II - Cure a Queen > Details, truncated before the skill levels; shown by S and H at rank 2, not by O). Uncredited under the credit rule. If a human credits it, S and H each gain a reviewed answer that O lacks, so strict-to-broader would have a reviewed regression and the opt-in gate (no reviewed regression) would fail on that count, even though the other 21 gains stand.
   - **q034** has two credited chunks: the Sink (Blast Furnace) lead (shown by S and O at rank 2) and Blast Furnace > Operating the Blast Furnace > Blast Furnace worlds (shown by O and H at rank 4). If only the Sink credit is rejected, S loses q034 while O and H keep it, so there is no regression (strict-to-broader gains a reviewed answer instead). If only the Blast Furnace worlds credit is rejected, S and O keep q034 through Sink but H loses it, which fails the hybrid gate (no reviewed answer that O has may be lost). If both are rejected no method answers q034.
-  - **e03** (H), **e04** (H), **r05** (H) and **t05** (O, H) are fresh or T questions; each moves the aggregate counts by one and no gate.
+  - **e03** (H), **e04** (H), **r05** (H) and **t05** (O, H) are questions outside the six reviewed ones (fresh, R and T); each moves the aggregate counts by one and no gate.
 - Not run: the cross-encoder, other embedding models, a larger snapshot, new queries.
 
 ## Deviations from the frozen design
