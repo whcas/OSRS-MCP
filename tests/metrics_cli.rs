@@ -51,7 +51,7 @@ fn summary_and_clear_share_history_across_working_directories() {
 
     let report = run(&home, &["summary", "--since", "7d"]);
     assert!(report.status.success());
-    assert!(report.stderr.is_empty());
+    assert_eq!(report.stderr, b"");
     let text = String::from_utf8(report.stdout).unwrap();
     let mut lines = text.lines();
     assert_eq!(lines.next(), Some("Tool usage over the last 7d"));
@@ -85,7 +85,7 @@ fn inaccessible_history_is_an_error_without_exposing_paths_or_contents() {
     for action in ["summary", "clear"] {
         let result = run(&home, &[action]);
         assert_eq!(result.status.code(), Some(1));
-        assert!(result.stdout.is_empty());
+        assert_eq!(result.stdout, b"");
         let diagnostic = String::from_utf8(result.stderr).unwrap();
         assert!(!diagnostic.contains("synthetic-private-content"));
         assert!(!diagnostic.contains(home.path().to_str().unwrap()));

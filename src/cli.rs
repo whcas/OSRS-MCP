@@ -62,7 +62,7 @@ pub enum Command {
 }
 
 /// Commands operating on the local tool usage history.
-#[derive(Debug, Subcommand)]
+#[derive(Clone, Copy, Debug, Subcommand)]
 pub enum MetricsCommand {
     /// Show counts, latency and result sizes by tool.
     Summary {
