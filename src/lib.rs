@@ -11,6 +11,7 @@ pub mod eval;
 pub mod gaps;
 pub mod market;
 pub mod mcp;
+pub mod metrics;
 pub mod profit;
 pub mod runelite;
 pub mod wiki;
