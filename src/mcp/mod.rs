@@ -5,6 +5,7 @@
 //! read-only, except two that each write one local file and exist only when the
 //! person enabled them, with `server_info` naming them: `request_wiki_pages`
 //! adds to the Wiki request queue and `report_gap` records a gap report.
+//! The stdio service separately records local usage metrics by default.
 //!
 //! Each tool family lives in its own submodule with its own router, and
 //! [`OsrsMcpServer::new`] combines them. Adding a family is one module plus one
@@ -27,6 +28,7 @@ mod provenance;
 mod quests;
 #[cfg(test)]
 mod test_support;
+mod usage;
 mod wiki;
 mod wiki_page;
 mod wiki_request_pages;
@@ -260,6 +262,7 @@ impl ServerHandler for OsrsMcpServer {
 /// Serves MCP over the process's standard input and output until the client
 /// disconnects.
 ///
+/// Set `OSRS_MCP_METRICS=0` to disable local recording of tool usage.
 /// Stdout carries protocol messages only; callers must send diagnostics to
 /// stderr.
 ///
@@ -274,7 +277,7 @@ pub async fn serve_stdio() -> Result<(), ServeError> {
         .with_data_sync_source(DataSyncSource::from_env())
         .with_wiki_source(LocalWikiSource::from_env())
         .with_gap_source(GapReportSource::from_env());
-    serve(server, rmcp::transport::stdio()).await
+    usage::serve_stdio(server).await
 }
 
 /// A boxed underlying error, kept so callers can walk the source chain.
@@ -295,7 +298,10 @@ pub enum ServeError {
     Connection(#[source] Cause),
 }
 
-async fn serve<T, E, A>(server: OsrsMcpServer, transport: T) -> Result<(), ServeError>
+async fn serve<T, E, A>(
+    server: impl rmcp::Service<rmcp::RoleServer>,
+    transport: T,
+) -> Result<(), ServeError>
 where
     T: IntoTransport<rmcp::RoleServer, E, A>,
     E: std::error::Error + Send + Sync + 'static,

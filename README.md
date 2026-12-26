@@ -26,7 +26,7 @@ Provide LLM clients with reliable, efficient access to game knowledge, live Hard
 
 ## Local feature defaults
 
-The maintainer is the sole intended user of OSRS-MCP. Design local features to work in the maintainer’s everyday workflow as soon as their prerequisites are available. For example, Wiki search needs the database location. Future local usage metrics should work without setup, with an opt-out if useful.
+The maintainer is the sole intended user of OSRS-MCP. Design local features to work in the maintainer’s everyday workflow as soon as their prerequisites are available. For example, Wiki search needs the database location. Local usage metrics work without setup and can be disabled.
 
 The server can maintain its own local files while remaining advisory in game. Two MCP tools currently require extra flags in addition to file locations. Set `OSRS_MCP_WIKI_QUEUE_WRITES=1` for [Wiki page requests](docs/wiki-tools.md) and `OSRS_MCP_GAP_REPORT_WRITES=1` for [gap reports](docs/gap-reports.md).
 
@@ -55,7 +55,13 @@ Gap reports (`osrs-mcp gaps list|dismiss`, and the opt-in `report_gap` tool that
 
 ## Local usage metrics
 
-Run `osrs-mcp metrics summary --since 30d` to inspect tool usage in `~/.osrs-mcp/metrics.sqlite3` from any working directory. The reporting commands are available before automatic collection in `serve`. Missing or empty history reports no calls and creates no files.
+Run `osrs-mcp metrics summary --since 30d` to inspect tool usage in `~/.osrs-mcp/metrics.sqlite3` from any working directory. Missing or empty history reports no calls and creates no files.
+
+`osrs-mcp serve` records completed tool calls automatically. Set `OSRS_MCP_METRICS=0` in the server environment and restart it to stop collection without deleting history. The in-memory server used by library clients does not start a recorder.
+
+Each sample contains the completion time, registered tool name (or `<unknown>`), outcome, elapsed time and result size when available. No arguments, results, error messages or client identifiers are saved. Nothing is sent externally. Tool names and timestamps can still reveal activity patterns.
+
+Read-only tools also generate metrics. The `server_info` fields and tool annotations describe what the tool itself does. Discovery and handshakes are excluded. Recording runs in the background and may lose samples if storage is unavailable or busy, the queue fills or the process exits abruptly. For a clean reset, stop running servers before clearing history.
 
 Example with synthetic data:
 
