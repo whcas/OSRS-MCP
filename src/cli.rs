@@ -24,8 +24,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 pub use gaps::GapsCommand;
 pub use queue::QueueCommand;
 
-/// Read-only advisory MCP server for Old School `RuneScape` Hardcore worlds, and
-/// local Wiki tools.
+/// Advisory MCP server for Old School `RuneScape` Hardcore worlds and local tools.
 #[derive(Debug, Parser)]
 #[command(name = "osrs-mcp", version, subcommand_required = true)]
 pub struct Cli {
@@ -45,6 +44,12 @@ pub enum Command {
         #[command(subcommand)]
         command: WikiCommand,
     },
+    /// Inspect or clear local MCP tool usage.
+    Metrics {
+        /// The metrics command to run.
+        #[command(subcommand)]
+        command: MetricsCommand,
+    },
     /// Triage what clients reported they could not get from the server.
     ///
     /// Reports stay in a local file. Nothing is sent anywhere or filed as an
@@ -54,6 +59,30 @@ pub enum Command {
         #[command(subcommand)]
         command: GapsCommand,
     },
+}
+
+/// Commands operating on the local tool usage history.
+#[derive(Debug, Subcommand)]
+pub enum MetricsCommand {
+    /// Show counts, latency and result sizes by tool.
+    Summary {
+        /// Rolling window in whole days, from 1d to 90d.
+        #[arg(long, default_value = "30d", value_parser = parse_days, value_name = "Nd")]
+        since: u32,
+    },
+    /// Permanently remove all local tool usage history.
+    Clear,
+}
+
+fn parse_days(value: &str) -> Result<u32, String> {
+    use crate::metrics::RETENTION_DAYS;
+
+    value
+        .strip_suffix('d')
+        .filter(|digits| digits.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|digits| digits.parse().ok())
+        .filter(|days| (1..=RETENTION_DAYS).contains(days))
+        .ok_or_else(|| format!("expected a duration from 1d to {RETENTION_DAYS}d"))
 }
 
 /// A Wiki command. All of them are offline; `import` and `queue` write, each
@@ -267,6 +296,23 @@ mod tests {
 
     fn kind(args: &[&str]) -> ErrorKind {
         parse(args).unwrap_err().kind()
+    }
+
+    #[test]
+    fn metrics_window_requires_whole_days_within_retention() {
+        for window in ["1d", "90d"] {
+            parse(&["metrics", "summary", "--since", window]).unwrap();
+        }
+        for window in ["0d", "91d", "1", "2h", "1.5d", "+2d", "9999999999999d"] {
+            assert_eq!(
+                kind(&["metrics", "summary", "--since", window]),
+                ErrorKind::ValueValidation
+            );
+        }
+        assert_eq!(
+            kind(&["metrics", "clear", "--since", "1d"]),
+            ErrorKind::UnknownArgument
+        );
     }
 
     #[test]

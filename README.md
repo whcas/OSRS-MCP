@@ -53,6 +53,25 @@ Gap reports (`osrs-mcp gaps list|dismiss`, and the opt-in `report_gap` tool that
 
 `search` and `page` open the database read-only and never create, initialise or upgrade it. The MCP server's [Wiki tools](docs/wiki-tools.md) read the same database through `OSRS_MCP_WIKI_DB`. See [ADR-0005](docs/adr/0005-wiki-command-line.md) and [ADR-0004](docs/adr/0004-wiki-store-sqlite.md).
 
+## Local usage metrics
+
+Run `osrs-mcp metrics summary --since 30d` to inspect tool usage in `~/.osrs-mcp/metrics.sqlite3` from any working directory. The reporting commands are available before automatic collection in `serve`. Missing or empty history reports no calls and creates no files.
+
+Example with synthetic data:
+
+```text
+Tool usage over the last 30d
+Tool                    Calls  Success  Tool errors  Protocol errors  Median ms   P95 ms  Mean bytes
+wiki_page                   8        7            1                0      3.500    5.000       942.5
+```
+
+- `--since` accepts `1d` through `90d` and defaults to `30d`. The window includes both endpoints, from that many 24-hour periods ago through now. Recording a call removes entries older than 90 days.
+- Success, tool errors and protocol errors count completed calls. An empty successful search counts as a success. These counts cannot tell whether the player’s task was solved.
+- Dispatch latency includes every outcome. The median averages the two middle values for even counts. P95 uses nearest rank, rounding 95% of the count up to the next whole rank.
+- Mean bytes averages known UTF-8 sizes of serialised tool results, excluding transport framing. A dash means no sizes were available. Byte counts do not measure model tokens.
+
+`osrs-mcp metrics clear` permanently removes all recorded metrics, regardless of age. It leaves Wiki data, gap reports and account exports untouched.
+
 ## Running the MCP server
 
 Build the binary (the pinned toolchain is installed by rustup automatically):
