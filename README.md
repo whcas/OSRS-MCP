@@ -1,6 +1,6 @@
 # OSRS Hardcore Worlds Advisor MCP
 
-A model-agnostic, read-only (by default) advisory service for Old School RuneScape Hardcore worlds, built in Rust and exposed via the Model Context Protocol (MCP).
+A model-agnostic advisory service for Old School RuneScape Hardcore worlds, built in Rust and exposed via the Model Context Protocol (MCP).
 
 ## Purpose
 
@@ -24,9 +24,11 @@ Provide LLM clients with reliable, efficient access to game knowledge, live Hard
 - Keep personal data local and out of version control.
 - Start simple; measure retrieval quality before adding embeddings or more complex infrastructure.
 
-## Development status
+## Local feature defaults
 
-Early development. A minimal read-only MCP server (`osrs-mcp serve`, stdio transport) exposes `server_info` and the first market tools, `item_search` and `item_prices`; further OSRS functionality is not implemented yet. Initial milestones are Rust tooling and CI, a minimal MCP server, verification in Claude and ChatGPT, and investigation of Wiki acquisition and licensing. SQLite and local section-based retrieval are proposed directions, not settled implementation requirements.
+The maintainer is the sole intended user of OSRS-MCP. Design local features to work in the maintainer’s everyday workflow as soon as their prerequisites are available. For example, Wiki search needs the database location. Future local usage metrics should work without setup, with an opt-out if useful.
+
+The server can maintain its own local files while remaining advisory in game. Two MCP tools currently require extra flags in addition to file locations. Set `OSRS_MCP_WIKI_QUEUE_WRITES=1` for [Wiki page requests](docs/wiki-tools.md) and `OSRS_MCP_GAP_REPORT_WRITES=1` for [gap reports](docs/gap-reports.md).
 
 ## Contributing
 
