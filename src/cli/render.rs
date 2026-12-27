@@ -1,4 +1,4 @@
-//! Plain-text output of the Wiki commands. Every function is pure: it returns
+//! Plain-text output of local commands. Every function is pure: it returns
 //! the text to print and leaves printing and exit codes to the caller.
 //!
 //! Wiki content is untrusted, and a terminal acts on control characters, so
@@ -21,6 +21,36 @@ use crate::wiki::{ChunkKind, Loss, Resolution, SearchHit, StoredPage};
 
 /// How many characters of a chunk a search hit shows.
 const SNIPPET_CHARS: usize = 240;
+
+/// Per-tool counts and timings for the requested window.
+#[must_use]
+pub fn metrics(days: u32, rows: &[crate::metrics::ToolSummary]) -> String {
+    if rows.is_empty() {
+        return format!("No tool calls recorded in the last {days}d.\n");
+    }
+    let mut text = format!(
+        "Tool usage over the last {days}d\n\
+         Tool                    Calls  Success  Tool errors  Protocol errors  Median ms   P95 ms  Mean bytes\n"
+    );
+    for row in rows {
+        let bytes = row
+            .mean_bytes
+            .map_or_else(|| "-".to_owned(), |n| format!("{n:.1}"));
+        let _ = writeln!(
+            text,
+            "{:<22} {:>6} {:>8} {:>12} {:>16} {:>10.3} {:>8.3} {:>11}",
+            plain(&row.tool),
+            row.calls,
+            row.successes,
+            row.tool_errors,
+            row.protocol_errors,
+            row.median_ms,
+            row.p95_ms,
+            bytes,
+        );
+    }
+    text
+}
 
 /// Text for the `wiki import` report.
 #[must_use]
