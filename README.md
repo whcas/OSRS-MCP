@@ -1,6 +1,6 @@
 # OSRS Hardcore Worlds Advisor MCP
 
-A model-agnostic, read-only (by default) advisory service for Old School RuneScape Hardcore worlds, built in Rust and exposed via the Model Context Protocol (MCP).
+A model-agnostic advisory service for Old School RuneScape Hardcore worlds, built in Rust and exposed via the Model Context Protocol (MCP).
 
 ## Purpose
 
@@ -24,9 +24,11 @@ Provide LLM clients with reliable, efficient access to game knowledge, live Hard
 - Keep personal data local and out of version control.
 - Start simple; measure retrieval quality before adding embeddings or more complex infrastructure.
 
-## Development status
+## Local feature defaults
 
-Early development. A minimal read-only MCP server (`osrs-mcp serve`, stdio transport) exposes `server_info` and the first market tools, `item_search` and `item_prices`; further OSRS functionality is not implemented yet. Initial milestones are Rust tooling and CI, a minimal MCP server, verification in Claude and ChatGPT, and investigation of Wiki acquisition and licensing. SQLite and local section-based retrieval are proposed directions, not settled implementation requirements.
+The maintainer is the sole intended user of OSRS-MCP. Design local features to work in the maintainer’s everyday workflow as soon as their prerequisites are available. For example, Wiki search needs the database location. Future local usage metrics should work without setup, with an opt-out if useful.
+
+The server can maintain its own local files while remaining advisory in game. Two MCP tools currently require extra flags in addition to file locations. Set `OSRS_MCP_WIKI_QUEUE_WRITES=1` for [Wiki page requests](docs/wiki-tools.md) and `OSRS_MCP_GAP_REPORT_WRITES=1` for [gap reports](docs/gap-reports.md).
 
 ## Contributing
 
@@ -50,6 +52,25 @@ A manual page request queue (`osrs-mcp wiki queue add|list|titles|refresh|dismis
 Gap reports (`osrs-mcp gaps list|dismiss`, and the opt-in `report_gap` tool that records them) are a local file of short notes about what a client could not get from the server, for triage; see [docs/gap-reports.md](docs/gap-reports.md).
 
 `search` and `page` open the database read-only and never create, initialise or upgrade it. The MCP server's [Wiki tools](docs/wiki-tools.md) read the same database through `OSRS_MCP_WIKI_DB`. See [ADR-0005](docs/adr/0005-wiki-command-line.md) and [ADR-0004](docs/adr/0004-wiki-store-sqlite.md).
+
+## Local usage metrics
+
+Run `osrs-mcp metrics summary --since 30d` to inspect tool usage in `~/.osrs-mcp/metrics.sqlite3` from any working directory. The reporting commands are available before automatic collection in `serve`. Missing or empty history reports no calls and creates no files.
+
+Example with synthetic data:
+
+```text
+Tool usage over the last 30d
+Tool                    Calls  Success  Tool errors  Protocol errors  Median ms   P95 ms  Mean bytes
+wiki_page                   8        7            1                0      3.500    5.000       942.5
+```
+
+- `--since` accepts `1d` through `90d` and defaults to `30d`. The window includes both endpoints, from that many 24-hour periods ago through now. Recording a call removes entries older than 90 days.
+- Success, tool errors and protocol errors count completed calls. An empty successful search counts as a success. These counts cannot tell whether the player’s task was solved.
+- Dispatch latency includes every outcome. The median averages the two middle values for even counts. P95 uses nearest rank, rounding 95% of the count up to the next whole rank.
+- Mean bytes averages known UTF-8 sizes of serialised tool results, excluding transport framing. A dash means no sizes were available. Byte counts do not measure model tokens.
+
+`osrs-mcp metrics clear` permanently removes all recorded metrics, regardless of age. It leaves Wiki data, gap reports and account exports untouched.
 
 ## Running the MCP server
 

@@ -1,5 +1,12 @@
 # Engineering instructions
 
+## Project scope and defaults
+
+The maintainer is the sole intended user of OSRS-MCP. Issue authors, implementers and reviewers should optimise for the maintainer’s everyday workflow.
+
+- Enable ordinary local features as soon as their prerequisites are available. A Wiki database path tells the server where to find data. A separate enable flag needs a concrete risk or requirement documented in the proposal.
+- Add an opt-out only when disabling a feature is useful. For example, future local usage metrics should work without setup. The existing opt-ins for Wiki requests and gap reports are exceptions.
+
 ## Workflow
 
 - Start from the relevant GitHub issue; inspect acceptance criteria and existing code. Do not expand scope without approval.
@@ -40,7 +47,7 @@
 - Prefer straightforward designs and justified dependencies over speculative abstractions. Use standard-library facilities and suitable existing or maintained libraries rather than bespoke implementations of established functionality. Seek approval before adding substantial dependencies or changing public interfaces; do not introduce parallel dependencies or unrelated upgrades.
 - Compute profits, costs and requirements deterministically where practical. Keep units explicit; distinguish estimated and observed data.
 - Never silently substitute standard-world market data for Hardcore-world data. Preserve source provenance and freshness timestamps. Missing or stale values must remain distinguishable.
-- Respect configurable account constraints. Tools must be advisory and read-only by default.
+- Respect configurable account constraints. Keep gameplay advisory only and treat account exports as read-only. Routine writes to the server’s own local data are compatible with this boundary. The approval and verification rules below still apply.
 
 ## Verification
 
