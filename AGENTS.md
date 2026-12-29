@@ -5,7 +5,7 @@
 The maintainer is the sole intended user of OSRS-MCP. Issue authors, implementers and reviewers should optimise for the maintainer’s everyday workflow.
 
 - Enable ordinary local features as soon as their prerequisites are available. A Wiki database path tells the server where to find data. A separate enable flag needs a concrete risk or requirement documented in the proposal.
-- Add an opt-out only when disabling a feature is useful. For example, future local usage metrics should work without setup. The existing opt-ins for Wiki requests and gap reports are exceptions.
+- Add an opt-out only when disabling a feature is useful. Local usage metrics work without setup. Gap reporting follows its configured destinations.
 
 ## Workflow
 
