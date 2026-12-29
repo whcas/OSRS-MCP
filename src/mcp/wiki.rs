@@ -207,9 +207,8 @@ struct WikiSearchInput {
     /// The words to search for. Operators and punctuation are searched as
     /// text. At most 16 words and 512 bytes.
     query: String,
-    /// How the words combine: `all_words` (the default) needs every word in a
-    /// chunk; `any_word` needs at least one, ranks chunks with more or rarer
-    /// words first, and keeps words such as "without" in the query.
+    /// Omit to try every word first and retry with any word only on zero hits.
+    /// Set `all_words` to require every word or `any_word` to require at least one.
     match_mode: Option<WikiMatchMode>,
     /// Most hits to return, 1 to 10. Defaults to 5.
     limit: Option<u32>,
@@ -530,9 +529,10 @@ impl OsrsMcpServer {
     #[tool(
         name = "wiki_search",
         description = "Keyword search over the local Wiki database built from manually exported \
-                       pages. By default every word must match; with match_mode \
-                       `any_word` at least one must, which can recover passages that omit a \
-                       word such as \"without\" or when no chunk has every word. Words are \
+                       pages. Omit match_mode to try `all_words` first and retry with \
+                       `any_word` only on zero hits. Set `all_words` to require every word \
+                       or `any_word` to match at least one from the start. Results report \
+                       the final match_mode and whether fallback_used is true. Words are \
                        literal (operators and punctuation are searched as text), best matches \
                        first, at most 10. Each \
                        hit is one chunk of wikitext (not rendered) from one section, with its \
