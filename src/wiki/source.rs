@@ -9,19 +9,17 @@ use std::path::PathBuf;
 use super::commands::{Corpus, DATABASE_ENV, StatusRequest};
 use super::queue_commands::{AddRequest, Motive, QUEUE_ENV, QueueTarget, ReadRequest};
 
-/// The environment variable that lets the MCP server return passages of Wiki
-/// text. Unset, empty and every value but `1`, `true`, `on` or `yes` (in any
-/// case) leave it off.
+/// Unset includes bounded Wiki text. Set to `0` for metadata only.
+/// An explicit value must pass [`is_enabled`] to include text.
 pub const EXCERPTS_ENV: &str = "OSRS_MCP_WIKI_EXCERPTS";
 
-/// The environment variable that lets the MCP server add to the request queue.
-/// Unset, empty and every value but `1`, `true`, `on` or `yes` (in any case)
-/// leave it off.
+/// Unset allows queue writes. An explicit value must be a true spelling
+/// recognised by [`is_enabled`], otherwise the queue stays read-only.
 pub const QUEUE_WRITES_ENV: &str = "OSRS_MCP_WIKI_QUEUE_WRITES";
 
 /// Whether an environment variable's value is one of the accepted true
 /// spellings: `1`, `true`, `on` or `yes`, in any case, ignoring surrounding
-/// space. Every opt-in setting of the MCP server is read this way.
+/// space. Callers choose the default for an absent variable.
 #[must_use]
 pub fn is_enabled(value: Option<&OsStr>) -> bool {
     value
@@ -36,24 +34,21 @@ pub fn is_enabled(value: Option<&OsStr>) -> bool {
 
 /// Whether the Wiki tools return passages of Wiki text.
 ///
-/// A client may pass returned text on to a hosted model. Configuring a database
-/// does not turn this on: it is a separate, per-server decision because whether such excerpts may be
-/// reused or sent to a hosted model is not settled (see the Wiki acquisition
-/// investigation). With it off the tools still return titles, section paths,
-/// chunk kinds and citations.
+/// Clients may forward excerpts to a hosted model. Disabling excerpts keeps
+/// titles, section paths, chunk kinds and citations available.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ExcerptSetting {
-    /// Return no passage of Wiki text. The default.
-    #[default]
+    /// Return no passage of Wiki text.
     Off,
     /// Return bounded passages, marked as untrusted quoted data.
+    #[default]
     On,
 }
 
 impl ExcerptSetting {
     /// The setting a variable's value asks for; anything unrecognised is off.
     fn from_env_value(value: Option<&OsStr>) -> Self {
-        if is_enabled(value) {
+        if value.is_none() || is_enabled(value) {
             Self::On
         } else {
             Self::Off
@@ -69,23 +64,19 @@ impl ExcerptSetting {
 
 /// Whether the MCP server may add to the request queue.
 ///
-/// Off by default, and a separate decision from configuring the queue: the
-/// server then only reads it. With it on, the server offers the one tool that
-/// writes the local queue file (never the Wiki database), and `server_info`
-/// says so.
+/// Adding requests also requires both the database and queue paths.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum QueueWriteSetting {
-    /// The queue is only read. The default.
-    #[default]
+    /// The queue is only read.
     Off,
-    /// A client may add requests to the queue.
+    /// A client may add requests to a configured queue.
+    #[default]
     On,
 }
 
 impl QueueWriteSetting {
-    /// The setting a variable's value asks for; anything unrecognised is off.
     fn from_env_value(value: Option<&OsStr>) -> Self {
-        if is_enabled(value) {
+        if value.is_none() || is_enabled(value) {
             Self::On
         } else {
             Self::Off
@@ -131,8 +122,8 @@ impl LocalWikiSource {
         Self {
             database: Some(database),
             queue: None,
-            excerpts: ExcerptSetting::Off,
-            queue_writes: QueueWriteSetting::Off,
+            excerpts: ExcerptSetting::On,
+            queue_writes: QueueWriteSetting::On,
         }
     }
 
@@ -143,7 +134,7 @@ impl LocalWikiSource {
             database: None,
             queue: None,
             excerpts: ExcerptSetting::Off,
-            queue_writes: QueueWriteSetting::Off,
+            queue_writes: QueueWriteSetting::On,
         }
     }
 
@@ -161,8 +152,8 @@ impl LocalWikiSource {
         self
     }
 
-    /// Sets the request queue file. It is only read unless
-    /// [`with_queue_writes`](Self::with_queue_writes) allows requests.
+    /// Sets the request queue file. With a database configured this also
+    /// permits requests unless [`with_queue_writes`](Self::with_queue_writes) disables them.
     #[must_use]
     pub fn with_queue(mut self, queue: PathBuf) -> Self {
         self.queue = Some(queue);
@@ -189,8 +180,7 @@ impl LocalWikiSource {
     }
 
     /// Builds the source from [`DATABASE_ENV`] and [`QUEUE_ENV`] (unset or
-    /// empty means not configured), and [`EXCERPTS_ENV`] and
-    /// [`QUEUE_WRITES_ENV`] (each off unless set to a true value).
+    /// empty means not configured). Both settings default on.
     #[must_use]
     pub fn from_env() -> Self {
         let source = Self::from_env_value(std::env::var_os(DATABASE_ENV)).with_excerpts(
@@ -292,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn excerpts_are_off_unless_the_variable_says_on() {
+    fn excerpts_default_on_but_reject_unrecognised_values() {
         for on in ["1", "true", "TRUE", "On", " yes "] {
             let setting = ExcerptSetting::from_env_value(Some(OsStr::new(on)));
             assert_eq!(setting, ExcerptSetting::On, "{on:?}");
@@ -301,15 +291,16 @@ mod tests {
             let setting = ExcerptSetting::from_env_value(Some(OsStr::new(off)));
             assert_eq!(setting, ExcerptSetting::Off, "{off:?}");
         }
-        assert_eq!(ExcerptSetting::from_env_value(None), ExcerptSetting::Off);
+        assert_eq!(ExcerptSetting::from_env_value(None), ExcerptSetting::On);
+        assert_eq!(ExcerptSetting::default(), ExcerptSetting::On);
     }
 
     #[test]
-    fn configuring_a_database_does_not_turn_excerpts_on() {
+    fn configured_sources_include_excerpts_unless_disabled() {
         let source = LocalWikiSource::new(PathBuf::from("wiki.sqlite"));
-        assert!(!source.excerpts().returns_excerpts());
-        let source = source.with_excerpts(ExcerptSetting::On);
         assert!(source.excerpts().returns_excerpts());
+        let source = source.with_excerpts(ExcerptSetting::Off);
+        assert!(!source.excerpts().returns_excerpts());
     }
 
     #[test]
@@ -334,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn queue_writes_are_off_unless_the_variable_says_on() {
+    fn queue_writes_default_on_and_reject_unrecognised_values() {
         for on in ["1", "true", "TRUE", "On", " yes "] {
             let setting = QueueWriteSetting::from_env_value(Some(OsStr::new(on)));
             assert_eq!(setting, QueueWriteSetting::On, "{on:?}");
@@ -345,7 +336,7 @@ mod tests {
         }
         assert_eq!(
             QueueWriteSetting::from_env_value(None),
-            QueueWriteSetting::Off
+            QueueWriteSetting::On
         );
     }
 
@@ -357,9 +348,10 @@ mod tests {
     }
 
     #[test]
-    fn configuring_the_queue_does_not_allow_requests() {
+    fn opting_out_keeps_queue_reads_available() {
         let source = LocalWikiSource::new(PathBuf::from("wiki.sqlite"))
-            .with_queue(PathBuf::from("queue.sqlite"));
+            .with_queue(PathBuf::from("queue.sqlite"))
+            .with_queue_writes(QueueWriteSetting::Off);
         assert!(!source.queue_writes().allows_requests());
         assert!(source.queue_request(None).is_some());
         assert!(
@@ -402,11 +394,11 @@ mod tests {
                 .can_add_requests()
         );
         assert!(!database().with_queue_writes(on).can_add_requests());
-        assert!(!database().with_queue(queue()).can_add_requests());
+        assert!(database().with_queue(queue()).can_add_requests());
         assert!(
-            database()
+            !database()
                 .with_queue(queue())
-                .with_queue_writes(on)
+                .with_queue_writes(QueueWriteSetting::Off)
                 .can_add_requests()
         );
     }

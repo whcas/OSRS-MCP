@@ -1,12 +1,9 @@
 # Wiki tools
 
-Read-only MCP tools over a local database built from manually exported OSRS
-Wiki pages. They never contact any site, never write the database and never
-change the request queue: pages are requested with the command line (see
-[wiki-queue.md](wiki-queue.md)), and `wiki_requests` only reads what is
-waiting. One further tool, `request_wiki_pages`, can add to the queue, but only
-if you turn it on (see [below](#request_wiki_pages-opt-in-writes)); it is off by
-default and then does not exist.
+The Wiki tools read a local database built from manually exported OSRS Wiki
+pages. They never contact any site or write the database. With a [request
+queue](wiki-queue.md) configured too, `wiki_requests` lists outstanding pages
+and [`request_wiki_pages`](#request_wiki_pages) adds requests by default.
 
 ## Setup
 
@@ -27,31 +24,25 @@ default and then does not exist.
    In a client configuration, put it in the server's `env`. See
    [clients.md](clients.md).
 
-3. Decide whether the tools may return passages of Wiki text. They do not by
-   default: with only `OSRS_MCP_WIKI_DB` set they return titles, section paths
-   and occurrences, chunk kinds and lengths, edge losses and citations, but no
-   excerpt. To return excerpts set `OSRS_MCP_WIKI_EXCERPTS=1` (`true`, `on` or
-   `yes`) for the server. Anything else, including unset or empty, leaves it
-   off. It is a separate setting from the database because a client may pass
-   returned text on to a hosted model, and the terms for that are not settled
-   (see Licence below). The setting is the server's: a tool call cannot turn
-   it on.
+3. With just `OSRS_MCP_WIKI_DB`, `wiki_search` and `wiki_page` return bounded
+   excerpts by default. For metadata only, set `OSRS_MCP_WIKI_EXCERPTS=0` on
+   the server. Titles, section paths and occurrences, chunk kinds and lengths,
+   edge losses and citations remain available. A tool call cannot override
+   this setting.
 
-4. To use `wiki_requests`, also point the server at the request queue file made
-   by `osrs-mcp wiki queue add`:
+   If set, only `1`, `true`, `on` or `yes` enable excerpts (case-insensitive,
+   ignoring surrounding whitespace). Empty or unrecognised values withhold
+   text. Check the response's `excerpts` field for `included` or `withheld`.
+
+4. To list and add requests, set both paths for the server.
 
    ```sh
    OSRS_MCP_WIKI_DB=/absolute/path/to/data/wiki.sqlite \
    OSRS_MCP_WIKI_QUEUE=/absolute/path/to/data/queue.sqlite osrs-mcp serve
    ```
 
-   The queue file is opened read-only and is never created by the server.
-   The other tools do not need it.
-
-5. To let a client add requests to the queue, also set
-   `OSRS_MCP_WIKI_QUEUE_WRITES=1` (`true`, `on` or `yes`). Anything else,
-   including unset or empty, leaves it off. See
-   [`request_wiki_pages`](#request_wiki_pages-opt-in-writes).
+   Set `OSRS_MCP_WIKI_QUEUE_WRITES=0` for read-only access. `wiki_requests`
+   never creates the queue file. Adding a request can create it.
 
 The server opens the database read-only and validates its schema. A missing
 file, an empty file or one at another schema version is reported as a failure;
@@ -65,9 +56,8 @@ that matches the one serving.
 | `wiki_status` | none | Each source's site name and base URL (from the export header), page, redirect, chunk and template-only chunk counts, and the dates of the oldest and newest imported revisions. |
 | `wiki_page` | `title` (exact, redirects followed), optional `section` (`{section_path, occurrence}`), `offset`, `limit` (1 to 5, default 3), `site` | Chunks of the page, or of one section, in document order, with an outline of the sections that have text and a citation. Pass `next_offset` as `offset` to continue. |
 | `wiki_requests` | optional `limit` (1 to 25, default 20), `site` | The pages to export next from the request queue, most urgent first, as `paste_text` (titles, one per line, nothing else) and `pages` with why each is wanted. Needs `OSRS_MCP_WIKI_QUEUE` too. |
-| `wiki_search` | `query` (words, at most 16), `limit` (1 to 10, default 5), optional `match_mode` (`all_words`, the default, or `any_word`), `site` (only when the database holds several sources) | Up to `limit` chunks, best first. With `all_words` every word must match; with `any_word` at least one must. Operators and punctuation are searched as text in both. |
-
-| `request_wiki_pages` | `titles` (1 to 25), `reason`, optional `priority` (0 to 255), `site`. **Only when `OSRS_MCP_WIKI_QUEUE_WRITES` is on.** | The titles now requested, as the queue spells them. Adds to the request queue; see below. |
+| `wiki_search` | `query` (words, at most 16), `limit` (1 to 10, default 5), optional `match_mode` (`all_words` or `any_word`), `site` (only when the database holds several sources) | Up to `limit` chunks, best first. Omit `match_mode` to try `all_words` first and retry with `any_word` only on zero hits. With `all_words` every word must match; with `any_word` at least one must. Operators and punctuation are searched as text in both. |
+| `request_wiki_pages` | `titles` (1 to 25), `reason`, optional `priority` (0 to 255), `site`. **Requires both paths and permission to write to the queue.** | The titles now requested, as the queue spells them. Adds to the request queue; see below. |
 
 `wiki_page` never returns a whole page at once. It returns at most 5 chunks of the page's wikitext (each at most 2,000 bytes as imported) with `total_chunks` and `next_offset`, so a long page is read in several calls. The page, its redirects, its chunks and the citation are read from one snapshot of the database, so a concurrent import cannot give chunks from a different revision than the citation names; while a read is in progress an import in another process waits.
 
@@ -75,7 +65,20 @@ that matches the one serving.
 
 **Response size.** A `wiki_page` result never exceeds 64,000 bytes on the wire, counted as a client receives it (the JSON twice, once as structured content and once as the escaped text copy, plus the envelope). Within that, the first chunk always comes back; further chunks, the outline (at most 60 entries) and the redirect list give way when the budget is spent, and `chunks_cut_for_size`, `outline_truncated` and `returned_chunks` say so. `next_offset` always advances by the number of chunks returned, so a client that follows it reaches every chunk even when responses are cut, and each chunk carries its own `section_path` and `occurrence`, so a section missing from a truncated outline is still reachable.
 
-**Broader matching (opt-in).** By default `wiki_search` is strict: a chunk must contain every word. That can exclude the passage that answers a question when it leaves out one of the words (for example "without" in "blast furnace without ice gloves"), and a strict query with no hit returns nothing. `match_mode: "any_word"` runs the same words, with the same literal tokenisation, as an any-word match on the existing index, ranked by the same unweighted `bm25` and ordered the same way on ties. Chunks with more of the words, or rarer ones, rank first, and no word is dropped. It applies on every call, whether or not strict matching would have had hits. The response names the mode in `match_mode` and `match_rule`; validation, `site` scoping, the `limit`, citations, section identifiers, the excerpt setting and the 1,000-character excerpt bound are unchanged, and it runs against the local database only. A broader match returns more weakly related chunks, so check `excerpt_truncated` and read the section with `wiki_page` before relying on a cut passage. Strict remains the default; whether to change that is a separate decision.
+**Automatic fallback.** When you omit `match_mode`, `wiki_search` first requires
+every word in a chunk. Only a successful search with zero hits triggers a
+second search for at least one word. Both searches use the same local index,
+literal terms, site, limit and unweighted BM25 ranking. The response describes
+the final search in `match_mode` and `match_rule`. `fallback_used` is true
+whenever the retry ran, even if it also found nothing.
+
+Set `match_mode: "all_words"` to keep an empty strict result. Set
+`match_mode: "any_word"` to search broadly from the start. Either explicit
+choice returns `fallback_used: false`. For example, a strict hit for
+`blast furnace without ice gloves` stops the automatic search even if a more
+useful chunk omits “without”. Try `any_word` in that case. Broader matches can
+be weakly related, so check the evidence and use `wiki_page` to read the
+section if `excerpt_truncated` is true.
 
 Each `wiki_search` hit has a rank, the page title, the section path and its
 occurrence (together they select that section in `wiki_page`), a bounded
@@ -93,7 +96,7 @@ otherwise.
 
 Failures are error results with a JSON `status` and a fixed message:
 `not_configured`, `database_missing`, `database_not_current`,
-`database_error`, `no_source`, `ambiguous_source`, `unknown_site`, and, for `wiki_page`, `page_not_imported`, `redirect_target_not_imported`, `redirect_unresolvable`, `ambiguous_page` and `section_not_found`, and, for `wiki_requests`, `queue_not_configured`, `queue_missing` (the file does not exist; the server never creates it), `queue_not_current` and `queue_error`. Bad
+`database_error`, `no_source`, `ambiguous_source`, `unknown_site`, and, for `wiki_page`, `page_not_imported`, `redirect_target_not_imported`, `redirect_unresolvable`, `ambiguous_page` and `section_not_found`, and, for `wiki_requests`, `queue_not_configured`, `queue_missing` (the file does not exist; `wiki_requests` never creates it), `queue_not_current` and `queue_error`. Bad
 arguments (an empty query, a limit outside 1 to 10) are protocol errors.
 
 ## What the results do and do not say
@@ -120,10 +123,9 @@ arguments (an empty query, a limit outside 1 to 10) are protocol errors.
   response says `terms_verified: false`: this project has not settled what
   holding an index, quoting excerpts or sending excerpts to a hosted model
   permits. See the [acquisition investigation](investigations/wiki-acquisition.md)
-  and [ADR-0002](adr/0002-manual-wiki-export-corpus.md). Excerpts are off unless
-  `OSRS_MCP_WIKI_EXCERPTS` turns them on for the server; with a hosted model
-  client, returned excerpts leave your machine in the model's context. Titles,
-  section names and citations are still returned with excerpts off.
+  and [ADR-0002](adr/0002-manual-wiki-export-corpus.md). A client may forward
+  returned text to a hosted model. Set `OSRS_MCP_WIKI_EXCERPTS=0` before
+  launch to keep passages out of the model's context.
 
 ## Example prompts
 
@@ -139,21 +141,20 @@ arguments (an empty query, a limit outside 1 to 10) are protocol errors.
 
 ## Limits
 
-`wiki_search` is strict keyword matching over the imported chunks; it does not
-rank by meaning, correct spelling or fall back to looser matching, and it
-cannot return a page that was not imported. `wiki_page` matches titles and
+`wiki_search` uses keyword matching over the imported chunks. It cannot
+rank by meaning, correct spelling or return a page that was not imported. `wiki_page` matches titles and
 heading names exactly (after folding the title's first letter, spaces and
 underscores); it does not suggest near matches.
 
-## `request_wiki_pages` (opt-in writes)
+## `request_wiki_pages`
 
-Every other tool here, and the rest of the server, only reads. This one adds
-page titles to the local request queue so that a person can export them by
-hand. It is **off by default**: unless the server is started with
-`OSRS_MCP_WIKI_QUEUE_WRITES` set to `1`, `true`, `on` or `yes`, the tool is not
-listed and a call to it is refused as an unknown tool. The setting belongs to
-the server's configuration, like `OSRS_MCP_WIKI_EXCERPTS`; a tool call cannot
-turn it on. A client configuration that enables it looks like:
+With both paths set, clients can add titles to the local queue for manual
+export. Set `OSRS_MCP_WIKI_QUEUE_WRITES=0` to disable all MCP queue writes,
+including `report_gap` with `missing_page`. Leaving the variable unset allows
+writes, as do `1`, `true`, `on` and `yes` (case-insensitive, ignoring surrounding
+spaces). Any other explicit value, including an empty string, disables writes.
+With writes disabled or either path missing, the server omits the tool from
+discovery and rejects direct calls as unknown. A client can use this setup:
 
 ```json
 {
@@ -163,8 +164,7 @@ turn it on. A client configuration that enables it looks like:
       "args": ["serve"],
       "env": {
         "OSRS_MCP_WIKI_DB": "/absolute/path/to/data/wiki.sqlite",
-        "OSRS_MCP_WIKI_QUEUE": "/absolute/path/to/data/queue.sqlite",
-        "OSRS_MCP_WIKI_QUEUE_WRITES": "1"
+        "OSRS_MCP_WIKI_QUEUE": "/absolute/path/to/data/queue.sqlite"
       }
     }
   }
@@ -190,7 +190,7 @@ any site. A request is a note: a person still pastes the titles from
 **How a client can tell.** The tool is annotated as not read-only
 (`readOnlyHint: false`), not destructive, idempotent (repeating a call changes
 nothing further) and closed-world. `server_info` reports `read_only: false` and
-lists the tool under `write_tools`; with writes off it reports `read_only: true`
-and an empty `write_tools`. The server instructions mention the tool only when
-it is enabled. Clients that ask before running non-read-only tools will ask
-before this one.
+lists the tool under `write_tools`. With queue writes disabled, `report_gap`
+can still be listed independently. The server instructions mention the request
+tool only when it is enabled. Clients that ask before running non-read-only
+tools will ask before this one.

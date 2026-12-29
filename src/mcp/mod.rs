@@ -166,14 +166,12 @@ impl OsrsMcpServer {
         self
     }
 
-    /// Sets which local Wiki database the Wiki tools read, and whether the
-    /// server also offers `request_wiki_pages`, the one tool that writes. The
-    /// tool is registered only if `source` allows queue writes, so a server
-    /// without the setting does not list it and cannot be asked to run it.
+    /// Registers `request_wiki_pages` only when the source has both paths
+    /// configured and permits queue writes.
     #[must_use]
     pub fn with_wiki_source(mut self, source: LocalWikiSource) -> Self {
         self.tool_router.remove_route(wiki_request_pages::TOOL_NAME);
-        if source.queue_writes().allows_requests() {
+        if source.can_add_requests() {
             self.tool_router.merge(Self::wiki_request_pages_router());
         }
         self.wiki_source = source;

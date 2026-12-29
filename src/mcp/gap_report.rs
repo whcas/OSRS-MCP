@@ -302,7 +302,7 @@ impl OsrsMcpServer {
         if !self.wiki_source.queue_writes().allows_requests() {
             return into_wiki_result::<GapReported>(Err(WikiFailure::new(
                 WikiFailureStatus::QueueWritesDisabled,
-                "The person has not enabled Wiki queue writes, so a missing page cannot be \
+                "Wiki queue writes are disabled, so a missing page cannot be \
                  recorded. Nothing was recorded. Carry on answering without it.",
             )));
         }

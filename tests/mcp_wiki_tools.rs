@@ -142,9 +142,12 @@ async fn shut_down(client: Client, server: JoinHandle<()>) {
     server.await.expect("server task");
 }
 
-/// A source with only the database configured: excerpts stay off.
 fn configured(database: &Path) -> LocalWikiSource {
     LocalWikiSource::new(database.to_path_buf())
+}
+
+fn without_excerpts(database: &Path) -> LocalWikiSource {
+    configured(database).with_excerpts(ExcerptSetting::Off)
 }
 
 fn with_excerpts(database: &Path) -> LocalWikiSource {
@@ -229,7 +232,7 @@ async fn status_reports_counts_dates_and_the_snapshot_caveat() {
 #[tokio::test]
 async fn search_returns_a_cited_untrusted_excerpt() {
     let (_directory, database) = workshop_database();
-    let (client, server) = connect(with_excerpts(&database)).await;
+    let (client, server) = connect(configured(&database)).await;
     let result = call(&client, "wiki_search", json!({"query": "hammer saw"})).await;
     let search = success(&result);
     assert_eq!(search["status"], "ok");
@@ -374,6 +377,7 @@ async fn strict_search_omits_the_answer_that_any_word_search_recovers() {
     .await;
     let broader = success(&broader);
     assert_eq!(broader["match_mode"], "any_word");
+    assert_eq!(broader["fallback_used"], false);
     assert!(
         broader["match_rule"]
             .as_str()
@@ -408,6 +412,7 @@ async fn omitting_the_option_or_choosing_all_words_gives_the_same_strict_results
     assert_eq!(success(&omitted), success(&explicit));
     let search = success(&omitted);
     assert_eq!(search["match_mode"], "all_words");
+    assert_eq!(search["fallback_used"], false);
     assert!(
         search["match_rule"]
             .as_str()
@@ -418,24 +423,56 @@ async fn omitting_the_option_or_choosing_all_words_gives_the_same_strict_results
 }
 
 #[tokio::test]
-async fn a_query_with_no_strict_hit_has_any_word_hits() {
+async fn empty_strict_results_trigger_fallback_only_when_mode_is_omitted() {
     let (_directory, database) = broader_database();
     let (client, server) = connect(with_excerpts(&database)).await;
-    let strict = call(&client, "wiki_search", json!({"query": "furnace dragon"})).await;
+    let strict = call(
+        &client,
+        "wiki_search",
+        json!({"query": "furnace dragon", "match_mode": "all_words"}),
+    )
+    .await;
+    assert_eq!(success(&strict)["match_mode"], "all_words");
+    assert_eq!(success(&strict)["fallback_used"], false);
     assert_eq!(success(&strict)["hits"], json!([]));
 
     let broader = call(
         &client,
         "wiki_search",
-        json!({"query": "furnace dragon", "match_mode": "any_word"}),
+        json!({"query": "furnace dragon", "match_mode": "any_word", "limit": 2}),
     )
     .await;
+    let automatic = call(
+        &client,
+        "wiki_search",
+        json!({"query": "furnace dragon", "limit": 2}),
+    )
+    .await;
+    let mut expected = success(&broader).clone();
+    assert_eq!(expected["hits"].as_array().unwrap().len(), 2);
+    assert_eq!(expected["may_have_more"], true);
+    assert_eq!(expected["fallback_used"], false);
+    expected["fallback_used"] = json!(true);
+    assert_eq!(success(&automatic), &expected);
     let titles = hit_titles_and_sections(success(&broader));
     assert_eq!(
         titles.first().map(|(title, _)| title.as_str()),
         Some("Blast Furnace")
     );
     assert!(titles.iter().all(|(title, _)| title == "Blast Furnace"));
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn fallback_reports_the_last_mode_even_when_neither_search_matches() {
+    let (_directory, database) = broader_database();
+    let (client, server) = connect(with_excerpts(&database)).await;
+    let result = call(&client, "wiki_search", json!({"query": "dragon scimitar"})).await;
+    let search = success(&result);
+    assert_eq!(search["hits"], json!([]));
+    assert_eq!(search["match_mode"], "any_word");
+    assert_eq!(search["fallback_used"], true);
+    assert_eq!(search["may_have_more"], false);
     shut_down(client, server).await;
 }
 
@@ -493,7 +530,7 @@ async fn any_word_search_keeps_the_limit_the_excerpt_bound_and_withheld_excerpts
     assert!(long_hit["chunk_chars"].as_u64().unwrap() > 1_000);
     shut_down(client, server).await;
 
-    let (client, server) = connect(configured(&database)).await;
+    let (client, server) = connect(without_excerpts(&database)).await;
     let withheld = call(
         &client,
         "wiki_search",
@@ -665,9 +702,9 @@ async fn the_database_is_never_modified_by_either_tool() {
 }
 
 #[tokio::test]
-async fn with_only_the_database_configured_no_passage_of_wiki_text_is_returned() {
+async fn with_excerpts_off_search_returns_no_passage_of_wiki_text() {
     let (_directory, database) = workshop_database();
-    let (client, server) = connect(configured(&database)).await;
+    let (client, server) = connect(without_excerpts(&database)).await;
     let result = call(&client, "wiki_search", json!({"query": "hammer saw"})).await;
 
     // Neither the text content nor the structured content carries the passage.
@@ -719,7 +756,7 @@ async fn with_excerpts_on_the_passage_is_in_both_text_and_structured_content() {
 #[tokio::test]
 async fn failures_never_carry_a_passage_in_either_configuration() {
     let (_directory, database) = workshop_database();
-    for source in [configured(&database), with_excerpts(&database)] {
+    for source in [without_excerpts(&database), configured(&database)] {
         let (client, server) = connect(source).await;
         let result = call(
             &client,
@@ -735,7 +772,7 @@ async fn failures_never_carry_a_passage_in_either_configuration() {
 #[tokio::test]
 async fn the_template_only_note_says_arguments_can_carry_facts() {
     let (_directory, database) = workshop_database();
-    let (client, server) = connect(configured(&database)).await;
+    let (client, server) = connect(without_excerpts(&database)).await;
     let result = call(&client, "wiki_search", json!({"query": "Hours open"})).await;
     let hit = &success(&result)["hits"][0];
     assert_eq!(hit["chunk_kind"], "template_only");
@@ -843,7 +880,7 @@ async fn wiki_page_is_listed_read_only_with_an_output_schema() {
 #[tokio::test]
 async fn a_page_is_returned_in_cited_chunks_with_an_outline_and_paging() {
     let (_directory, database) = guide_database();
-    let (client, server) = connect(with_excerpts(&database)).await;
+    let (client, server) = connect(configured(&database)).await;
     let result = page(&client, json!({"title": "guide"})).await;
     let page_json = success(&result);
     assert_eq!(page_json["status"], "ok");
@@ -1106,7 +1143,7 @@ async fn invalid_page_arguments_are_refused_before_any_read() {
 #[tokio::test]
 async fn with_excerpts_off_a_page_has_no_text_but_keeps_its_outline_and_citation() {
     let (_directory, database) = guide_database();
-    let (client, server) = connect(configured(&database)).await;
+    let (client, server) = connect(without_excerpts(&database)).await;
     let result = page(&client, json!({"title": "Handbook"})).await;
     let whole = whole_result(&result);
     assert!(!whole.contains(ANGLE_MARKER), "{whole}");
@@ -1287,7 +1324,7 @@ async fn the_outline_is_bounded_and_flagged_without_losing_the_chunks() {
 #[tokio::test]
 async fn the_largest_chunks_leave_room_for_the_first_chunk_in_every_configuration() {
     let (_directory, database) = heavy_database();
-    for source in [configured(&database), with_excerpts(&database)] {
+    for source in [without_excerpts(&database), configured(&database)] {
         let (client, server) = connect(source).await;
         let result = page(&client, json!({"title": "Heavy", "limit": 1})).await;
         within_budget(&result);

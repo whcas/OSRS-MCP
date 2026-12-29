@@ -101,13 +101,12 @@ can answer "Which Wiki pages should I export?" with the read-only
 `wiki_requests` tool ([wiki-tools.md](wiki-tools.md)). It returns the same
 titles `titles` prints, at most 25 per call, most urgent first, as paste-ready
 text plus why each is wanted, and it tells an empty queue, a finished one and
-a cut list apart. It cannot add, dismiss, refresh or reconcile: queue changes
-stay explicit commands you run.
+a cut list apart. It cannot add, dismiss, refresh or reconcile.
 
-If you want a client to be able to record requests itself, you can opt in to
-the `request_wiki_pages` tool, which does what `add` does and nothing else
-(see [wiki-tools.md](wiki-tools.md#request_wiki_pages-opt-in-writes)). It is
-off unless you start the server with `OSRS_MCP_WIKI_QUEUE_WRITES=1`.
+The same paths enable [`request_wiki_pages`](wiki-tools.md#request_wiki_pages)
+by default. It runs the same operation as `add`. Set
+`OSRS_MCP_WIKI_QUEUE_WRITES=0` to keep MCP queue access read-only, including
+when gap reporting is enabled. This setting leaves CLI commands unchanged.
 
 ## Other commands
 
