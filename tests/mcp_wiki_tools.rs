@@ -374,6 +374,7 @@ async fn strict_search_omits_the_answer_that_any_word_search_recovers() {
     .await;
     let broader = success(&broader);
     assert_eq!(broader["match_mode"], "any_word");
+    assert_eq!(broader["fallback_used"], false);
     assert!(
         broader["match_rule"]
             .as_str()
@@ -408,6 +409,7 @@ async fn omitting_the_option_or_choosing_all_words_gives_the_same_strict_results
     assert_eq!(success(&omitted), success(&explicit));
     let search = success(&omitted);
     assert_eq!(search["match_mode"], "all_words");
+    assert_eq!(search["fallback_used"], false);
     assert!(
         search["match_rule"]
             .as_str()
@@ -418,24 +420,56 @@ async fn omitting_the_option_or_choosing_all_words_gives_the_same_strict_results
 }
 
 #[tokio::test]
-async fn a_query_with_no_strict_hit_has_any_word_hits() {
+async fn empty_strict_results_trigger_fallback_only_when_mode_is_omitted() {
     let (_directory, database) = broader_database();
     let (client, server) = connect(with_excerpts(&database)).await;
-    let strict = call(&client, "wiki_search", json!({"query": "furnace dragon"})).await;
+    let strict = call(
+        &client,
+        "wiki_search",
+        json!({"query": "furnace dragon", "match_mode": "all_words"}),
+    )
+    .await;
+    assert_eq!(success(&strict)["match_mode"], "all_words");
+    assert_eq!(success(&strict)["fallback_used"], false);
     assert_eq!(success(&strict)["hits"], json!([]));
 
     let broader = call(
         &client,
         "wiki_search",
-        json!({"query": "furnace dragon", "match_mode": "any_word"}),
+        json!({"query": "furnace dragon", "match_mode": "any_word", "limit": 2}),
     )
     .await;
+    let automatic = call(
+        &client,
+        "wiki_search",
+        json!({"query": "furnace dragon", "limit": 2}),
+    )
+    .await;
+    let mut expected = success(&broader).clone();
+    assert_eq!(expected["hits"].as_array().unwrap().len(), 2);
+    assert_eq!(expected["may_have_more"], true);
+    assert_eq!(expected["fallback_used"], false);
+    expected["fallback_used"] = json!(true);
+    assert_eq!(success(&automatic), &expected);
     let titles = hit_titles_and_sections(success(&broader));
     assert_eq!(
         titles.first().map(|(title, _)| title.as_str()),
         Some("Blast Furnace")
     );
     assert!(titles.iter().all(|(title, _)| title == "Blast Furnace"));
+    shut_down(client, server).await;
+}
+
+#[tokio::test]
+async fn fallback_reports_the_last_mode_even_when_neither_search_matches() {
+    let (_directory, database) = broader_database();
+    let (client, server) = connect(with_excerpts(&database)).await;
+    let result = call(&client, "wiki_search", json!({"query": "dragon scimitar"})).await;
+    let search = success(&result);
+    assert_eq!(search["hits"], json!([]));
+    assert_eq!(search["match_mode"], "any_word");
+    assert_eq!(search["fallback_used"], true);
+    assert_eq!(search["may_have_more"], false);
     shut_down(client, server).await;
 }
 
