@@ -14,9 +14,8 @@ use super::queue_commands::{AddRequest, Motive, QUEUE_ENV, QueueTarget, ReadRequ
 /// case) leave it off.
 pub const EXCERPTS_ENV: &str = "OSRS_MCP_WIKI_EXCERPTS";
 
-/// The environment variable that lets the MCP server add to the request queue.
-/// Unset, empty and every value but `1`, `true`, `on` or `yes` (in any case)
-/// leave it off.
+/// Unset allows queue writes. An explicit value must be a true spelling
+/// recognised by [`is_enabled`], otherwise the queue stays read-only.
 pub const QUEUE_WRITES_ENV: &str = "OSRS_MCP_WIKI_QUEUE_WRITES";
 
 /// Whether an environment variable's value is one of the accepted true
@@ -69,23 +68,19 @@ impl ExcerptSetting {
 
 /// Whether the MCP server may add to the request queue.
 ///
-/// Off by default, and a separate decision from configuring the queue: the
-/// server then only reads it. With it on, the server offers the one tool that
-/// writes the local queue file (never the Wiki database), and `server_info`
-/// says so.
+/// Adding requests also requires both the database and queue paths.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum QueueWriteSetting {
-    /// The queue is only read. The default.
-    #[default]
+    /// The queue is only read.
     Off,
-    /// A client may add requests to the queue.
+    /// A client may add requests to a configured queue.
+    #[default]
     On,
 }
 
 impl QueueWriteSetting {
-    /// The setting a variable's value asks for; anything unrecognised is off.
     fn from_env_value(value: Option<&OsStr>) -> Self {
-        if is_enabled(value) {
+        if value.is_none() || is_enabled(value) {
             Self::On
         } else {
             Self::Off
@@ -132,7 +127,7 @@ impl LocalWikiSource {
             database: Some(database),
             queue: None,
             excerpts: ExcerptSetting::Off,
-            queue_writes: QueueWriteSetting::Off,
+            queue_writes: QueueWriteSetting::On,
         }
     }
 
@@ -143,7 +138,7 @@ impl LocalWikiSource {
             database: None,
             queue: None,
             excerpts: ExcerptSetting::Off,
-            queue_writes: QueueWriteSetting::Off,
+            queue_writes: QueueWriteSetting::On,
         }
     }
 
@@ -161,8 +156,8 @@ impl LocalWikiSource {
         self
     }
 
-    /// Sets the request queue file. It is only read unless
-    /// [`with_queue_writes`](Self::with_queue_writes) allows requests.
+    /// Sets the request queue file. With a database configured this also
+    /// permits requests unless [`with_queue_writes`](Self::with_queue_writes) disables them.
     #[must_use]
     pub fn with_queue(mut self, queue: PathBuf) -> Self {
         self.queue = Some(queue);
@@ -189,8 +184,8 @@ impl LocalWikiSource {
     }
 
     /// Builds the source from [`DATABASE_ENV`] and [`QUEUE_ENV`] (unset or
-    /// empty means not configured), and [`EXCERPTS_ENV`] and
-    /// [`QUEUE_WRITES_ENV`] (each off unless set to a true value).
+    /// empty means not configured). [`EXCERPTS_ENV`] defaults off and
+    /// [`QUEUE_WRITES_ENV`] defaults on.
     #[must_use]
     pub fn from_env() -> Self {
         let source = Self::from_env_value(std::env::var_os(DATABASE_ENV)).with_excerpts(
@@ -334,7 +329,7 @@ mod tests {
     }
 
     #[test]
-    fn queue_writes_are_off_unless_the_variable_says_on() {
+    fn queue_writes_default_on_and_reject_unrecognised_values() {
         for on in ["1", "true", "TRUE", "On", " yes "] {
             let setting = QueueWriteSetting::from_env_value(Some(OsStr::new(on)));
             assert_eq!(setting, QueueWriteSetting::On, "{on:?}");
@@ -345,7 +340,7 @@ mod tests {
         }
         assert_eq!(
             QueueWriteSetting::from_env_value(None),
-            QueueWriteSetting::Off
+            QueueWriteSetting::On
         );
     }
 
@@ -357,9 +352,10 @@ mod tests {
     }
 
     #[test]
-    fn configuring_the_queue_does_not_allow_requests() {
+    fn opting_out_keeps_queue_reads_available() {
         let source = LocalWikiSource::new(PathBuf::from("wiki.sqlite"))
-            .with_queue(PathBuf::from("queue.sqlite"));
+            .with_queue(PathBuf::from("queue.sqlite"))
+            .with_queue_writes(QueueWriteSetting::Off);
         assert!(!source.queue_writes().allows_requests());
         assert!(source.queue_request(None).is_some());
         assert!(
@@ -402,11 +398,11 @@ mod tests {
                 .can_add_requests()
         );
         assert!(!database().with_queue_writes(on).can_add_requests());
-        assert!(!database().with_queue(queue()).can_add_requests());
+        assert!(database().with_queue(queue()).can_add_requests());
         assert!(
-            database()
+            !database()
                 .with_queue(queue())
-                .with_queue_writes(on)
+                .with_queue_writes(QueueWriteSetting::Off)
                 .can_add_requests()
         );
     }

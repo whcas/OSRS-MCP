@@ -105,8 +105,8 @@ pub enum WikiFailureStatus {
     /// `request_wiki_pages` was refused by the queue's rules (a title or the
     /// reason is not allowed, or the queue is full). Nothing was recorded.
     RequestRefused,
-    /// `report_gap` was asked to request a missing page but the person has not
-    /// enabled queue writes, so the server may not add to the request queue.
+    /// `report_gap` was asked to request a missing page while queue writes
+    /// were disabled.
     /// Nothing was recorded.
     QueueWritesDisabled,
     /// `report_gap` was asked to request a page whose title leads to an

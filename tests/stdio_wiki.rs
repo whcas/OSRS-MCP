@@ -78,6 +78,7 @@ impl Server {
             .env_remove("OSRS_MCP_WIKI_QUEUE")
             .env_remove("OSRS_MCP_WIKI_EXCERPTS")
             .env_remove("OSRS_MCP_WIKI_QUEUE_WRITES")
+            .env_remove("OSRS_MCP_GAP_REPORT_WRITES")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -422,7 +423,7 @@ fn listed_tools(server: &mut Server, id: u64) -> Vec<String> {
 }
 
 #[test]
-fn the_request_tool_exists_only_when_the_environment_enables_it() {
+fn false_or_invalid_settings_disable_the_request_tool() {
     let directory = TempDir::new().unwrap();
     let database = import(directory.path());
     let queue = directory.path().join("queue.sqlite");
@@ -436,6 +437,7 @@ fn the_request_tool_exists_only_when_the_environment_enables_it() {
         );
         let (_, info) = server.call(3, "server_info", &json!({}));
         assert_eq!(info["read_only"], true, "{value:?}");
+        assert_eq!(info["write_tools"], json!([]));
         server.finish();
     }
     assert!(!queue.exists(), "a server with writes off creates no queue");
@@ -448,7 +450,7 @@ fn a_page_is_requested_through_mcp_listed_imported_reconciled_and_then_read() {
     let database = import(directory.path());
     let queue = directory.path().join("queue.sqlite");
 
-    let mut server = Server::start_with_queue_writes(&database, &queue, "1");
+    let mut server = Server::start_with_queue(&database, &queue, None);
     server.initialise();
     assert!(listed_tools(&mut server, 2).contains(&"request_wiki_pages".to_owned()));
     let (_, info) = server.call(3, "server_info", &json!({}));

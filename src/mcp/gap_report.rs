@@ -14,8 +14,8 @@
 //! problem. A page that is simply not imported is not a gap report but a
 //! request in the Wiki queue: `missing_page` re-checks the exact title against
 //! the local database and, if it is really missing, hands it to the same
-//! operation as `request_wiki_pages`. That needs the person to have enabled
-//! queue writes as well, and never writes the report file.
+//! operation as `request_wiki_pages`. This requires a writable queue and
+//! never writes the report file.
 //!
 //! The text is chosen by the client, so it is bounded and checked before it is
 //! stored, and never echoed back. Tool names must be tools this server lists.
@@ -207,8 +207,8 @@ impl OsrsMcpServer {
                        search did not surface it; and `missing_page` (page, task, optional site) \
                        when `wiki_page` said an exact title is not imported. For `missing_page` \
                        the server re-checks the title and, if it is really missing, adds it to \
-                       the local Wiki request queue exactly as `request_wiki_pages` does (the \
-                       person must have enabled queue writes too, or it is refused); no report \
+                       the local Wiki request queue as `request_wiki_pages` does (requires a \
+                       configured database and queue with writes allowed). No report \
                        is written. Keep every field to one short line: no names, account \
                        details, item holdings, quoted chat or tool output. Same wording for the \
                        same gap is counted once, not stored again. Nothing is sent anywhere and \
@@ -282,7 +282,7 @@ impl OsrsMcpServer {
         if !self.wiki_source.queue_writes().allows_requests() {
             return into_wiki_result::<GapReported>(Err(WikiFailure::new(
                 WikiFailureStatus::QueueWritesDisabled,
-                "The person has not enabled Wiki queue writes, so a missing page cannot be \
+                "Wiki queue writes are disabled, so a missing page cannot be \
                  recorded. Nothing was recorded. Carry on answering without it.",
             )));
         }

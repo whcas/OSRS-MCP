@@ -335,10 +335,7 @@ async fn enabled_server_info_and_instructions_say_the_server_writes() {
 async fn with_queue_writes_too_server_info_names_both_write_tools_sorted() {
     let fixture = Fixture::new();
     let queue = fixture.directory().join("queue.sqlite");
-    let wiki = fixture
-        .wiki()
-        .with_queue(queue)
-        .with_queue_writes(QueueWriteSetting::On);
+    let wiki = fixture.wiki().with_queue(queue);
     let (client, server) = connect(fixture.enabled(), wiki).await;
     let info = call(&client, "server_info", json!({})).await;
     assert_eq!(
@@ -813,7 +810,7 @@ async fn a_redirect_loop_is_refused_with_the_wiki_page_failure() {
 async fn without_queue_writes_a_missing_page_is_refused_clearly_and_recorded_nowhere() {
     let fixture = Fixture::new();
     for wiki in [
-        fixture.wiki(),
+        fixture.wiki().with_queue_writes(QueueWriteSetting::Off),
         fixture.wiki_with_queue(QueueWriteSetting::Off),
     ] {
         let (client, server) = connect(fixture.enabled(), wiki).await;
@@ -951,6 +948,9 @@ async fn no_hint_is_given_while_the_queue_path_is_unset() {
     // call the hint would suggest could only fail.
     let wiki = fixture.wiki().with_queue_writes(QueueWriteSetting::On);
     let (client, server) = connect(fixture.enabled(), wiki).await;
+    let info = client.peer_info().unwrap();
+    let instructions = info.instructions.as_deref().unwrap();
+    assert!(!instructions.contains("missing_page"));
     for title in ["Not there", "Shed"] {
         let lookup = call(&client, "wiki_page", json!({"title": title})).await;
         assert!(failure(&lookup).get("hint").is_none(), "{title}");
@@ -961,7 +961,7 @@ async fn no_hint_is_given_while_the_queue_path_is_unset() {
 #[tokio::test]
 async fn the_hint_says_to_carry_over_the_site_and_doing_so_works() {
     let fixture = Fixture::new();
-    let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
+    let wiki = fixture.wiki().with_queue(fixture.queue.clone());
     let (client, server) = connect(fixture.enabled(), wiki).await;
     let lookup = call(
         &client,
