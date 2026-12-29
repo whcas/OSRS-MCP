@@ -447,7 +447,7 @@ fn the_request_tool_exists_only_when_the_environment_enables_it() {
     let database = import(directory.path());
     let queue = directory.path().join("queue.sqlite");
 
-    for value in ["false", "off", "", "maybe"] {
+    for value in ["0", "false", "off", "", "maybe"] {
         let mut server = Server::start_with_queue_writes(&database, &queue, value);
         server.initialise();
         assert!(
