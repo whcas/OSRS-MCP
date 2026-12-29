@@ -9,9 +9,8 @@ use std::path::PathBuf;
 use super::commands::{Corpus, DATABASE_ENV, StatusRequest};
 use super::queue_commands::{AddRequest, Motive, QUEUE_ENV, QueueTarget, ReadRequest};
 
-/// The environment variable that lets the MCP server return passages of Wiki
-/// text. Unset, empty and every value but `1`, `true`, `on` or `yes` (in any
-/// case) leave it off.
+/// Unset includes bounded Wiki text. Set to `0` for metadata only.
+/// An explicit value must pass [`is_enabled`] to include text.
 pub const EXCERPTS_ENV: &str = "OSRS_MCP_WIKI_EXCERPTS";
 
 /// Unset allows queue writes. An explicit value must be a true spelling
@@ -20,7 +19,7 @@ pub const QUEUE_WRITES_ENV: &str = "OSRS_MCP_WIKI_QUEUE_WRITES";
 
 /// Whether an environment variable's value is one of the accepted true
 /// spellings: `1`, `true`, `on` or `yes`, in any case, ignoring surrounding
-/// space. Every opt-in setting of the MCP server is read this way.
+/// space. Callers choose the default for an absent variable.
 #[must_use]
 pub fn is_enabled(value: Option<&OsStr>) -> bool {
     value
@@ -35,24 +34,21 @@ pub fn is_enabled(value: Option<&OsStr>) -> bool {
 
 /// Whether the Wiki tools return passages of Wiki text.
 ///
-/// A client may pass returned text on to a hosted model. Configuring a database
-/// does not turn this on: it is a separate, per-server decision because whether such excerpts may be
-/// reused or sent to a hosted model is not settled (see the Wiki acquisition
-/// investigation). With it off the tools still return titles, section paths,
-/// chunk kinds and citations.
+/// Clients may forward excerpts to a hosted model. Disabling excerpts keeps
+/// titles, section paths, chunk kinds and citations available.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ExcerptSetting {
-    /// Return no passage of Wiki text. The default.
-    #[default]
+    /// Return no passage of Wiki text.
     Off,
     /// Return bounded passages, marked as untrusted quoted data.
+    #[default]
     On,
 }
 
 impl ExcerptSetting {
     /// The setting a variable's value asks for; anything unrecognised is off.
     fn from_env_value(value: Option<&OsStr>) -> Self {
-        if is_enabled(value) {
+        if value.is_none() || is_enabled(value) {
             Self::On
         } else {
             Self::Off
@@ -126,7 +122,7 @@ impl LocalWikiSource {
         Self {
             database: Some(database),
             queue: None,
-            excerpts: ExcerptSetting::Off,
+            excerpts: ExcerptSetting::On,
             queue_writes: QueueWriteSetting::On,
         }
     }
@@ -184,8 +180,7 @@ impl LocalWikiSource {
     }
 
     /// Builds the source from [`DATABASE_ENV`] and [`QUEUE_ENV`] (unset or
-    /// empty means not configured). [`EXCERPTS_ENV`] defaults off and
-    /// [`QUEUE_WRITES_ENV`] defaults on.
+    /// empty means not configured). Both settings default on.
     #[must_use]
     pub fn from_env() -> Self {
         let source = Self::from_env_value(std::env::var_os(DATABASE_ENV)).with_excerpts(
@@ -287,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn excerpts_are_off_unless_the_variable_says_on() {
+    fn excerpts_default_on_but_reject_unrecognised_values() {
         for on in ["1", "true", "TRUE", "On", " yes "] {
             let setting = ExcerptSetting::from_env_value(Some(OsStr::new(on)));
             assert_eq!(setting, ExcerptSetting::On, "{on:?}");
@@ -296,15 +291,16 @@ mod tests {
             let setting = ExcerptSetting::from_env_value(Some(OsStr::new(off)));
             assert_eq!(setting, ExcerptSetting::Off, "{off:?}");
         }
-        assert_eq!(ExcerptSetting::from_env_value(None), ExcerptSetting::Off);
+        assert_eq!(ExcerptSetting::from_env_value(None), ExcerptSetting::On);
+        assert_eq!(ExcerptSetting::default(), ExcerptSetting::On);
     }
 
     #[test]
-    fn configuring_a_database_does_not_turn_excerpts_on() {
+    fn configured_sources_include_excerpts_unless_disabled() {
         let source = LocalWikiSource::new(PathBuf::from("wiki.sqlite"));
-        assert!(!source.excerpts().returns_excerpts());
-        let source = source.with_excerpts(ExcerptSetting::On);
         assert!(source.excerpts().returns_excerpts());
+        let source = source.with_excerpts(ExcerptSetting::Off);
+        assert!(!source.excerpts().returns_excerpts());
     }
 
     #[test]
