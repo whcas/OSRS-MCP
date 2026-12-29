@@ -1,8 +1,8 @@
 //! End-to-end check of the Wiki tools through the built binary over stdio, as
 //! an MCP client would use them: import a synthetic export with `osrs-mcp wiki
 //! import`, serve it with `osrs-mcp serve`, then go from a `wiki_search` hit to
-//! the hit's section in `wiki_page` and read the cited text, once with only the
-//! database configured (excerpts off) and once with excerpts turned on. The
+//! the hit's section in `wiki_page` and read the cited text, by default, with an
+//! explicit affirmative setting and with excerpts disabled. The
 //! request queue is checked the same way: a request made with the command line
 //! is listed by `wiki_requests`, settles once its page is imported and
 //! reconciled, and the page is then read through `wiki_page`.
@@ -218,12 +218,13 @@ fn search_then_read_section(
 }
 
 #[test]
-fn from_a_search_hit_to_the_cited_section_with_excerpts_off_by_default() {
+fn from_a_search_hit_to_the_cited_section_with_excerpts_explicitly_disabled() {
     let directory = TempDir::new().unwrap();
     let database = import(directory.path());
-    let (search, page, lines) = search_then_read_section(&database, None);
+    let (search, page, lines) = search_then_read_section(&database, Some("0"));
 
     assert_eq!(search["excerpts"], "withheld");
+    assert!(search["hits"][0].get("excerpt").is_none());
     assert_eq!(page["excerpts"], "withheld");
     assert_eq!(page["selection"], "section");
     assert_eq!(page["total_chunks"], 1);
@@ -243,39 +244,58 @@ fn from_a_search_hit_to_the_cited_section_with_excerpts_off_by_default() {
 }
 
 #[test]
-fn from_a_search_hit_to_the_cited_section_with_excerpts_on() {
+fn from_a_search_hit_to_the_cited_section_with_excerpts_by_default_and_when_enabled() {
     let directory = TempDir::new().unwrap();
     let database = import(directory.path());
-    let (search, page, lines) = search_then_read_section(&database, Some("1"));
+    for setting in [None, Some("1")] {
+        let (search, page, lines) = search_then_read_section(&database, setting);
+        for response in [&search, &page] {
+            assert!(
+                response["content_notice"]
+                    .as_str()
+                    .unwrap()
+                    .contains("untrusted")
+            );
+            assert_eq!(response["licence"]["terms_verified"], false);
+            assert!(
+                response["licence"]["guidance"]
+                    .as_str()
+                    .unwrap()
+                    .contains("revision link")
+            );
+        }
+        assert_eq!(search["hits"][0]["citation"]["revision_id"], 70);
 
-    assert_eq!(search["excerpts"], "included");
-    assert!(
-        search["hits"][0]["excerpt"]
-            .as_str()
-            .unwrap()
-            .contains(MARKER)
-    );
-    assert_eq!(page["excerpts"], "included");
-    assert_eq!(page["total_chunks"], 1);
-    let text = page["chunks"][0]["text"].as_str().unwrap();
-    assert!(text.contains(MARKER), "{text}");
-    assert!(
-        !text.contains("cellar"),
-        "only the hit's own section: {text}"
-    );
-    assert_eq!(page["citation"]["revision_id"], 70);
-    // The passage is in the structured content and its text copy.
-    let page_line = &lines[2];
-    assert_eq!(page_line.matches(MARKER).count(), 2, "{page_line}");
+        assert_eq!(search["excerpts"], "included");
+        assert!(
+            search["hits"][0]["excerpt"]
+                .as_str()
+                .unwrap()
+                .contains(MARKER)
+        );
+        assert_eq!(page["excerpts"], "included");
+        assert_eq!(page["total_chunks"], 1);
+        let text = page["chunks"][0]["text"].as_str().unwrap();
+        assert!(text.contains(MARKER), "{text}");
+        assert!(
+            !text.contains("cellar"),
+            "only the hit's own section: {text}"
+        );
+        assert_eq!(page["citation"]["revision_id"], 70);
+        // The passage is in the structured content and its text copy.
+        let page_line = &lines[2];
+        assert_eq!(page_line.matches(MARKER).count(), 2, "{page_line}");
+    }
 }
 
 #[test]
 fn a_value_that_is_not_a_true_setting_leaves_excerpts_off() {
     let directory = TempDir::new().unwrap();
     let database = import(directory.path());
-    for value in ["0", "false", "off", "", "maybe"] {
-        let (search, _, lines) = search_then_read_section(&database, Some(value));
+    for value in ["false", "off", "", "maybe"] {
+        let (search, page, lines) = search_then_read_section(&database, Some(value));
         assert_eq!(search["excerpts"], "withheld", "{value:?}");
+        assert_eq!(page["excerpts"], "withheld", "{value:?}");
         assert!(lines.iter().all(|line| !line.contains(MARKER)), "{value:?}");
     }
 }
@@ -427,7 +447,7 @@ fn the_request_tool_exists_only_when_the_environment_enables_it() {
     let database = import(directory.path());
     let queue = directory.path().join("queue.sqlite");
 
-    for value in ["0", "false", "off", "", "maybe"] {
+    for value in ["false", "off", "", "maybe"] {
         let mut server = Server::start_with_queue_writes(&database, &queue, value);
         server.initialise();
         assert!(
