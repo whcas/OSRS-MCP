@@ -73,6 +73,7 @@ impl Server {
         let mut command = Command::new(env!("CARGO_BIN_EXE_osrs-mcp"));
         command
             .arg("serve")
+            .env("OSRS_MCP_METRICS", "0")
             .env("OSRS_MCP_WIKI_DB", database)
             .env_remove("OSRS_MCP_WIKI_QUEUE")
             .env_remove("OSRS_MCP_WIKI_EXCERPTS")
