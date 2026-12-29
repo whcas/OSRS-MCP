@@ -1,12 +1,9 @@
 # Wiki tools
 
-Read-only MCP tools over a local database built from manually exported OSRS
-Wiki pages. They never contact any site, never write the database and never
-change the request queue: pages are requested with the command line (see
-[wiki-queue.md](wiki-queue.md)), and `wiki_requests` only reads what is
-waiting. One further tool, `request_wiki_pages`, can add to the queue, but only
-if you turn it on (see [below](#request_wiki_pages-opt-in-writes)); it is off by
-default and then does not exist.
+The Wiki tools read a local database built from manually exported OSRS Wiki
+pages. They never contact any site or write the database. With a [request
+queue](wiki-queue.md) configured too, `wiki_requests` lists outstanding pages
+and [`request_wiki_pages`](#request_wiki_pages) adds requests by default.
 
 ## Setup
 
@@ -37,21 +34,15 @@ default and then does not exist.
    (see Licence below). The setting is the server's: a tool call cannot turn
    it on.
 
-4. To use `wiki_requests`, also point the server at the request queue file made
-   by `osrs-mcp wiki queue add`:
+4. To list and add requests, set both paths for the server.
 
    ```sh
    OSRS_MCP_WIKI_DB=/absolute/path/to/data/wiki.sqlite \
    OSRS_MCP_WIKI_QUEUE=/absolute/path/to/data/queue.sqlite osrs-mcp serve
    ```
 
-   The queue file is opened read-only and is never created by the server.
-   The other tools do not need it.
-
-5. To let a client add requests to the queue, also set
-   `OSRS_MCP_WIKI_QUEUE_WRITES=1` (`true`, `on` or `yes`). Anything else,
-   including unset or empty, leaves it off. See
-   [`request_wiki_pages`](#request_wiki_pages-opt-in-writes).
+   Set `OSRS_MCP_WIKI_QUEUE_WRITES=0` for read-only access. `wiki_requests`
+   never creates the queue file. Adding a request can create it.
 
 The server opens the database read-only and validates its schema. A missing
 file, an empty file or one at another schema version is reported as a failure;
@@ -66,8 +57,7 @@ that matches the one serving.
 | `wiki_page` | `title` (exact, redirects followed), optional `section` (`{section_path, occurrence}`), `offset`, `limit` (1 to 5, default 3), `site` | Chunks of the page, or of one section, in document order, with an outline of the sections that have text and a citation. Pass `next_offset` as `offset` to continue. |
 | `wiki_requests` | optional `limit` (1 to 25, default 20), `site` | The pages to export next from the request queue, most urgent first, as `paste_text` (titles, one per line, nothing else) and `pages` with why each is wanted. Needs `OSRS_MCP_WIKI_QUEUE` too. |
 | `wiki_search` | `query` (words, at most 16), `limit` (1 to 10, default 5), optional `match_mode` (`all_words`, the default, or `any_word`), `site` (only when the database holds several sources) | Up to `limit` chunks, best first. With `all_words` every word must match; with `any_word` at least one must. Operators and punctuation are searched as text in both. |
-
-| `request_wiki_pages` | `titles` (1 to 25), `reason`, optional `priority` (0 to 255), `site`. **Only when `OSRS_MCP_WIKI_QUEUE_WRITES` is on.** | The titles now requested, as the queue spells them. Adds to the request queue; see below. |
+| `request_wiki_pages` | `titles` (1 to 25), `reason`, optional `priority` (0 to 255), `site`. **Requires both paths and permission to write to the queue.** | The titles now requested, as the queue spells them. Adds to the request queue; see below. |
 
 `wiki_page` never returns a whole page at once. It returns at most 5 chunks of the page's wikitext (each at most 2,000 bytes as imported) with `total_chunks` and `next_offset`, so a long page is read in several calls. The page, its redirects, its chunks and the citation are read from one snapshot of the database, so a concurrent import cannot give chunks from a different revision than the citation names; while a read is in progress an import in another process waits.
 
@@ -93,7 +83,7 @@ otherwise.
 
 Failures are error results with a JSON `status` and a fixed message:
 `not_configured`, `database_missing`, `database_not_current`,
-`database_error`, `no_source`, `ambiguous_source`, `unknown_site`, and, for `wiki_page`, `page_not_imported`, `redirect_target_not_imported`, `redirect_unresolvable`, `ambiguous_page` and `section_not_found`, and, for `wiki_requests`, `queue_not_configured`, `queue_missing` (the file does not exist; the server never creates it), `queue_not_current` and `queue_error`. Bad
+`database_error`, `no_source`, `ambiguous_source`, `unknown_site`, and, for `wiki_page`, `page_not_imported`, `redirect_target_not_imported`, `redirect_unresolvable`, `ambiguous_page` and `section_not_found`, and, for `wiki_requests`, `queue_not_configured`, `queue_missing` (the file does not exist; `wiki_requests` never creates it), `queue_not_current` and `queue_error`. Bad
 arguments (an empty query, a limit outside 1 to 10) are protocol errors.
 
 ## What the results do and do not say
@@ -145,15 +135,15 @@ cannot return a page that was not imported. `wiki_page` matches titles and
 heading names exactly (after folding the title's first letter, spaces and
 underscores); it does not suggest near matches.
 
-## `request_wiki_pages` (opt-in writes)
+## `request_wiki_pages`
 
-Every other tool here, and the rest of the server, only reads. This one adds
-page titles to the local request queue so that a person can export them by
-hand. It is **off by default**: unless the server is started with
-`OSRS_MCP_WIKI_QUEUE_WRITES` set to `1`, `true`, `on` or `yes`, the tool is not
-listed and a call to it is refused as an unknown tool. The setting belongs to
-the server's configuration, like `OSRS_MCP_WIKI_EXCERPTS`; a tool call cannot
-turn it on. A client configuration that enables it looks like:
+With both paths set, clients can add titles to the local queue for manual
+export. Set `OSRS_MCP_WIKI_QUEUE_WRITES=0` to disable all MCP queue writes,
+including `report_gap` with `missing_page`. Leaving the variable unset allows
+writes, as do `1`, `true`, `on` and `yes` (case-insensitive, ignoring surrounding
+spaces). Any other explicit value, including an empty string, disables writes.
+With writes disabled or either path missing, the server omits the tool from
+discovery and rejects direct calls as unknown. A client can use this setup:
 
 ```json
 {
@@ -163,8 +153,7 @@ turn it on. A client configuration that enables it looks like:
       "args": ["serve"],
       "env": {
         "OSRS_MCP_WIKI_DB": "/absolute/path/to/data/wiki.sqlite",
-        "OSRS_MCP_WIKI_QUEUE": "/absolute/path/to/data/queue.sqlite",
-        "OSRS_MCP_WIKI_QUEUE_WRITES": "1"
+        "OSRS_MCP_WIKI_QUEUE": "/absolute/path/to/data/queue.sqlite"
       }
     }
   }
@@ -190,7 +179,7 @@ any site. A request is a note: a person still pastes the titles from
 **How a client can tell.** The tool is annotated as not read-only
 (`readOnlyHint: false`), not destructive, idempotent (repeating a call changes
 nothing further) and closed-world. `server_info` reports `read_only: false` and
-lists the tool under `write_tools`; with writes off it reports `read_only: true`
-and an empty `write_tools`. The server instructions mention the tool only when
-it is enabled. Clients that ask before running non-read-only tools will ask
-before this one.
+lists the tool under `write_tools`. With queue writes disabled, `report_gap`
+can still be listed independently. The server instructions mention the request
+tool only when it is enabled. Clients that ask before running non-read-only
+tools will ask before this one.
