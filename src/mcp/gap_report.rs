@@ -1,21 +1,13 @@
-//! The opt-in `report_gap` tool: record that a task needed something this
-//! server could not supply.
-//!
-//! With `request_wiki_pages` this is one of the two tools that write, and it is
-//! only registered when the server is started with gap reports on (see
-//! [`GapReportSetting`](crate::gaps::GapReportSetting)); `server_info` then
-//! names it as a write tool. Everything it does is
-//! [`gaps::commands::report`](crate::gaps::commands::report), the same store
-//! `osrs-mcp gaps` reads, so the rules cannot drift. Here a call becomes a
-//! bounded request and an error becomes a fixed, safe status.
+//! Local `report_gap` writes are available for the destinations configured on
+//! this server. The report file uses the same operations as `osrs-mcp gaps`.
 //!
 //! A report is a short note kept in a local file: nothing is sent anywhere and
 //! no issue is filed. It may be about a missing capability or a Wiki retrieval
 //! problem. A page that is simply not imported is not a gap report but a
 //! request in the Wiki queue: `missing_page` re-checks the exact title against
 //! the local database and, if it is really missing, hands it to the same
-//! operation as `request_wiki_pages`. That needs the person to have enabled
-//! queue writes as well, and never writes the report file.
+//! operation as `request_wiki_pages`. That needs a writable queue and never
+//! writes the report file.
 //!
 //! The text is chosen by the client, so it is bounded and checked before it is
 //! stored, and never echoed back. Tool names must be tools this server lists.
@@ -66,6 +58,19 @@ const RETRIEVAL_HINT: &str = "If a fallback confirms that an already-imported pa
 held the answer but search missed it, call report_gap with kind: \"retrieval_problem\" at most \
 once per task for that gap. Zero hits alone prove neither a retrieval problem nor a missing page.";
 
+fn report_description(reports: bool, pages: bool) -> String {
+    let mut text = String::from(
+        "`report_gap` WRITES locally. Use only after falling back to another source, at most once per task for each gap. A search with no hits is not evidence of a gap. Keep each field to one short line without names, account details, item holdings, quoted chat or tool output. Nothing is sent anywhere or filed as an issue. Always keep answering the person.",
+    );
+    if reports {
+        text.push_str(" Record `missing_capability` (task, needed, optional tools) for something no tool could do, or `retrieval_problem` (query, page, optional section) when an imported page held the answer but search missed it. Repeats increment a count in the local report file.");
+    }
+    if pages {
+        text.push_str(" Use `missing_page` (page, task, optional site) after `wiki_page` says an exact title is not imported. It re-checks the title and adds a confirmed miss to the local Wiki request queue like `request_wiki_pages`, without writing a report.");
+    }
+    text
+}
+
 /// What kind of gap is being reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -87,7 +92,7 @@ pub enum GapKindInput {
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
 struct ReportGapInput {
-    /// `missing_capability` or `retrieval_problem`.
+    /// The kind of report to record at an available destination.
     kind: GapKindInput,
     /// `missing_capability`: what you were trying to do. `missing_page`: why the
     /// page is wanted. One short line of at most 200 characters; no names,
@@ -198,22 +203,6 @@ impl OsrsMcpServer {
     /// Records a gap in a local file.
     #[tool(
         name = "report_gap",
-        description = "WRITES a short note to a local file for the person to review (this server \
-                       offers it only because the person enabled it). Use it only after you fell \
-                       back to another source and now know what this server was missing, and at \
-                       most once per gap in a task. Kinds: `missing_capability` (task, needed, \
-                       optional tools) for something no tool could do; `retrieval_problem` \
-                       (query, page, optional section) when an imported page held the answer but \
-                       search did not surface it; and `missing_page` (page, task, optional site) \
-                       when `wiki_page` said an exact title is not imported. For `missing_page` \
-                       the server re-checks the title and, if it is really missing, adds it to \
-                       the local Wiki request queue exactly as `request_wiki_pages` does (the \
-                       person must have enabled queue writes too, or it is refused); no report \
-                       is written. Keep every field to one short line: no names, account \
-                       details, item holdings, quoted chat or tool output. Same wording for the \
-                       same gap is counted once, not stored again. Nothing is sent anywhere and \
-                       no issue is filed. Whether it succeeds or fails, keep answering the \
-                       person.",
         annotations(
             title = "Report a gap",
             read_only_hint = false,
@@ -235,6 +224,37 @@ impl OsrsMcpServer {
 }
 
 impl OsrsMcpServer {
+    /// Both source builders can change the available report kinds.
+    pub(super) fn refresh_gap_route(&mut self) {
+        self.tool_router.remove_route(TOOL_NAME);
+        let reports = self.gap_source.writable_reports().is_some();
+        let pages =
+            self.gap_source.writes().allows_reports() && self.wiki_source.can_add_requests();
+        if !reports && !pages {
+            return;
+        }
+        let mut router = Self::gap_report_router();
+        if let Some(route) = router.map.get_mut(TOOL_NAME) {
+            route.attr.description = Some(report_description(reports, pages).into());
+            let schema = std::sync::Arc::make_mut(&mut route.attr.input_schema);
+            if let Some(kinds) = schema
+                .get_mut("$defs")
+                .and_then(|defs| defs.get_mut("GapKindInput"))
+                .and_then(|kind| kind.get_mut("oneOf"))
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                kinds.retain(|kind| {
+                    if kind["const"] == "missing_page" {
+                        pages
+                    } else {
+                        reports
+                    }
+                });
+            }
+        }
+        self.tool_router.merge(router);
+    }
+
     /// Counts a missing-capability or retrieval-problem report in the report
     /// file.
     async fn record_gap(

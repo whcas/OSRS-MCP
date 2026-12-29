@@ -74,6 +74,8 @@ impl Server {
         command
             .arg("serve")
             .env("OSRS_MCP_METRICS", "0")
+            .env_remove("OSRS_MCP_GAP_REPORTS")
+            .env_remove("OSRS_MCP_GAP_REPORT_WRITES")
             .env("OSRS_MCP_WIKI_DB", database)
             .env_remove("OSRS_MCP_WIKI_QUEUE")
             .env_remove("OSRS_MCP_WIKI_EXCERPTS")
@@ -453,11 +455,15 @@ fn a_page_is_requested_through_mcp_listed_imported_reconciled_and_then_read() {
     assert!(listed_tools(&mut server, 2).contains(&"request_wiki_pages".to_owned()));
     let (_, info) = server.call(3, "server_info", &json!({}));
     assert_eq!(info["read_only"], false);
-    assert_eq!(info["write_tools"], json!(["request_wiki_pages"]));
+    assert_eq!(
+        info["write_tools"],
+        json!(["report_gap", "request_wiki_pages"])
+    );
 
     // The page is missing, so the client asks for it.
     let missing = server.call_failing(4, "wiki_page", &json!({"title": "Oil lamp"}));
     assert_eq!(missing["status"], "page_not_imported");
+    assert!(missing["hint"].as_str().unwrap().contains("missing_page"));
     let (_, requested) = server.call(
         5,
         "request_wiki_pages",
