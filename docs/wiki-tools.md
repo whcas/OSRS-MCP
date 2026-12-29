@@ -27,15 +27,15 @@ default and then does not exist.
    In a client configuration, put it in the server's `env`. See
    [clients.md](clients.md).
 
-3. Decide whether the tools may return passages of Wiki text. They do not by
-   default: with only `OSRS_MCP_WIKI_DB` set they return titles, section paths
-   and occurrences, chunk kinds and lengths, edge losses and citations, but no
-   excerpt. To return excerpts set `OSRS_MCP_WIKI_EXCERPTS=1` (`true`, `on` or
-   `yes`) for the server. Anything else, including unset or empty, leaves it
-   off. It is a separate setting from the database because a client may pass
-   returned text on to a hosted model, and the terms for that are not settled
-   (see Licence below). The setting is the server's: a tool call cannot turn
-   it on.
+3. With just `OSRS_MCP_WIKI_DB`, `wiki_search` and `wiki_page` return bounded
+   excerpts by default. For metadata only, set `OSRS_MCP_WIKI_EXCERPTS=0` on
+   the server. Titles, section paths and occurrences, chunk kinds and lengths,
+   edge losses and citations remain available. A tool call cannot override
+   this setting.
+
+   If set, only `1`, `true`, `on` or `yes` enable excerpts (case-insensitive,
+   ignoring surrounding whitespace). Empty or unrecognised values withhold
+   text. Check the response's `excerpts` field for `included` or `withheld`.
 
 4. To use `wiki_requests`, also point the server at the request queue file made
    by `osrs-mcp wiki queue add`:
@@ -133,10 +133,9 @@ arguments (an empty query, a limit outside 1 to 10) are protocol errors.
   response says `terms_verified: false`: this project has not settled what
   holding an index, quoting excerpts or sending excerpts to a hosted model
   permits. See the [acquisition investigation](investigations/wiki-acquisition.md)
-  and [ADR-0002](adr/0002-manual-wiki-export-corpus.md). Excerpts are off unless
-  `OSRS_MCP_WIKI_EXCERPTS` turns them on for the server; with a hosted model
-  client, returned excerpts leave your machine in the model's context. Titles,
-  section names and citations are still returned with excerpts off.
+  and [ADR-0002](adr/0002-manual-wiki-export-corpus.md). A client may forward
+  returned text to a hosted model. Set `OSRS_MCP_WIKI_EXCERPTS=0` before
+  launch to keep passages out of the model's context.
 
 ## Example prompts
 
