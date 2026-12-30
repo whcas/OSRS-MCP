@@ -114,11 +114,19 @@ Calling `server_info` returns this structured content (version follows
 {
   "name": "osrs-mcp",
   "version": "0.1.0",
+  "commit": "7ede2560d0e1b82544910fd252fff67b85bc7b4f",
+  "dirty": false,
   "read_only": true,
   "write_tools": [],
   "capabilities": ["tools"]
 }
 ```
+
+Compare `commit` with `git rev-parse HEAD` to check which build the client
+launched. The example hash is illustrative. `dirty` is true when the checkout
+had staged or unstaged changes to tracked files at build time. Untracked files
+do not count. Unavailable Git fields are `null`, including in source archives.
+The server never runs Git when answering a request.
 
 `write_tools` lists the available write tools in order by name. When the
 list is nonempty, `read_only` is false. A writable Wiki queue enables
