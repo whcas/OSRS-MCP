@@ -111,13 +111,13 @@ This pipes an initialise handshake and a `server_info` call into the server and 
   sleep 1; } | target/release/osrs-mcp serve
 ```
 
-The `sleep` keeps stdin open long enough for the server to answer before it sees end of input. The second response contains `"structuredContent":{"capabilities":["tools"],"name":"osrs-mcp","read_only":true,"version":"<version>","write_tools":[]}`.
+The `sleep` keeps stdin open long enough for the server to answer before it sees end of input. The second response includes the Cargo version, Git commit and tracked working tree state in `structuredContent`. Compare `commit` with `git rev-parse HEAD` to check which build the client started. A source archive without Git metadata reports `null` for both `commit` and `dirty`.
 
 ### Tools
 
 | Tool | Description |
 | --- | --- |
-| `server_info` | Read-only. Returns the server name, version, whether the server is read-only, any `write_tools` (empty unless a write tool is enabled) and MCP capabilities. Uses no external data. |
+| `server_info` | Read-only. Returns the server name, version, build commit, dirty state, whether the server is read-only, any `write_tools` (empty unless a write tool is enabled) and MCP capabilities. Uses no external data. |
 | `character_summary` | Read-only. Skill levels and experience from the local RuneLite Character Exporter file, with the exporter timestamp and import warnings. Needs `OSRS_MCP_RUNELITE_EXPORT_DIR`; see [docs/local-exports.md](docs/local-exports.md). |
 | `bank_contents` | Read-only. Bank rows (slot, item id, quantity, optional name) from the local RuneLite Character Exporter `bank.json`, paged with `offset` and `limit` or filtered with up to 50 exact `item_ids` (searched across the whole bank, with absent IDs reported), with the exporter timestamp and import warnings. No prices or totals. Needs `OSRS_MCP_RUNELITE_EXPORT_DIR`; see [docs/local-exports.md](docs/local-exports.md). |
 | `quest_status` | Read-only. Quest states (finished, in progress, not started) from the local RuneLite Character Exporter `quests.json`, with counts over the whole export, an optional state filter and offset/limit paging. IDs are RuneLite's own, not Wiki IDs. Needs `OSRS_MCP_RUNELITE_EXPORT_DIR`; see [docs/local-exports.md](docs/local-exports.md). |
