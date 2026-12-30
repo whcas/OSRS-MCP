@@ -2,9 +2,9 @@
 //!
 //! This module is a thin transport layer. It holds no domain logic; tools
 //! translate library values into protocol responses. All tools are advisory and
-//! read-only, except two that each write one local file and exist only when the
-//! person enabled them, with `server_info` naming them: `request_wiki_pages`
-//! adds to the Wiki request queue and `report_gap` records a gap report.
+//! read-only except for the tools listed in `server_info.write_tools`.
+//! `request_wiki_pages` adds to the Wiki request queue and `report_gap`
+//! records a gap report or requests a missing page.
 //! The stdio service separately records local usage metrics by default.
 //!
 //! Each tool family lives in its own submodule with its own router, and
@@ -181,14 +181,12 @@ impl OsrsMcpServer {
         self
     }
 
-    /// Sets which local Wiki database the Wiki tools read, and whether the
-    /// server also offers `request_wiki_pages`, the one tool that writes. The
-    /// tool is registered only if `source` allows queue writes, so a server
-    /// without the setting does not list it and cannot be asked to run it.
+    /// Registers `request_wiki_pages` only when the source has both paths
+    /// configured and permits queue writes.
     #[must_use]
     pub fn with_wiki_source(mut self, source: LocalWikiSource) -> Self {
         self.tool_router.remove_route(wiki_request_pages::TOOL_NAME);
-        if source.queue_writes().allows_requests() {
+        if source.can_add_requests() {
             self.tool_router.merge(Self::wiki_request_pages_router());
         }
         self.wiki_source = source;
@@ -228,7 +226,7 @@ impl OsrsMcpServer {
         }
         if self.tool_router.has_route(gap_report::TOOL_NAME) {
             instructions.push_str(GAP_REPORT_INSTRUCTIONS);
-            if self.wiki_source.queue_writes().allows_requests() {
+            if self.wiki_source.can_add_requests() {
                 instructions.push_str(GAP_REPORT_PAGE_INSTRUCTIONS);
             }
         }

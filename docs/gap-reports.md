@@ -63,8 +63,8 @@ operation as `request_wiki_pages` and `osrs-mcp wiki queue add`:
   `reported by an agent: <task>`, merging with any earlier request for the same
   page like every queue request, and is exported and imported by hand as in
   [wiki-queue.md](wiki-queue.md). Nothing is fetched.
-- It also needs `OSRS_MCP_WIKI_QUEUE_WRITES` on, with the database and queue
-  configured. With queue writes off the call is refused
+- Configuring both Wiki paths allows queue writes by default. Setting
+  `OSRS_MCP_WIKI_QUEUE_WRITES=0` disables them. The call is then refused
   (`queue_writes_disabled`) and nothing is recorded anywhere: the report file is
   not used instead. It does not need `OSRS_MCP_GAP_REPORTS`.
 
