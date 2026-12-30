@@ -21,6 +21,8 @@ The maintainer is the sole intended user of OSRS-MCP. Issue authors, implementer
 
 ## Commit discipline
 
+- Use a Conventional Commit PR title and preserve it when squash-merging. Release Please reads the merged title on `main`. Use `feat:` for features, `fix:` for fixes and `!` for breaking changes. Use `docs:`, `ci:` or `chore:` for changes of those kinds. See [release guidance](docs/releases.md).
+
 - Commit incrementally during development, at meaningful checkpoints, rather than accumulating an entire non-trivial implementation into one commit.
 - Each commit should be coherent and independently understandable, with a descriptive message explaining its purpose.
 - Prefer commits that leave the project buildable and relevant tests passing. Separate implementation, configuration, documentation and refactoring when they are independently reviewable.
