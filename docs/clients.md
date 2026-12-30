@@ -3,10 +3,10 @@
 How to run the local `osrs-mcp` server from Claude Code and Claude Desktop, and
 what has and has not been verified.
 
-The server is read-only by default (one opt-in tool can add to a local Wiki request
-queue; see [wiki-tools.md](wiki-tools.md#request_wiki_pages-opt-in-writes)) and uses the **stdio** transport: the client launches
-`osrs-mcp serve` as a child process and talks JSON-RPC over its stdin and
-stdout. Nothing is exposed on the network.
+The client launches `osrs-mcp serve` as a child process and talks JSON-RPC
+over its standard input and output. Nothing is exposed on the network.
+Check `server_info.write_tools` for tools that can write to the local
+[Wiki queue](wiki-tools.md) or [gap report file](gap-reports.md).
 
 ## Prerequisites
 
@@ -20,6 +20,24 @@ The binary is `target/release/osrs-mcp`. Use its **absolute path** in client
 configuration; GUI clients do not start in the repository directory and do not
 inherit your shell `PATH`. Rebuild after pulling changes; clients keep using the
 old binary until the server process is restarted.
+
+## Optional local Wiki database
+
+To use [Wiki tools](wiki-tools.md), add an `env` entry alongside `command` and
+`args` in the client configuration and restart the server.
+
+```json
+{
+  "env": {
+    "OSRS_MCP_WIKI_DB": "/absolute/path/to/data/wiki.sqlite"
+  }
+}
+```
+
+With just this path, `wiki_search` and `wiki_page` return bounded excerpts by
+default. The server reads the database locally, but your client may forward
+excerpts to a hosted model. Reuse terms remain unverified. For metadata and
+citations only, add `"OSRS_MCP_WIKI_EXCERPTS": "0"` inside `env` before launch.
 
 ## Claude Code
 
@@ -102,10 +120,14 @@ Calling `server_info` returns this structured content (version follows
 }
 ```
 
-`write_tools` lists the tools that change local data, sorted. It is empty
-unless the person started the server with `OSRS_MCP_WIKI_QUEUE_WRITES` on
-(`request_wiki_pages`) or `OSRS_MCP_GAP_REPORT_WRITES` on (`report_gap`), when
-`read_only` is `false` and the enabled tools are named there.
+`write_tools` lists the available write tools in order by name. When the
+list is nonempty, `read_only` is false. A writable Wiki queue enables
+`request_wiki_pages` and the `missing_page` kind of `report_gap`. A configured
+gap file enables the other [report kinds](gap-reports.md).
+`OSRS_MCP_GAP_REPORT_WRITES=0` disables all of `report_gap` while leaving
+`request_wiki_pages` available.
+Set `OSRS_MCP_WIKI_DB` and `OSRS_MCP_WIKI_QUEUE` to configure the queue.
+Set `OSRS_MCP_WIKI_QUEUE_WRITES=0` to keep it read-only.
 
 ## Verification record
 

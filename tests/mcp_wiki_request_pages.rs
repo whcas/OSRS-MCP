@@ -1,4 +1,4 @@
-//! In-process MCP tests for the opt-in `request_wiki_pages` tool: a real rmcp
+//! In-process MCP tests for the `request_wiki_pages` tool: a real rmcp
 //! client talks to the server over an in-memory pipe, with a database imported
 //! from a small synthetic export and a queue file in a temporary directory.
 //! No real Wiki content, network or local data is involved.
@@ -189,17 +189,25 @@ fn request(titles: &Value, reason: &str) -> Value {
 // ---- discovery ----
 
 #[tokio::test]
-async fn by_default_the_tool_is_not_listed_and_cannot_be_called() {
+async fn missing_paths_or_opt_out_prevent_discovery_and_calls() {
     let fixture = Fixture::new();
     for source in [
         LocalWikiSource::unconfigured(),
         fixture.source(QueueWriteSetting::Off),
         LocalWikiSource::new(fixture.database.clone()),
+        LocalWikiSource::unconfigured().with_queue(fixture.queue.clone()),
+        LocalWikiSource::unconfigured().with_queue_writes(QueueWriteSetting::On),
+        LocalWikiSource::new(fixture.database.clone()).with_queue_writes(QueueWriteSetting::On),
+        LocalWikiSource::unconfigured()
+            .with_queue(fixture.queue.clone())
+            .with_queue_writes(QueueWriteSetting::On),
     ] {
         let (client, server) = connect(source).await;
         let listed = tools(&client).await;
         assert!(!names(&listed).contains(&TOOL), "{:?}", names(&listed));
 
+        let info = call(&client, "server_info", json!({})).await;
+        assert_eq!(success(&info)["write_tools"], json!([]));
         let error = refused(&client, TOOL, &request(&json!(["Bank"]), "needed")).await;
         assert!(
             matches!(&error, rmcp::ServiceError::McpError(data) if data.code.0 == -32602),
@@ -211,7 +219,7 @@ async fn by_default_the_tool_is_not_listed_and_cannot_be_called() {
 }
 
 #[tokio::test]
-async fn by_default_every_tool_and_server_info_stay_read_only() {
+async fn opting_out_keeps_every_tool_and_server_info_read_only() {
     let fixture = Fixture::new();
     let (client, server) = connect(fixture.source(QueueWriteSetting::Off)).await;
     for tool in tools(&client).await {
@@ -248,10 +256,15 @@ async fn enabled_the_tool_is_listed_as_a_non_destructive_idempotent_write() {
     let description = tool.description.as_deref().expect("description");
     assert!(description.contains("WRITES"), "{description}");
 
-    // It is the only tool that writes.
+    // The same queue also accepts missing-page reports.
     for other in listed.iter().filter(|other| other.name != TOOL) {
         let annotations = other.annotations.as_ref().expect("annotations");
-        assert_eq!(annotations.read_only_hint, Some(true), "{}", other.name);
+        assert_eq!(
+            annotations.read_only_hint,
+            Some(other.name != "report_gap"),
+            "{}",
+            other.name
+        );
     }
     shut_down(client, server).await;
 }
@@ -263,7 +276,7 @@ async fn enabled_server_info_and_instructions_say_the_server_writes() {
     let info = call(&client, "server_info", json!({})).await;
     let info = success(&info);
     assert_eq!(info["read_only"], false);
-    assert_eq!(info["write_tools"], json!([TOOL]));
+    assert_eq!(info["write_tools"], json!(["report_gap", TOOL]));
     assert_eq!(info["capabilities"], json!(["tools"]));
 
     let instructions = client
@@ -399,24 +412,6 @@ async fn a_request_never_changes_the_wiki_database() {
 }
 
 // ---- configuration ----
-
-#[tokio::test]
-async fn enabled_without_a_database_or_a_queue_the_tool_says_what_is_missing() {
-    let fixture = Fixture::new();
-    let (client, server) =
-        connect(LocalWikiSource::unconfigured().with_queue_writes(QueueWriteSetting::On)).await;
-    let result = call(&client, TOOL, request(&json!(["Bank"]), "needed")).await;
-    assert_eq!(failure(&result)["status"], "not_configured");
-    shut_down(client, server).await;
-
-    let no_queue =
-        LocalWikiSource::new(fixture.database.clone()).with_queue_writes(QueueWriteSetting::On);
-    let (client, server) = connect(no_queue).await;
-    let result = call(&client, TOOL, request(&json!(["Bank"]), "needed")).await;
-    assert_eq!(failure(&result)["status"], "queue_not_configured");
-    shut_down(client, server).await;
-    assert!(!fixture.queue.exists());
-}
 
 #[tokio::test]
 async fn a_missing_database_or_an_unknown_site_is_reported_and_nothing_is_created() {

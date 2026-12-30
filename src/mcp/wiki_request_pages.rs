@@ -1,10 +1,7 @@
-//! The opt-in `request_wiki_pages` tool: add Wiki page titles to the local
+//! The `request_wiki_pages` tool: add Wiki page titles to the local
 //! request queue.
 //!
-//! This is the one tool that writes, and it is only registered when the server
-//! is started with queue writes on (see
-//! [`QueueWriteSetting`](crate::wiki::QueueWriteSetting)); `server_info` then
-//! names it as a write tool. Everything it does is
+//! Registered when the Wiki source can add requests. It uses
 //! [`queue_commands::add`], the operation behind `osrs-mcp wiki queue add`, so
 //! titles, reasons, priorities and repeated requests follow the queue's rules
 //! and the two cannot drift. Here a request becomes a bounded call and an
@@ -94,8 +91,7 @@ impl OsrsMcpServer {
     /// Adds pages to the local request queue.
     #[tool(
         name = "request_wiki_pages",
-        description = "WRITES the local Wiki request queue (this server's only write tool; it \
-                       exists only because the person enabled it). Records up to 25 page titles \
+        description = "WRITES the local Wiki request queue. Records up to 25 page titles \
                        as requests with a one-line reason and an optional priority, so a person \
                        can export them by hand. It adds or merges requests (a repeated title \
                        keeps all its reasons and its highest priority; a dismissed request is \
