@@ -21,6 +21,24 @@ configuration; GUI clients do not start in the repository directory and do not
 inherit your shell `PATH`. Rebuild after pulling changes; clients keep using the
 old binary until the server process is restarted.
 
+## Optional local Wiki database
+
+To use [Wiki tools](wiki-tools.md), add an `env` entry alongside `command` and
+`args` in the client configuration and restart the server.
+
+```json
+{
+  "env": {
+    "OSRS_MCP_WIKI_DB": "/absolute/path/to/data/wiki.sqlite"
+  }
+}
+```
+
+With just this path, `wiki_search` and `wiki_page` return bounded excerpts by
+default. The server reads the database locally, but your client may forward
+excerpts to a hosted model. Reuse terms remain unverified. For metadata and
+citations only, add `"OSRS_MCP_WIKI_EXCERPTS": "0"` inside `env` before launch.
+
 ## Claude Code
 
 Register the server for the current project (stored in your local, per-project
