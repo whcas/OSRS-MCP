@@ -205,9 +205,8 @@ struct WikiSearchInput {
     /// The words to search for. Operators and punctuation are searched as
     /// text. At most 16 words and 512 bytes.
     query: String,
-    /// How the words combine: `all_words` (the default) needs every word in a
-    /// chunk; `any_word` needs at least one, ranks chunks with more or rarer
-    /// words first, and keeps words such as "without" in the query.
+    /// Omit to try every word first and retry with any word only on zero hits.
+    /// Set `all_words` to require every word or `any_word` to require at least one.
     match_mode: Option<WikiMatchMode>,
     /// Most hits to return, 1 to 10. Defaults to 5.
     limit: Option<u32>,
@@ -440,6 +439,9 @@ pub struct WikiSearch {
     pub source: WikiSourceOutput,
     /// The match mode that was applied.
     pub match_mode: WikiMatchMode,
+    /// True when an empty all-word search triggered an any-word retry,
+    /// even if the retry also found nothing.
+    pub fallback_used: bool,
     /// How words are matched, in words.
     pub match_rule: String,
     /// The hit limit applied.
@@ -525,9 +527,10 @@ impl OsrsMcpServer {
     #[tool(
         name = "wiki_search",
         description = "Keyword search over the local Wiki database built from manually exported \
-                       pages. By default every word must match; with match_mode \
-                       `any_word` at least one must, which can recover passages that omit a \
-                       word such as \"without\" or when no chunk has every word. Words are \
+                       pages. Omit match_mode to try `all_words` first and retry with \
+                       `any_word` only on zero hits. Set `all_words` to require every word \
+                       or `any_word` to match at least one from the start. Results report \
+                       the final match_mode and whether fallback_used is true. Words are \
                        literal (operators and punctuation are searched as text), best matches \
                        first, at most 10. Each \
                        hit is one chunk of wikitext (not rendered) from one section, with its \
@@ -555,24 +558,41 @@ impl OsrsMcpServer {
         &self,
         Parameters(input): Parameters<WikiSearchInput>,
     ) -> Result<CallToolResult, ErrorData> {
-        let (query, site) = input
-            .into_query()
+        let (query, fallback) = input
+            .queries()
             .map_err(|message| ErrorData::invalid_params(message, None))?;
-        let Some(corpus) = self.wiki_source.corpus(site) else {
+        let Some(corpus) = self.wiki_source.corpus(input.site) else {
             return into_wiki_result::<WikiSearch>(Err(WikiFailure::not_configured()));
         };
-        let limit = query.limit();
-        let match_mode = query.mode().into();
         let excerpts = self.wiki_source.excerpts();
-        let outcome = blocking(move || commands::search(&SearchRequest { corpus, query })).await?;
-        into_wiki_result(outcome.map(|report| {
-            self.with_retrieval_hint(search_output(&report, limit, match_mode, excerpts))
-        }))
+        let request = SearchRequest { corpus, query };
+        let outcome = blocking(move || search_with_fallback(request, fallback, excerpts)).await?;
+        into_wiki_result(outcome.map(|output| self.with_retrieval_hint(output)))
     }
 }
 
+fn search_with_fallback(
+    mut request: SearchRequest,
+    fallback: Option<SearchQuery>,
+    excerpts: ExcerptSetting,
+) -> Result<WikiSearch, CommandError> {
+    let mut report = commands::search(&request)?;
+    let retry = fallback.filter(|_| report.hits.is_empty());
+    let fallback_used = retry.is_some();
+    if let Some(query) = retry {
+        request.query = query;
+        report = commands::search(&request)?;
+    }
+    Ok(search_output(
+        &report,
+        &request.query,
+        fallback_used,
+        excerpts,
+    ))
+}
+
 impl WikiSearchInput {
-    fn into_query(self) -> Result<(SearchQuery, Option<String>), String> {
+    fn queries(&self) -> Result<(SearchQuery, Option<SearchQuery>), String> {
         let limit = match self.limit {
             None => DEFAULT_LIMIT,
             Some(limit) => usize::try_from(limit)
@@ -589,7 +609,13 @@ impl WikiSearchInput {
         }
         let mode = self.match_mode.unwrap_or_default().into();
         let query = SearchQuery::with_mode(&self.query, limit, mode).map_err(search_message)?;
-        Ok((query, self.site))
+        let fallback = self
+            .match_mode
+            .is_none()
+            .then(|| SearchQuery::with_mode(&self.query, limit, MatchMode::AnyWord))
+            .transpose()
+            .map_err(search_message)?;
+        Ok((query, fallback))
     }
 }
 
@@ -668,10 +694,12 @@ fn source_status(source: &SourceId, stats: &SourceStats) -> WikiSourceStatus {
 
 fn search_output(
     report: &SearchReport,
-    limit: usize,
-    match_mode: WikiMatchMode,
+    query: &SearchQuery,
+    fallback_used: bool,
     excerpts: ExcerptSetting,
 ) -> WikiSearch {
+    let limit = query.limit();
+    let match_mode = WikiMatchMode::from(query.mode());
     WikiSearch {
         status: WikiOk::Ok,
         content_notice: CONTENT_NOTICE.to_owned(),
@@ -680,6 +708,7 @@ fn search_output(
         licence: LicenceOutput::new(),
         source: source_output(&report.source),
         match_mode,
+        fallback_used,
         match_rule: match_mode.rule().to_owned(),
         limit,
         hits: report
@@ -891,12 +920,13 @@ mod tests {
             source,
             hits: vec![hit(marker.to_owned(), ChunkKind::Prose, Vec::new())],
         };
-        let output = search_output(&report, 5, WikiMatchMode::AllWords, ExcerptSetting::Off);
+        let query = SearchQuery::new("marker", 5).unwrap();
+        let output = search_output(&report, &query, false, ExcerptSetting::Off);
         assert_eq!(output.excerpts, ExcerptsOutput::Withheld);
         assert!(output.excerpts_note.is_some());
         let json = serde_json::to_string(&output).unwrap();
         assert!(!json.contains(marker), "{json}");
-        let included = search_output(&report, 5, WikiMatchMode::AllWords, ExcerptSetting::On);
+        let included = search_output(&report, &query, false, ExcerptSetting::On);
         assert_eq!(included.excerpts, ExcerptsOutput::Included);
         assert_eq!(included.excerpts_note, None);
     }
@@ -956,16 +986,12 @@ mod tests {
                 hit("b".to_owned(), ChunkKind::Prose, Vec::new()),
             ],
         };
-        assert!(
-            search_output(&report, 2, WikiMatchMode::AllWords, ExcerptSetting::On).may_have_more
-        );
-        assert!(
-            !search_output(&report, 3, WikiMatchMode::AllWords, ExcerptSetting::On).may_have_more
-        );
-        assert_eq!(
-            search_output(&report, 3, WikiMatchMode::AllWords, ExcerptSetting::On).hits[1].rank,
-            2
-        );
+        let two = SearchQuery::new("word", 2).unwrap();
+        let three = SearchQuery::new("word", 3).unwrap();
+        assert!(search_output(&report, &two, false, ExcerptSetting::On).may_have_more);
+        let output = search_output(&report, &three, false, ExcerptSetting::On);
+        assert!(!output.may_have_more);
+        assert_eq!(output.hits[1].rank, 2);
     }
 
     #[test]

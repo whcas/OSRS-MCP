@@ -65,7 +65,7 @@ that matches the one serving.
 | `wiki_status` | none | Each source's site name and base URL (from the export header), page, redirect, chunk and template-only chunk counts, and the dates of the oldest and newest imported revisions. |
 | `wiki_page` | `title` (exact, redirects followed), optional `section` (`{section_path, occurrence}`), `offset`, `limit` (1 to 5, default 3), `site` | Chunks of the page, or of one section, in document order, with an outline of the sections that have text and a citation. Pass `next_offset` as `offset` to continue. |
 | `wiki_requests` | optional `limit` (1 to 25, default 20), `site` | The pages to export next from the request queue, most urgent first, as `paste_text` (titles, one per line, nothing else) and `pages` with why each is wanted. Needs `OSRS_MCP_WIKI_QUEUE` too. |
-| `wiki_search` | `query` (words, at most 16), `limit` (1 to 10, default 5), optional `match_mode` (`all_words`, the default, or `any_word`), `site` (only when the database holds several sources) | Up to `limit` chunks, best first. With `all_words` every word must match; with `any_word` at least one must. Operators and punctuation are searched as text in both. |
+| `wiki_search` | `query` (words, at most 16), `limit` (1 to 10, default 5), optional `match_mode` (`all_words` or `any_word`), `site` (only when the database holds several sources) | Up to `limit` chunks, best first. Omit `match_mode` to try `all_words` first and retry with `any_word` only on zero hits. With `all_words` every word must match; with `any_word` at least one must. Operators and punctuation are searched as text in both. |
 
 | `request_wiki_pages` | `titles` (1 to 25), `reason`, optional `priority` (0 to 255), `site`. **Only when `OSRS_MCP_WIKI_QUEUE_WRITES` is on.** | The titles now requested, as the queue spells them. Adds to the request queue; see below. |
 
@@ -75,7 +75,20 @@ that matches the one serving.
 
 **Response size.** A `wiki_page` result never exceeds 64,000 bytes on the wire, counted as a client receives it (the JSON twice, once as structured content and once as the escaped text copy, plus the envelope). Within that, the first chunk always comes back; further chunks, the outline (at most 60 entries) and the redirect list give way when the budget is spent, and `chunks_cut_for_size`, `outline_truncated` and `returned_chunks` say so. `next_offset` always advances by the number of chunks returned, so a client that follows it reaches every chunk even when responses are cut, and each chunk carries its own `section_path` and `occurrence`, so a section missing from a truncated outline is still reachable.
 
-**Broader matching (opt-in).** By default `wiki_search` is strict: a chunk must contain every word. That can exclude the passage that answers a question when it leaves out one of the words (for example "without" in "blast furnace without ice gloves"), and a strict query with no hit returns nothing. `match_mode: "any_word"` runs the same words, with the same literal tokenisation, as an any-word match on the existing index, ranked by the same unweighted `bm25` and ordered the same way on ties. Chunks with more of the words, or rarer ones, rank first, and no word is dropped. It applies on every call, whether or not strict matching would have had hits. The response names the mode in `match_mode` and `match_rule`; validation, `site` scoping, the `limit`, citations, section identifiers, the excerpt setting and the 1,000-character excerpt bound are unchanged, and it runs against the local database only. A broader match returns more weakly related chunks, so check `excerpt_truncated` and read the section with `wiki_page` before relying on a cut passage. Strict remains the default; whether to change that is a separate decision.
+**Automatic fallback.** When you omit `match_mode`, `wiki_search` first requires
+every word in a chunk. Only a successful search with zero hits triggers a
+second search for at least one word. Both searches use the same local index,
+literal terms, site, limit and unweighted BM25 ranking. The response describes
+the final search in `match_mode` and `match_rule`. `fallback_used` is true
+whenever the retry ran, even if it also found nothing.
+
+Set `match_mode: "all_words"` to keep an empty strict result. Set
+`match_mode: "any_word"` to search broadly from the start. Either explicit
+choice returns `fallback_used: false`. For example, a strict hit for
+`blast furnace without ice gloves` stops the automatic search even if a more
+useful chunk omits “without”. Try `any_word` in that case. Broader matches can
+be weakly related, so check the evidence and use `wiki_page` to read the
+section if `excerpt_truncated` is true.
 
 Each `wiki_search` hit has a rank, the page title, the section path and its
 occurrence (together they select that section in `wiki_page`), a bounded
@@ -138,9 +151,8 @@ arguments (an empty query, a limit outside 1 to 10) are protocol errors.
 
 ## Limits
 
-`wiki_search` is strict keyword matching over the imported chunks; it does not
-rank by meaning, correct spelling or fall back to looser matching, and it
-cannot return a page that was not imported. `wiki_page` matches titles and
+`wiki_search` uses keyword matching over the imported chunks. It cannot
+rank by meaning, correct spelling or return a page that was not imported. `wiki_page` matches titles and
 heading names exactly (after folding the title's first letter, spaces and
 underscores); it does not suggest near matches.
 
