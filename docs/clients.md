@@ -3,9 +3,10 @@
 How to run the local `osrs-mcp` server from Claude Code and Claude Desktop, and
 what has and has not been verified.
 
-The server uses the **stdio** transport. The client launches
-`osrs-mcp serve` as a child process and talks JSON-RPC over its stdin and
-stdout. Nothing is exposed on the network.
+The client launches `osrs-mcp serve` as a child process and talks JSON-RPC
+over its standard input and output. Nothing is exposed on the network.
+Check `server_info.write_tools` for tools that can write to the local
+[Wiki queue](wiki-tools.md) or [gap report file](gap-reports.md).
 
 ## Prerequisites
 
@@ -119,11 +120,14 @@ Calling `server_info` returns this structured content (version follows
 }
 ```
 
-`write_tools` lists the tools that change local data, sorted. When the list
-is non-empty, `read_only` is `false`. Setting both `OSRS_MCP_WIKI_DB` and
-`OSRS_MCP_WIKI_QUEUE` enables [`request_wiki_pages`](wiki-tools.md#request_wiki_pages)
-by default. Set `OSRS_MCP_WIKI_QUEUE_WRITES=0` to keep the queue read-only.
-`report_gap` is enabled separately with `OSRS_MCP_GAP_REPORT_WRITES=1`.
+`write_tools` lists the available write tools in order by name. When the
+list is nonempty, `read_only` is false. A writable Wiki queue enables
+`request_wiki_pages` and the `missing_page` kind of `report_gap`. A configured
+gap file enables the other [report kinds](gap-reports.md).
+`OSRS_MCP_GAP_REPORT_WRITES=0` disables all of `report_gap` while leaving
+`request_wiki_pages` available.
+Set `OSRS_MCP_WIKI_DB` and `OSRS_MCP_WIKI_QUEUE` to configure the queue.
+Set `OSRS_MCP_WIKI_QUEUE_WRITES=0` to keep it read-only.
 
 ## Verification record
 

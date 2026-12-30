@@ -256,10 +256,15 @@ async fn enabled_the_tool_is_listed_as_a_non_destructive_idempotent_write() {
     let description = tool.description.as_deref().expect("description");
     assert!(description.contains("WRITES"), "{description}");
 
-    // It is the only tool that writes.
+    // The same queue also accepts missing-page reports.
     for other in listed.iter().filter(|other| other.name != TOOL) {
         let annotations = other.annotations.as_ref().expect("annotations");
-        assert_eq!(annotations.read_only_hint, Some(true), "{}", other.name);
+        assert_eq!(
+            annotations.read_only_hint,
+            Some(other.name != "report_gap"),
+            "{}",
+            other.name
+        );
     }
     shut_down(client, server).await;
 }
@@ -271,7 +276,7 @@ async fn enabled_server_info_and_instructions_say_the_server_writes() {
     let info = call(&client, "server_info", json!({})).await;
     let info = success(&info);
     assert_eq!(info["read_only"], false);
-    assert_eq!(info["write_tools"], json!([TOOL]));
+    assert_eq!(info["write_tools"], json!(["report_gap", TOOL]));
     assert_eq!(info["capabilities"], json!(["tools"]));
 
     let instructions = client

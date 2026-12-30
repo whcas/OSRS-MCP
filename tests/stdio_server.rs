@@ -269,6 +269,7 @@ mod metrics {
             .env_remove("OSRS_MCP_METRICS")
             .env_remove("OSRS_MCP_WIKI_DB")
             .env_remove("OSRS_MCP_WIKI_QUEUE_WRITES")
+            .env_remove("OSRS_MCP_GAP_REPORTS")
             .env_remove("OSRS_MCP_GAP_REPORT_WRITES");
         command
     }
@@ -354,5 +355,47 @@ mod metrics {
         std::fs::write(&directory, "occupied").unwrap();
         exercise(&mut client(home.path()));
         assert_eq!(std::fs::read_to_string(directory).unwrap(), "occupied");
+    }
+}
+
+#[test]
+fn configured_gap_file_accepts_reports_until_explicitly_disabled() {
+    let directory = tempfile::tempdir().unwrap();
+    let reports = directory.path().join("gaps.sqlite");
+    for enabled in [true, false] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_osrs-mcp"));
+        command
+            .env("OSRS_MCP_METRICS", "0")
+            .env("OSRS_MCP_GAP_REPORTS", &reports)
+            .env_remove("OSRS_MCP_GAP_REPORT_WRITES")
+            .env_remove("OSRS_MCP_WIKI_DB")
+            .env_remove("OSRS_MCP_WIKI_QUEUE");
+        if !enabled {
+            command.env("OSRS_MCP_GAP_REPORT_WRITES", "0");
+        }
+        let mut server = ServerProcess::spawn(&mut command);
+        server.send(&initialize_request());
+        assert_eq!(server.receive()["id"], 1);
+        server.send(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+        server.send(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+        assert_eq!(
+            tool_names(&server.receive()).contains(&"report_gap"),
+            enabled
+        );
+        server.send(&json!({
+            "jsonrpc":"2.0","id":3,"method":"tools/call",
+            "params":{"name":"report_gap","arguments":{
+                "kind":"missing_capability","task":"plan a route","needed":"travel times"
+            }}
+        }));
+        let reply = server.receive();
+        if enabled {
+            assert_eq!(reply["result"]["structuredContent"]["times_reported"], 1);
+        } else {
+            assert!(reply["error"].is_object());
+        }
+        let (status, remaining, _) = server.close_and_wait();
+        assert!(status.success() && remaining.is_empty());
+        assert!(reports.is_file());
     }
 }
