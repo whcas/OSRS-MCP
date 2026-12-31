@@ -21,6 +21,10 @@ pub struct ServerInfoOutput {
     pub name: String,
     /// Server package version (semantic version).
     pub version: String,
+    /// Full Git commit captured at build time, or null if unavailable.
+    pub commit: Option<String>,
+    /// Staged or unstaged tracked changes at build time, or null if unknown.
+    pub dirty: Option<bool>,
     /// True when no tool changes local data: `write_tools` is empty. The server
     /// never modifies game state either way.
     pub read_only: bool,
@@ -36,7 +40,8 @@ impl OsrsMcpServer {
     /// Reports this server's name, version, read-only guarantee and capabilities.
     #[tool(
         name = "server_info",
-        description = "Report this server's name, version, whether it is read-only, any tools \
+        description = "Report this server's name, version, build commit and dirty state, \
+                       whether it is read-only, any tools \
                        that write local data, and MCP capabilities. Deterministic; uses no \
                        external data.",
         annotations(
@@ -77,6 +82,8 @@ fn server_info_output(write_tools: Vec<String>) -> Result<ServerInfoOutput, serd
     Ok(ServerInfoOutput {
         name: info.name.to_owned(),
         version: info.version.to_owned(),
+        commit: info.commit.map(str::to_owned),
+        dirty: info.dirty,
         read_only: write_tools.is_empty(),
         write_tools,
         capabilities: capability_names(&server_capabilities())?,
@@ -137,6 +144,8 @@ mod tests {
             ServerInfoOutput {
                 name: info.name.to_owned(),
                 version: info.version.to_owned(),
+                commit: info.commit.map(str::to_owned),
+                dirty: info.dirty,
                 read_only: true,
                 write_tools: Vec::new(),
                 capabilities: vec!["tools".to_owned()],
