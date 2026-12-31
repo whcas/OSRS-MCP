@@ -85,10 +85,11 @@ The agreed target in [#200](https://github.com/whcas/OSRS-MCP/issues/200) is a m
 
 ### Public contract tests
 
-- Use Rust's native test harness and Cargo integration tests initially; a third-party framework requires a demonstrated need and maintainer approval. Contract tests specify observable public guarantees from a consumer's perspective, not private representation.
+- Use Rust's native test harness and Cargo integration tests; a third-party framework requires a demonstrated need and maintainer approval. Contract tests specify observable public guarantees from a consumer's perspective, not private representation.
 - Before introducing or splitting a crate, specify its public contract in the design ticket and public documentation: inputs, outputs, errors, invariants, bounds, compatibility and side effects. Establish executable checks before or alongside extraction and preserve existing regressions.
 - Normally use a `tests/contracts.rs` integration-test target (or `tests/contracts/main.rs` for a larger suite), runnable with `cargo test -p <package> --test contracts` in the workspace. Document equivalent layouts; do not duplicate tests for naming alone.
-- For shared interfaces, apply reusable conformance checks to each implementation; use test helpers or a narrowly scoped test-support dev-dependency if justified, without exposing test-only production APIs. Consumers and assembly tests verify their own integration assumptions.
+- Follow [ADR-0010](docs/adr/0010-public-contract-tests.md) for ownership and conformance testing. The shared interface owner maintains the reusable behavioural suite; each implementation runs it in its public contract tests and verifies its own semantics. Use ordinary Rust helpers or a responsibility-specific testkit consumed as a dev-dependency when cross-crate reuse warrants it. The testkit depends on the contract, not implementations; production crates must not depend on testkits, and the contract must not depend on its own testkit. Do not expose test-only production APIs.
+- Consumers and assembly tests verify their own integration assumptions. For MCP, verify the actual registry's coverage by the relevant checks, including configuration-dependent registrations. Document and run all intended contract/conformance suites in the workspace checks.
 - Preserve unit and regression tests and end-to-end MCP checks, including discovery, schemas, annotations, arguments, error/results and configured write-tool availability. Contract changes require explicit design/approval and appropriate consumer verification.
 
 ## Security and data
