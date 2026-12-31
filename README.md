@@ -32,7 +32,7 @@ The server can maintain its own local files while remaining advisory in game. A 
 
 ## Contributing
 
-Read [AGENTS.md](AGENTS.md) for engineering conventions. Use a scoped [GitHub issue](https://github.com/whcas/OSRS-MCP/issues), a short-lived branch and a pull request into `main`. Human review and passing applicable checks are expected before merging. Record significant architectural decisions under [docs/adr](docs/adr/).
+Read [AGENTS.md](AGENTS.md) for engineering conventions. Use a scoped [GitHub issue](https://github.com/whcas/OSRS-MCP/issues), a short-lived branch and a pull request into the applicable integration branch: `main` for ordinary development, or `architecture-v2` for work explicitly scoped to [the architecture migration (#200)](https://github.com/whcas/OSRS-MCP/issues/200). Human review, maintainer approval and passing applicable checks are expected before merging. Design cross-component contracts in issues before implementation and record significant architectural decisions under [docs/adr](docs/adr/).
 
 ## Local Wiki commands
 

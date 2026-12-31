@@ -9,15 +9,26 @@ The maintainer is the sole intended user of OSRS-MCP. Issue authors, implementer
 
 ## Workflow
 
-- Start from the relevant GitHub issue; inspect acceptance criteria and existing code. Do not expand scope without approval.
-- Use a dedicated short-lived branch from current `main` (e.g. `feat/12-character-parser`). Never commit or push directly to `main`.
-- For non-trivial work, propose a plan and flag uncertain requirements before implementation.
-- Issue authors and coordinating agents should plan work around small, independently reviewable PRs. Identify natural delivery boundaries before assigning or implementing work; an issue may span multiple coherent PRs, each leaving the project functional and verified. Assess review complexity (responsibilities, decisions and behavioural changes), not raw diff size; distinguish implementation from tests, documentation and generated files.
-- Implementing agents should flag material scope growth and reassess delivery boundaries with the coordinator before continuing. Avoid oversized PRs, arbitrary line limits, artificial fragmentation and unnecessary dependencies between PRs. Never reduce test coverage to meet a size target.
-- Prefer TDD for business logic: define behaviour, write a failing test, implement, then refactor. For significant logic, obtain maintainer agreement on the expected behaviour before implementing.
-- Open a PR linked to the issue. Report assumptions, verification results and limitations. Do not merge PRs, change repository protections or deploy without explicit maintainer action.
-- In T3, before handing off a PR the agent opened, have the parent thread enable the native PR watch and confirm it is active. Report any blocker to enabling it. When the watch wakes the thread, check the current PR head, address clear in-scope review feedback or CI failures, and reply on GitHub with verification where appropriate. Leave final approval and merge to the maintainer.
-- Record significant architectural decisions in `docs/adr/`; avoid ADRs for routine implementation details.
+### Integration targets and scope
+
+- Start from the relevant GitHub issue; inspect acceptance criteria, relevant public contracts and existing code. Do not expand scope without approval.
+- Ordinary work targets `main`. During the [architecture migration (#200)](https://github.com/whcas/OSRS-MCP/issues/200), work explicitly scoped to that migration instead targets `architecture-v2`. Treat both as integration branches, not feature branches. Create a dedicated short-lived branch from the current head of the intended integration target (e.g. `feat/12-character-parser`); never commit or push changes directly to either integration branch. Verify the PR's base before opening it.
+- Keep `main` functional. For migration work, record the integration baseline and report relevant divergence from `main` to the maintainer/coordinator; do not merge, rebase or port unrelated changes across integration targets without an agreed integration plan. Each migration PR must leave its integration target functional and verified.
+- Open a PR linked to the issue. Report assumptions, verification results and limitations. Use an explicit issue reference for a migration PR and record completion after its approved merge into the architecture branch; do not rely on automatic issue closure. Do not merge PRs, change repository protections or deploy without explicit maintainer approval. The final migration integration into `main` is a separate approval decision.
+
+### Feature design and implementation
+
+- Design features in a parent issue before implementation: objective, requirements, responsibilities, contract/dependency changes, acceptance criteria and integration. Decompose cross-component work into linked, dependency-aware child issues, each targeting one crate where practical; specify scope, public contracts and verification. Justify broader scopes.
+- For non-trivial work, agree a plan and flag uncertainty before implementation. Implementers may make local choices, but must not silently redefine contracts, reassign responsibilities or introduce architectural dependencies. Raise design problems and evidence on the parent issue; resolve them with the architect/maintainer before continuing.
+- Plan small, independently reviewable PRs. Identify natural delivery boundaries before assigning or implementing work; an issue may span multiple coherent PRs. Assess review complexity (responsibilities, decisions and behavioural changes), not raw diff size; distinguish implementation from tests, documentation and generated files. Avoid arbitrary line limits, artificial fragmentation and unnecessary dependencies between PRs. Never reduce test coverage to meet a size target.
+- Prefer TDD for business logic: define behaviour, write a failing test, implement, then refactor. For significant logic, obtain maintainer agreement on the expected behaviour before implementing. Define public behavioural contracts and their verification before creating or splitting a crate.
+- Record significant architectural decisions in `docs/adr/`; avoid ADRs for routine implementation details. Issues record design evolution; current architectural contracts and instructions belong in the repository, not only in historical issue or PR discussions.
+
+### Agent coordination
+
+- Architect, implementation, review and coordination are distinct responsibilities, not necessarily separate agents or models. Delegate scoped work where appropriate, subject to the task's instructions, available tooling and resource constraints; a session-specific restriction is not a permanent project policy.
+- Narrow delegated assignments to their issue scope and public contracts; select model capability and review depth according to reasoning, context, novelty, contract impact, risk and verifiability rather than diff size alone. Escalate implementation difficulty to an appropriate model and design ambiguity to the architect. Respect maintainer decisions and applicable approval boundaries.
+- In T3, have the parent thread enable the supported native PR watch and verify its state before handoff. In other workflows use applicable supported coordination mechanisms. On a watch event, check the current PR head, address clear in-scope feedback or CI failures, and report verification. Report unavailable watch/review mechanisms rather than inventing them. Leave final approval and merge to the maintainer.
 
 ## Commit discipline
 
@@ -25,7 +36,7 @@ The maintainer is the sole intended user of OSRS-MCP. Issue authors, implementer
 - Each commit should be coherent and independently understandable, with a descriptive message explaining its purpose.
 - Prefer commits that leave the project buildable and relevant tests passing. Separate implementation, configuration, documentation and refactoring when they are independently reviewable.
 - Do not split a small coherent change artificially, commit every red-green-refactor step, or manufacture or rewrite history to satisfy these guidelines.
-- Feature-branch commits support development and review; the maintainer squash-merges the completed PR into `main`.
+- Feature-branch commits support development and review; the maintainer squash-merges approved PRs into their intended integration target (`main` or `architecture-v2`). The approved final integration strategy for the migration is a separate decision.
 
 ## Code quality
 
@@ -38,10 +49,21 @@ The maintainer is the sole intended user of OSRS-MCP. Issue authors, implementer
 - Resolve lint findings by improving the code where practical. If an exception is necessary, propose the narrowest scope, explain the reason and obtain maintainer review. Prefer `#[expect(..., reason = "...")]` over `#[allow(...)]` where supported, so obsolete expectations are reported.
 - Keep test exceptions narrowly scoped to tests. Never weaken the lint baseline, add broad suppressions or change checks simply to get a green build.
 
-## Rust and architecture
+## Architecture and responsibility
+
+The agreed target in [#200](https://github.com/whcas/OSRS-MCP/issues/200) is a modular Cargo workspace, transitioning from the current single crate. Consult its design references when working on the migration; do not treat proposed crates as existing or extract them outside the approved scope.
+
+- Crates own coherent responsibilities, not arbitrary amounts of code. Use components for application/use-case behaviour and libraries for reusable domain, data-access, infrastructure or contract responsibilities. Avoid catch-all utility crates; even a small independent contract can justify a crate.
+- Keep dependencies explicit, acyclic and justified. Libraries do not depend on application components; use public contracts rather than private implementation or tool-to-tool MCP calls. The application composition root constructs and connects concrete dependencies.
+- In the target, the server owns protocol, lifecycle, registry and dispatch; the independent tool contract owns the trait and generic typed encoding/decoding; endpoints own typed request/response shapes, metadata and semantic validation; domain libraries own domain invariants and operations. Group endpoints by responsibility, not one crate per trait implementation by default.
+- Share SQLite infrastructure only where its responsibilities coincide. Each store retains its own schema, migrations, queries, data, write authority and domain semantics.
+- Use the filesystem for progressive context: concise root architecture map (`ARCHITECTURE.md` as the workspace emerges), crate-local `AGENTS.md`, README/public Rustdoc for responsibilities, non-responsibilities, interfaces and dependencies, and links to contract tests/ADRs. Read root and relevant scoped instructions; consume dependencies through their public contracts without surveying unrelated internals. Keep documentation aligned with the actual code.
+- Enforce boundaries through Rust visibility, Cargo dependencies and CI where practical. Justify exceptions and distinguish target design from existing enforcement.
+
+## Rust implementation
 
 - Rust is the primary implementation language. Use stable Rust, idiomatic code and existing project conventions.
-- Prefer explicit domain types, `Result` for fallible operations and `Option` for missing values. Avoid panics in production paths. Reuse shared types in `crate::domain` for the same concepts instead of creating competing definitions; encode invariants structurally where practical (e.g. `NonZeroU64` for positive quantities).
+- Prefer explicit domain types, `Result` for fallible operations and `Option` for missing values. Avoid panics in production paths. Reuse the responsible shared domain types (currently `crate::domain`, later its approved library) for the same concepts instead of creating competing definitions; encode invariants structurally where practical (e.g. `NonZeroU64` for positive quantities).
 - Prefer `thiserror::Error` for owned typed error enums, with concise `#[error]` messages. Use `#[source]` for genuine wrapped causes, `#[from]` for unambiguous conversions, explicit `From` for context-independent semantic classification, and contextual `map_err` when additional context or sanitisation is needed. Preserve useful distinctions and source chains without exposing private or untrusted input; avoid `anyhow` in library APIs and unnecessary wrappers.
 - Keep domain logic separate from transport, storage and external API clients. MCP is an adapter, not the domain model.
 - Prefer straightforward designs and justified dependencies over speculative abstractions. Use standard-library facilities and suitable existing or maintained libraries rather than bespoke implementations of established functionality. Seek approval before adding substantial dependencies or changing public interfaces; do not introduce parallel dependencies or unrelated upgrades.
@@ -51,15 +73,23 @@ The maintainer is the sole intended user of OSRS-MCP. Issue authors, implementer
 
 ## Verification
 
-- Run `scripts/check.sh` before opening or updating a PR; it runs formatting, Clippy with warnings denied, build and tests using locked dependencies. Run `scripts/check.sh audit` when applicable; report any checks that could not be run.
+- Run `scripts/check.sh` before opening or updating a PR; it runs formatting, Clippy with warnings denied, build and tests using locked dependencies. Run `scripts/check.sh audit` when applicable; report any checks that could not be run. When introducing the Cargo workspace, update the shared check script and CI as needed so all intended workspace members and contract suites are actually verified.
 - Design production code to be inherently testable through cohesive responsibilities, pure logic, explicit dependencies and well-defined interfaces. Changes made for testability should improve or preserve the production design independently of tests; avoid speculative abstractions.
 - Do not introduce test-only public flags, accessors, constructors, alternate execution paths or validation bypasses solely to accommodate tests. Preserve production invariants and visibility boundaries; keep test-specific wiring and fixtures in test code, using private shared implementation paths where appropriate. Legitimate dependency injection and production configuration remain appropriate. Seek maintainer agreement on any necessary exception without reducing test coverage.
 - Tests should be deterministic, isolated and verify observable behaviour. Unit tests must not depend on live services; use small sanitised fixtures for external data. Keep each test focused on a coherent requirement; separate reusable format invariants from dataset-specific scope, and avoid unnecessary abstraction in test helpers.
 - Follow [Rust test organisation](https://doc.rust-lang.org/book/ch11-03-test-organization.html): keep unit tests in the same source file as the implementation, inside `#[cfg(test)] mod tests`. Testing a public function alone does not make a test an integration test.
-- Reserve the top-level `tests/` directory for integration tests of public interfaces across components or external boundaries, repository-level checks and opt-in real-service or local-data verification. External verification must be explicitly opt-in and excluded from default checks and CI.
+- Reserve each crate's `tests/` directory for integration tests of its public interfaces or external boundaries. Keep repository/application-level integration tests in the appropriate test target that exercises the assembled application. External verification must be explicitly opt-in and excluded from default checks and CI.
 - Add regression tests for corrected defects. Test error paths and boundary cases as appropriate.
 - Never weaken tests, suppress diagnostics or claim checks passed merely to get a green build. Explain any checks that cannot be run.
 - For retrieval or LLM-facing changes, add reproducible examples or evaluations as appropriate; distinguish measured results from assumptions.
+
+### Public contract tests
+
+- Use Rust's native test harness and Cargo integration tests initially; a third-party framework requires a demonstrated need and maintainer approval. Contract tests specify observable public guarantees from a consumer's perspective, not private representation.
+- Before introducing or splitting a crate, specify its public contract in the design ticket and public documentation: inputs, outputs, errors, invariants, bounds, compatibility and side effects. Establish executable checks before or alongside extraction and preserve existing regressions.
+- Normally use a `tests/contracts.rs` integration-test target (or `tests/contracts/main.rs` for a larger suite), runnable with `cargo test -p <package> --test contracts` in the workspace. Document equivalent layouts; do not duplicate tests for naming alone.
+- For shared interfaces, apply reusable conformance checks to each implementation; use test helpers or a narrowly scoped test-support dev-dependency if justified, without exposing test-only production APIs. Consumers and assembly tests verify their own integration assumptions.
+- Preserve unit and regression tests and end-to-end MCP checks, including discovery, schemas, annotations, arguments, error/results and configured write-tool availability. Contract changes require explicit design/approval and appropriate consumer verification.
 
 ## Security and data
 
@@ -75,5 +105,5 @@ The maintainer is the sole intended user of OSRS-MCP. Issue authors, implementer
 - Check the issue's acceptance criteria and keep unrelated changes out.
 - Authors and reviewers should assess whether the PR can be meaningfully reviewed as a coherent change. Explain unusually broad changes and propose a split when it would materially improve reviewability; do not require retrospective splitting merely to satisfy a size preference.
 - Use the PR template to explain what the maintainer should decide, where to look and what evidence supports the change. Flag changes to public behaviour, data or migrations, permissions, and other decisions that need closer maintainer review.
-- The coordinator refreshes the PR description after verification and independent review. Record the reviewed commit, what the reviewer checked, how findings were addressed, and any outstanding verification or decisions. Have substantive changes made after review independently re-reviewed before handing the PR to the maintainer.
-- Human review is required before merge, even if automated checks and AI review pass.
+- The author or coordinator refreshes the PR description after verification and independent review. Record the reviewed commit, what each reviewer checked, how findings were addressed, and any outstanding verification or decisions. Have substantive changes made after review independently re-reviewed before merge. If independent review is unavailable or has not occurred, report it honestly as outstanding; self-review is not independent review.
+- Human review and explicit maintainer approval are required before merge, even if automated checks and AI review pass.
