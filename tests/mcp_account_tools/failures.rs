@@ -112,19 +112,40 @@ async fn assert_failures(
     }
 }
 
+fn not_configured(reader: &Reader) -> String {
+    let message = if reader.reads_data_sync() {
+        "No OSRS Data Sync directory is configured. Set OSRS_MCP_DATA_SYNC_DIR to the \
+         account's OSRS Data Sync folder in the server configuration."
+    } else {
+        "No RuneLite export directory is configured. Set OSRS_MCP_RUNELITE_EXPORT_DIR to \
+         the account's Character Exporter folder in the server configuration."
+    };
+    failure("not_configured", message)
+}
+
 #[tokio::test]
 async fn an_unconfigured_source_names_its_setting() {
-    assert_failures(ServerSources::default, &READERS, |reader| {
-        let message = if reader.reads_data_sync() {
-            "No OSRS Data Sync directory is configured. Set OSRS_MCP_DATA_SYNC_DIR to the \
-             account's OSRS Data Sync folder in the server configuration."
-        } else {
-            "No RuneLite export directory is configured. Set OSRS_MCP_RUNELITE_EXPORT_DIR to \
-             the account's Character Exporter folder in the server configuration."
-        };
-        failure("not_configured", message)
-    })
-    .await;
+    assert_failures(ServerSources::default, &READERS, not_configured).await;
+}
+
+// The other source is readable, so a substitute would succeed.
+#[tokio::test]
+async fn an_unconfigured_source_is_never_replaced_by_the_other_one() {
+    let directories = Directories::synthetic();
+    let (data_sync_readers, export_readers): (Vec<_>, Vec<_>) =
+        READERS.into_iter().partition(Reader::reads_data_sync);
+
+    let only_export = || ServerSources {
+        export: directories.export_source(),
+        ..ServerSources::default()
+    };
+    assert_failures(only_export, &data_sync_readers, not_configured).await;
+
+    let only_data_sync = || ServerSources {
+        data_sync: directories.data_sync_source(),
+        ..ServerSources::default()
+    };
+    assert_failures(only_data_sync, &export_readers, not_configured).await;
 }
 
 #[tokio::test]
