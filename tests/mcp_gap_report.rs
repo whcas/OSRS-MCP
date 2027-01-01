@@ -5,12 +5,14 @@
 //! involved.
 //!
 //! They cover discovery with the setting off and on, the truth of the
-//! annotations and `server_info`, both kinds of report, deduplication, invalid
-//! input, and that nothing else writes the file.
+//! annotations and `server_info`, both kinds of report, deduplication, missing
+//! pages, the hints that lead to a report and that nothing else writes the
+//! file. Exact results, refusals and accepted arguments are in
+//! `mcp_write_tools`.
 
 use std::fmt::Write as _;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use osrs_mcp::gaps::commands::{ListRequest, list};
 use osrs_mcp::gaps::{GapReport, GapReportSetting, GapReportSource, StoredGap};
@@ -75,7 +77,7 @@ fn export_xml() -> String {
 /// A temporary directory with a one-page Wiki database and the path where the
 /// report file would be. The report file does not exist yet.
 struct Fixture {
-    directory: TempDir,
+    _directory: TempDir,
     database: PathBuf,
     reports: PathBuf,
     queue: PathBuf,
@@ -95,7 +97,7 @@ impl Fixture {
         let reports = directory.path().join("gaps.sqlite");
         let queue = directory.path().join("queue.sqlite");
         Self {
-            directory,
+            _directory: directory,
             database,
             reports,
             queue,
@@ -150,10 +152,6 @@ impl Fixture {
             include_dismissed: true,
         })
         .expect("report file readable")
-    }
-
-    fn directory(&self) -> &Path {
-        self.directory.path()
     }
 }
 
@@ -336,20 +334,6 @@ async fn enabled_server_info_and_instructions_say_the_server_writes() {
 }
 
 #[tokio::test]
-async fn with_queue_writes_too_server_info_names_both_write_tools_sorted() {
-    let fixture = Fixture::new();
-    let queue = fixture.directory().join("queue.sqlite");
-    let wiki = fixture.wiki().with_queue(queue);
-    let (client, server) = connect(fixture.enabled(), wiki).await;
-    let info = call(&client, "server_info", json!({})).await;
-    assert_eq!(
-        success(&info)["write_tools"],
-        json!([TOOL, "request_wiki_pages"])
-    );
-    shut_down(client, server).await;
-}
-
-#[tokio::test]
 async fn read_only_tools_never_create_the_report_file() {
     let fixture = Fixture::new();
     let (client, server) = connect(fixture.enabled(), fixture.wiki()).await;
@@ -477,108 +461,6 @@ async fn a_repeat_with_other_wording_of_task_and_tools_is_counted_not_stored_aga
 // ---- failures ----
 
 #[tokio::test]
-async fn invalid_arguments_are_protocol_errors_that_write_nothing() {
-    let fixture = Fixture::new();
-    let (client, server) = connect(fixture.enabled(), fixture.wiki()).await;
-    let nine_tools: Vec<String> = (0..9).map(|n| format!("tool{n}")).collect();
-    let cases = [
-        (
-            "missing task",
-            json!({"kind": "missing_capability", "needed": "n"}),
-        ),
-        (
-            "missing needed",
-            json!({"kind": "missing_capability", "task": "t"}),
-        ),
-        (
-            "retrieval fields on a capability",
-            json!({"kind": "missing_capability", "task": "t", "needed": "n", "page": "Bank"}),
-        ),
-        (
-            "missing query",
-            json!({"kind": "retrieval_problem", "page": "Bank"}),
-        ),
-        (
-            "missing page",
-            json!({"kind": "retrieval_problem", "query": "q"}),
-        ),
-        (
-            "capability fields on a retrieval problem",
-            json!({"kind": "retrieval_problem", "query": "q", "page": "Bank", "needed": "n"}),
-        ),
-        (
-            "a tool this server does not list",
-            json!({"kind": "missing_capability", "task": "t", "needed": "n", "tools": ["no_such_tool"]}),
-        ),
-        (
-            "too many tools",
-            json!({"kind": "missing_capability", "task": "t", "needed": "n", "tools": nine_tools}),
-        ),
-        (
-            "empty task",
-            json!({"kind": "missing_capability", "task": "  ", "needed": "n"}),
-        ),
-        (
-            "control character",
-            json!({"kind": "missing_capability", "task": "a\u{1b}[2Jb", "needed": "n"}),
-        ),
-        (
-            "over-long need",
-            json!({"kind": "missing_capability", "task": "t", "needed": "x".repeat(201)}),
-        ),
-        (
-            "absurdly long need",
-            json!({"kind": "missing_capability", "task": "t", "needed": "x".repeat(100_000)}),
-        ),
-        (
-            "unusable page title",
-            json!({"kind": "retrieval_problem", "query": "q", "page": "Bank#Fees"}),
-        ),
-    ];
-    for (name, arguments) in &cases {
-        let error = refused(&client, TOOL, arguments).await;
-        assert!(is_invalid_params(&error), "{name}: {error:?}");
-    }
-    assert!(!fixture.reports.exists(), "a refused call writes nothing");
-    shut_down(client, server).await;
-}
-
-/// Arguments that do not match the schema are refused before the tool runs.
-/// The SDK reports that as an error result rather than a protocol error.
-#[tokio::test]
-async fn arguments_that_do_not_match_the_schema_are_errors_that_write_nothing() {
-    let fixture = Fixture::new();
-    let (client, server) = connect(fixture.enabled(), fixture.wiki()).await;
-    let cases = [
-        (
-            "unknown kind",
-            json!({"kind": "missing_page", "page": "Bank"}),
-        ),
-        ("no kind", json!({"task": "t", "needed": "n"})),
-        (
-            "unknown field",
-            json!({"kind": "missing_capability", "task": "t", "needed": "n", "extra": 1}),
-        ),
-        (
-            "text of the wrong type",
-            json!({"kind": "missing_capability", "task": 7, "needed": "n"}),
-        ),
-    ];
-    for (name, value) in &cases {
-        let outcome = client
-            .call_tool(CallToolRequestParams::new(TOOL).with_arguments(arguments(value)))
-            .await;
-        let refused = match outcome {
-            Err(_) => true,
-            Ok(result) => result.is_error == Some(true) && result.structured_content.is_none(),
-        };
-        assert!(refused, "{name}");
-    }
-    assert!(!fixture.reports.exists(), "a refused call writes nothing");
-    shut_down(client, server).await;
-}
-
-#[tokio::test]
 async fn refusals_do_not_quote_the_arguments() {
     let fixture = Fixture::new();
     let (client, server) = connect(fixture.enabled(), fixture.wiki()).await;
@@ -594,42 +476,6 @@ async fn refusals_do_not_quote_the_arguments() {
     )
     .await;
     assert!(!format!("{error:?}").contains("secret"), "{error:?}");
-    shut_down(client, server).await;
-}
-
-#[tokio::test]
-async fn queue_only_server_refuses_capability_reports_without_writing() {
-    let fixture = Fixture::new();
-    let (client, server) = connect(
-        GapReportSource::unconfigured(),
-        fixture.wiki_with_queue(QueueWriteSetting::On),
-    )
-    .await;
-    let result = call(&client, TOOL, capability("anything")).await;
-    let failed = failure(&result);
-    assert_eq!(failed["status"], "not_configured");
-    assert!(
-        failed["message"]
-            .as_str()
-            .unwrap()
-            .contains("Carry on answering")
-    );
-    shut_down(client, server).await;
-}
-
-#[tokio::test]
-async fn a_file_that_is_not_a_gap_store_fails_with_a_status_and_is_left_alone() {
-    let fixture = Fixture::new();
-    // A database from an older or newer program: reports must not touch it.
-    {
-        let connection = rusqlite::Connection::open(&fixture.reports).unwrap();
-        connection.pragma_update(None, "user_version", 99).unwrap();
-    }
-    let before = fs::read(&fixture.reports).unwrap();
-    let (client, server) = connect(fixture.enabled(), fixture.wiki()).await;
-    let result = call(&client, TOOL, capability("anything")).await;
-    assert_eq!(failure(&result)["status"], "reports_not_current");
-    assert_eq!(fs::read(&fixture.reports).unwrap(), before);
     shut_down(client, server).await;
 }
 
@@ -777,43 +623,6 @@ async fn a_lookup_with_a_section_is_followed_by_a_report_for_the_page() {
 }
 
 #[tokio::test]
-async fn a_redirect_whose_target_names_no_page_is_refused_and_nothing_is_queued() {
-    let fixture = Fixture::new();
-    let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
-    let (client, server) = connect(fixture.enabled(), wiki).await;
-    let result = call(&client, TOOL, missing_page("Section only", "plans")).await;
-    assert_eq!(failure(&result)["status"], "redirect_unresolvable");
-    assert!(!fixture.queue.exists());
-    shut_down(client, server).await;
-}
-
-#[tokio::test]
-async fn a_title_that_is_already_imported_is_refused_and_nothing_is_queued() {
-    let fixture = Fixture::new();
-    let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
-    let (client, server) = connect(fixture.enabled(), wiki).await;
-    let result = call(&client, TOOL, missing_page("workshop", "tools")).await;
-    assert_eq!(failure(&result)["status"], "page_already_imported");
-    assert_eq!(fixture.outstanding(), Vec::<String>::new());
-    assert!(
-        !fixture.queue.exists(),
-        "a refused request creates no queue"
-    );
-    shut_down(client, server).await;
-}
-
-#[tokio::test]
-async fn a_redirect_loop_is_refused_with_the_wiki_page_failure() {
-    let fixture = Fixture::new();
-    let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
-    let (client, server) = connect(fixture.enabled(), wiki).await;
-    let result = call(&client, TOOL, missing_page("Loop A", "loops")).await;
-    assert_eq!(failure(&result)["status"], "redirect_unresolvable");
-    assert!(!fixture.queue.exists());
-    shut_down(client, server).await;
-}
-
-#[tokio::test]
 async fn without_queue_writes_a_missing_page_is_refused_clearly_and_recorded_nowhere() {
     let fixture = Fixture::new();
     for wiki in [
@@ -867,44 +676,6 @@ async fn a_missing_page_needs_neither_the_report_file_path_nor_writes_to_it() {
     let result = call(&client, TOOL, missing_page("Fairy rings", "travel")).await;
     assert_eq!(success(&result)["requested_page"], "Fairy rings");
     assert_eq!(fixture.outstanding(), ["Fairy rings"]);
-    assert!(!fixture.reports.exists());
-    shut_down(client, server).await;
-}
-
-#[tokio::test]
-async fn a_missing_page_request_with_the_wrong_fields_or_a_bad_title_writes_nothing() {
-    let fixture = Fixture::new();
-    let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
-    let (client, server) = connect(fixture.enabled(), wiki).await;
-    let cases = [
-        ("no page", json!({"kind": "missing_page", "task": "t"})),
-        ("no task", json!({"kind": "missing_page", "page": "Bank"})),
-        (
-            "capability fields",
-            json!({"kind": "missing_page", "page": "Bank", "task": "t", "needed": "n"}),
-        ),
-        (
-            "a query",
-            json!({"kind": "missing_page", "page": "Bank", "task": "t", "query": "q"}),
-        ),
-        (
-            "a section and no page",
-            json!({"kind": "missing_page", "page": "#Fees", "task": "t"}),
-        ),
-        (
-            "a control character",
-            json!({"kind": "missing_page", "page": "Bank", "task": "a\u{1b}b"}),
-        ),
-        (
-            "a site on another kind",
-            json!({"kind": "missing_capability", "task": "t", "needed": "n", "site": "Example Wiki"}),
-        ),
-    ];
-    for (name, arguments) in &cases {
-        let error = refused(&client, TOOL, arguments).await;
-        assert!(is_invalid_params(&error), "{name}: {error:?}");
-    }
-    assert!(!fixture.queue.exists());
     assert!(!fixture.reports.exists());
     shut_down(client, server).await;
 }
