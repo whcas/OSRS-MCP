@@ -2,31 +2,32 @@
 //! lifecycles: its discovery entry, result text, errors and which arguments it
 //! accepts. A change here is a change to the public wire behaviour.
 
+use mcp_tool_contract_testkit::{
+    Client, VERSIONS, check_discovery_entry, check_malformed, negotiated, tool_error, wire_result,
+};
 use osrs_mcp::mcp::{OsrsMcpServer, ServerSources};
 use rmcp::model::ProtocolVersion;
 use serde_json::{Value, json};
-use tokio::task::JoinHandle;
-
-#[path = "common/wire.rs"]
-mod wire;
-
-use wire::{Client, VERSIONS, negotiated, tool_error};
 
 const NOTE: &str = "Arithmetic on the prices you supplied. It does not predict fills, \
     realised profit, fill rate or GP/hour. fees_gp, net_profit_gp and roi_basis_points are null \
     when the fee policy is unknown; roi_basis_points is also null when the acquisition cost is zero.";
 
-async fn connect(version: &ProtocolVersion) -> (Client, JoinHandle<()>) {
+async fn connect(version: &ProtocolVersion) -> Client {
     let server = OsrsMcpServer::new(ServerSources::default()).expect("server should be configured");
-    wire::connect(server, version).await
+    mcp_tool_contract_testkit::connect(server, version)
+        .await
+        .unwrap()
 }
 
 async fn call(client: &Client, arguments: Option<&Value>) -> Value {
-    wire::wire_result(client, "calculate_profit", arguments).await
+    wire_result(client, "calculate_profit", arguments)
+        .await
+        .unwrap()
 }
 
 fn success(text: &str) -> Value {
-    wire::success(&text.replace("{note}", NOTE))
+    mcp_tool_contract_testkit::success(&text.replace("{note}", NOTE)).unwrap()
 }
 
 fn trade(buy: u64, sell: u64, quantity: u64) -> Value {
@@ -51,15 +52,15 @@ const NO_FEE_TRADE: &str = r#"{"acquisition_cost_gp":1000,"fees":{"kind":"none"}
 #[tokio::test]
 async fn discovery_entry_is_unchanged() {
     for version in VERSIONS {
-        let (client, server) = connect(&version).await;
-        wire::assert_discovery_entry(
+        let client = connect(&version).await;
+        check_discovery_entry(
             &client,
             "calculate_profit",
             include_str!("fixtures/calculate_profit/tool.json"),
         )
-        .await;
-        drop(client);
-        server.await.unwrap();
+        .await
+        .unwrap();
+        client.close().await.unwrap();
     }
 }
 
@@ -95,7 +96,7 @@ async fn successful_results_keep_their_structured_content_and_text() {
     ];
 
     for version in VERSIONS {
-        let (client, server) = connect(&version).await;
+        let client = connect(&version).await;
         for (arguments, text) in &cases {
             assert_eq!(
                 call(&client, Some(arguments)).await,
@@ -103,8 +104,7 @@ async fn successful_results_keep_their_structured_content_and_text() {
                 "{version:?} {arguments}"
             );
         }
-        drop(client);
-        server.await.unwrap();
+        client.close().await.unwrap();
     }
 }
 
@@ -197,7 +197,7 @@ async fn semantic_errors_keep_their_text_and_stay_tool_errors() {
     ];
 
     for version in VERSIONS {
-        let (client, server) = connect(&version).await;
+        let client = connect(&version).await;
         for (arguments, message) in &cases {
             assert_eq!(
                 call(&client, Some(arguments)).await,
@@ -205,8 +205,7 @@ async fn semantic_errors_keep_their_text_and_stay_tool_errors() {
                 "{version:?} {arguments}"
             );
         }
-        drop(client);
-        server.await.unwrap();
+        client.close().await.unwrap();
     }
 }
 
@@ -249,10 +248,11 @@ async fn malformed_arguments_are_rejected_as_one_text_tool_error() {
     ];
 
     for version in VERSIONS {
-        let (client, server) = connect(&version).await;
-        wire::assert_malformed(&client, "calculate_profit", &cases).await;
-        drop(client);
-        server.await.unwrap();
+        let client = connect(&version).await;
+        check_malformed(&client, "calculate_profit", &cases)
+            .await
+            .unwrap();
+        client.close().await.unwrap();
     }
 }
 
@@ -269,7 +269,7 @@ async fn leniently_decoded_arguments_stay_accepted() {
     ];
 
     for version in VERSIONS {
-        let (client, server) = connect(&version).await;
+        let client = connect(&version).await;
         for arguments in &cases {
             assert_eq!(
                 call(&client, Some(arguments)).await,
@@ -277,7 +277,6 @@ async fn leniently_decoded_arguments_stay_accepted() {
                 "{version:?} {arguments}"
             );
         }
-        drop(client);
-        server.await.unwrap();
+        client.close().await.unwrap();
     }
 }

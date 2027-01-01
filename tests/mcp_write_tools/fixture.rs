@@ -12,6 +12,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use jiff::Timestamp;
+use mcp_tool_contract_testkit::Client;
 use osrs_mcp::gaps::commands::{ListRequest, ReportRequest, list, report};
 use osrs_mcp::gaps::{GapReport, GapReportSetting, GapReportSource, MissingCapability, StoredGap};
 use osrs_mcp::mcp::{OsrsMcpServer, ServerSources};
@@ -20,9 +21,6 @@ use osrs_mcp::wiki::queue_commands::{self, AddRequest, Motive, QueueTarget, Read
 use osrs_mcp::wiki::{LocalWikiSource, QueueWriteSetting};
 use rmcp::model::ProtocolVersion;
 use tempfile::TempDir;
-use tokio::task::JoinHandle;
-
-use crate::wire::{self, Client};
 
 const NAMESPACE: &str = "http://www.mediawiki.org/xml/export-0.11/";
 
@@ -272,15 +270,9 @@ fn export_xml(site: &str, base: &str) -> String {
     )
 }
 
-pub(crate) async fn connect(
-    sources: ServerSources,
-    version: &ProtocolVersion,
-) -> (Client, JoinHandle<()>) {
+pub(crate) async fn connect(sources: ServerSources, version: &ProtocolVersion) -> Client {
     let server = OsrsMcpServer::new(sources).expect("server should be configured");
-    wire::connect(server, version).await
-}
-
-pub(crate) async fn shut_down(client: Client, server: JoinHandle<()>) {
-    drop(client);
-    server.await.expect("server task");
+    mcp_tool_contract_testkit::connect(server, version)
+        .await
+        .unwrap()
 }

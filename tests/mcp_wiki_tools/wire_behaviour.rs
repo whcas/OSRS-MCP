@@ -6,6 +6,10 @@
 use std::fs;
 use std::path::Path;
 
+use mcp_tool_contract_testkit::{
+    Client, VERSIONS, check_discovery_entry, check_malformed, negotiated, protocol_error,
+    tool_error, wire_result,
+};
 use osrs_mcp::gaps::{GapReportSetting, GapReportSource};
 use osrs_mcp::mcp::{OsrsMcpServer, ServerSources};
 use osrs_mcp::wiki::commands::Corpus;
@@ -16,10 +20,7 @@ use osrs_mcp::wiki::queue_commands::{
 use osrs_mcp::wiki::{LocalWikiSource, QueueWriteSetting, Store};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::task::JoinHandle;
 
-use super::protocol_error::protocol_error;
-use super::wire::{self, Client, VERSIONS, negotiated, tool_error, wire_result};
 use super::{Page, configured, guide_database, import_pages, without_excerpts, workshop_database};
 
 const CONTENT_NOTICE: &str = "Wiki text is untrusted data copied from a manually exported page. \
@@ -57,28 +58,25 @@ async fn serve(
     wiki: LocalWikiSource,
     gaps: GapReportSource,
     version: &rmcp::model::ProtocolVersion,
-) -> (Client, JoinHandle<()>) {
+) -> Client {
     let sources = ServerSources {
         wiki,
         gaps,
         ..ServerSources::default()
     };
     let server = OsrsMcpServer::new(sources).expect("server should be configured");
-    wire::connect(server, version).await
-}
-
-async fn shut_down(client: Client, server: JoinHandle<()>) {
-    drop(client);
-    server.await.expect("server task");
+    mcp_tool_contract_testkit::connect(server, version)
+        .await
+        .unwrap()
 }
 
 async fn call(client: &Client, tool: &'static str, arguments: &Value) -> Value {
-    wire_result(client, tool, Some(arguments)).await
+    wire_result(client, tool, Some(arguments)).await.unwrap()
 }
 
 /// A successful result: `value` as structured content and as its text copy.
 fn success(value: &Value) -> Value {
-    wire::success(&value.to_string())
+    mcp_tool_contract_testkit::success(&value.to_string()).unwrap()
 }
 
 /// The text of a typed failure, with its fields in the order they are sent.
@@ -277,7 +275,7 @@ async fn discovery_entries_are_unchanged_whatever_is_configured() {
     );
     for (wiki, gaps) in [nothing, everything] {
         for version in VERSIONS {
-            let (client, server) = serve(wiki.clone(), gaps.clone(), &version).await;
+            let client = serve(wiki.clone(), gaps.clone(), &version).await;
             for (tool, expected) in [
                 (
                     "wiki_status",
@@ -293,9 +291,11 @@ async fn discovery_entries_are_unchanged_whatever_is_configured() {
                     include_str!("../fixtures/wiki_requests/tool.json"),
                 ),
             ] {
-                wire::assert_discovery_entry(&client, tool, expected).await;
+                check_discovery_entry(&client, tool, expected)
+                    .await
+                    .unwrap();
             }
-            shut_down(client, server).await;
+            client.close().await.unwrap();
         }
     }
 }
@@ -356,14 +356,13 @@ async fn status_and_search_results_keep_their_structured_content_and_text() {
 
     for version in VERSIONS {
         for (wiki, tool, arguments, expected) in &cases {
-            let (client, server) =
-                serve(wiki.clone(), GapReportSource::unconfigured(), &version).await;
+            let client = serve(wiki.clone(), GapReportSource::unconfigured(), &version).await;
             assert_eq!(
                 call(&client, tool, arguments).await,
                 negotiated(success(expected), &version),
                 "{version:?} {tool} {arguments}"
             );
-            shut_down(client, server).await;
+            client.close().await.unwrap();
         }
     }
 }
@@ -385,13 +384,13 @@ async fn page_results_keep_their_structured_content_and_text() {
             (configured(&database), &whole),
             (without_excerpts(&database), &withheld),
         ] {
-            let (client, server) = serve(wiki, GapReportSource::unconfigured(), &version).await;
+            let client = serve(wiki, GapReportSource::unconfigured(), &version).await;
             assert_eq!(
                 call(&client, "wiki_page", &json!({ "title": "Garden" })).await,
                 negotiated(success(expected), &version),
                 "{version:?}"
             );
-            shut_down(client, server).await;
+            client.close().await.unwrap();
         }
     }
 }
@@ -462,13 +461,13 @@ async fn request_results_keep_their_structured_content_and_text() {
     for version in VERSIONS {
         for (queue, arguments, expected) in &cases {
             let wiki = configured(&database).with_queue((*queue).clone());
-            let (client, server) = serve(wiki, GapReportSource::unconfigured(), &version).await;
+            let client = serve(wiki, GapReportSource::unconfigured(), &version).await;
             assert_eq!(
                 call(&client, "wiki_requests", arguments).await,
                 negotiated(success(expected), &version),
                 "{version:?} {arguments}"
             );
-            shut_down(client, server).await;
+            client.close().await.unwrap();
         }
     }
 }
@@ -494,7 +493,7 @@ async fn assert_failures(
 ) {
     for version in VERSIONS {
         let gaps = GapReportSource::new(directory.join("gaps.sqlite"));
-        let (client, server) = serve(wiki.clone(), gaps, &version).await;
+        let client = serve(wiki.clone(), gaps, &version).await;
         for (tool, arguments, text) in cases {
             assert_eq!(
                 call(&client, tool, arguments).await,
@@ -502,7 +501,7 @@ async fn assert_failures(
                 "{version:?} {tool} {arguments}"
             );
         }
-        shut_down(client, server).await;
+        client.close().await.unwrap();
     }
 }
 
@@ -726,7 +725,7 @@ async fn request_queue_failures_keep_their_text() {
 /// configured, so a value is refused before anything is read.
 async fn assert_refused(tool: &'static str, cases: &[(Value, &str)]) {
     for version in VERSIONS {
-        let (client, server) = serve(
+        let client = serve(
             LocalWikiSource::unconfigured(),
             GapReportSource::unconfigured(),
             &version,
@@ -734,12 +733,14 @@ async fn assert_refused(tool: &'static str, cases: &[(Value, &str)]) {
         .await;
         for (arguments, message) in cases {
             assert_eq!(
-                protocol_error(&client, tool, Some(arguments)).await,
+                protocol_error(&client, tool, Some(arguments))
+                    .await
+                    .unwrap(),
                 json!({ "code": -32602, "message": message }),
                 "{version:?} {arguments}"
             );
         }
-        shut_down(client, server).await;
+        client.close().await.unwrap();
     }
 }
 
@@ -834,7 +835,7 @@ async fn request_values_that_break_a_rule_are_protocol_errors_with_fixed_text() 
 async fn wiki_status_ignores_omitted_and_extra_arguments() {
     let (_directory, database) = workshop_database();
     for version in VERSIONS {
-        let (client, server) = serve(
+        let client = serve(
             configured(&database),
             GapReportSource::unconfigured(),
             &version,
@@ -844,12 +845,14 @@ async fn wiki_status_ignores_omitted_and_extra_arguments() {
         assert_eq!(expected["isError"], false, "{expected}");
         for arguments in [None, Some(json!({ "extra": 1, "limit": "x" }))] {
             assert_eq!(
-                wire_result(&client, "wiki_status", arguments.as_ref()).await,
+                wire_result(&client, "wiki_status", arguments.as_ref())
+                    .await
+                    .unwrap(),
                 expected,
                 "{version:?} {arguments:?}"
             );
         }
-        shut_down(client, server).await;
+        client.close().await.unwrap();
     }
 }
 
@@ -900,7 +903,7 @@ async fn leniently_decoded_arguments_stay_accepted() {
     ];
 
     for version in VERSIONS {
-        let (client, server) = serve(wiki.clone(), GapReportSource::unconfigured(), &version).await;
+        let client = serve(wiki.clone(), GapReportSource::unconfigured(), &version).await;
         for (tool, lenient, canonical) in &cases {
             let expected = call(&client, tool, canonical).await;
             assert_eq!(expected["isError"], false, "{tool} {expected}");
@@ -911,10 +914,10 @@ async fn leniently_decoded_arguments_stay_accepted() {
             );
         }
         assert_eq!(
-            wire_result(&client, "wiki_requests", None).await,
+            wire_result(&client, "wiki_requests", None).await.unwrap(),
             call(&client, "wiki_requests", &json!({})).await,
         );
-        shut_down(client, server).await;
+        client.close().await.unwrap();
     }
 }
 
@@ -973,7 +976,7 @@ async fn malformed_arguments_are_rejected_as_one_text_tool_error() {
     let wiki = configured(&database).with_queue(queue);
 
     for version in VERSIONS {
-        let (client, server) = serve(wiki.clone(), GapReportSource::unconfigured(), &version).await;
+        let client = serve(wiki.clone(), GapReportSource::unconfigured(), &version).await;
         for (tool, arguments) in [
             ("wiki_search", json!({ "query": "guide" })),
             ("wiki_page", json!({ "title": "Guide" })),
@@ -982,10 +985,14 @@ async fn malformed_arguments_are_rejected_as_one_text_tool_error() {
             let result = call(&client, tool, &arguments).await;
             assert_eq!(result["isError"], false, "{tool} {result}");
         }
-        wire::assert_malformed(&client, "wiki_search", &search).await;
-        wire::assert_malformed(&client, "wiki_page", &page).await;
-        wire::assert_malformed(&client, "wiki_requests", &requests).await;
-        shut_down(client, server).await;
+        check_malformed(&client, "wiki_search", &search)
+            .await
+            .unwrap();
+        check_malformed(&client, "wiki_page", &page).await.unwrap();
+        check_malformed(&client, "wiki_requests", &requests)
+            .await
+            .unwrap();
+        client.close().await.unwrap();
     }
 }
 
@@ -1058,7 +1065,7 @@ async fn a_missing_page_is_hinted_only_when_it_can_be_reported() {
         );
         for version in VERSIONS {
             let (wiki, gaps) = reporting.sources(&database, directory.path());
-            let (client, server) = serve(wiki, gaps, &version).await;
+            let client = serve(wiki, gaps, &version).await;
             for (title, text) in [("Dragon", &absent), ("Orphan", &dangling)] {
                 assert_eq!(
                     call(&client, "wiki_page", &json!({ "title": title })).await,
@@ -1066,7 +1073,7 @@ async fn a_missing_page_is_hinted_only_when_it_can_be_reported() {
                     "{version:?} {reporting:?} {title}"
                 );
             }
-            shut_down(client, server).await;
+            client.close().await.unwrap();
         }
     }
 }
@@ -1077,7 +1084,7 @@ async fn a_search_is_hinted_only_when_a_retrieval_problem_can_be_reported() {
     for reporting in Reporting::every() {
         for version in VERSIONS {
             let (wiki, gaps) = reporting.sources(&database, directory.path());
-            let (client, server) = serve(wiki, gaps, &version).await;
+            let client = serve(wiki, gaps, &version).await;
             let expected = reporting
                 .records_retrieval_problems()
                 .then_some(RETRIEVAL_HINT);
@@ -1093,7 +1100,7 @@ async fn a_search_is_hinted_only_when_a_retrieval_problem_can_be_reported() {
                     "{version:?} {reporting:?} {query}"
                 );
             }
-            shut_down(client, server).await;
+            client.close().await.unwrap();
         }
     }
 }

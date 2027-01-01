@@ -1,11 +1,11 @@
 //! Arguments a tool refuses: values that break a rule are protocol errors, and
 //! malformed arguments are tool errors.
 
+use mcp_tool_contract_testkit::{VERSIONS, check_malformed, protocol_error};
 use osrs_mcp::mcp::ServerSources;
 use serde_json::{Value, json};
 
-use super::protocol_error::protocol_error;
-use super::{Directories, VERSIONS, close, connect, wire};
+use super::{Directories, connect};
 
 const INVALID_PARAMS: i32 = -32602;
 
@@ -53,15 +53,17 @@ async fn values_that_break_a_rule_are_protocol_errors_before_any_read() {
 
     for version in VERSIONS {
         // With nothing configured, a read would be a `not_configured` result.
-        let (client, server) = connect(ServerSources::default(), &version).await;
+        let client = connect(ServerSources::default(), &version).await;
         for (tool, arguments, message) in &cases {
             assert_eq!(
-                protocol_error(&client, tool, Some(arguments)).await,
+                protocol_error(&client, tool, Some(arguments))
+                    .await
+                    .unwrap(),
                 json!({ "code": INVALID_PARAMS, "message": message }),
                 "{version:?} {tool} {arguments}"
             );
         }
-        close(client, server).await;
+        client.close().await.unwrap();
     }
 }
 
@@ -107,11 +109,11 @@ async fn malformed_arguments_are_rejected_as_one_text_tool_error() {
     let directories = Directories::synthetic();
 
     for version in VERSIONS {
-        let (client, server) = connect(directories.sources(), &version).await;
+        let client = connect(directories.sources(), &version).await;
         for (tool, own) in &cases {
             let malformed: Vec<Option<Value>> = page.iter().chain(own).cloned().map(Some).collect();
-            wire::assert_malformed(&client, tool, &malformed).await;
+            check_malformed(&client, tool, &malformed).await.unwrap();
         }
-        close(client, server).await;
+        client.close().await.unwrap();
     }
 }

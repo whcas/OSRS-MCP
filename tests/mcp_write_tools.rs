@@ -4,11 +4,6 @@
 //! `report_gap` accepts. Each write tool's calls are in its own module. A change
 //! here is a change to the public wire behaviour.
 
-#[path = "common/protocol_error.rs"]
-mod protocol_error;
-#[path = "common/wire.rs"]
-mod wire;
-
 #[path = "mcp_write_tools/fixture.rs"]
 mod fixture;
 #[path = "mcp_write_tools/report_gap.rs"]
@@ -16,11 +11,12 @@ mod report_gap;
 #[path = "mcp_write_tools/request_wiki_pages.rs"]
 mod request_wiki_pages;
 
+use mcp_tool_contract_testkit::{
+    VERSIONS, check_discovery_entry, negotiated, protocol_error, success, tool_error, wire_result,
+};
 use serde_json::{Value, json};
 
-use fixture::{CONFIGS, Config, REPORTING, Stores, connect, shut_down};
-use protocol_error::protocol_error;
-use wire::{VERSIONS, negotiated, success, tool_error, wire_result};
+use fixture::{CONFIGS, Config, REPORTING, Stores, connect};
 
 const READ_TOOLS: [&str; 15] = [
     "bank_contents",
@@ -115,21 +111,26 @@ async fn discovery_lists_each_configurations_tools_with_their_complete_entries()
     let stores = Stores::new();
     for version in VERSIONS {
         for config in CONFIGS {
-            let (client, server) = connect(stores.sources(config), &version).await;
+            let client = connect(stores.sources(config), &version).await;
 
             let tools = client.list_all_tools().await.unwrap();
             let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
             assert_eq!(names, listed_tools(config), "{config:?} {version:?}");
 
-            wire::assert_discovery_entry(&client, "server_info", SERVER_INFO_ENTRY).await;
+            check_discovery_entry(&client, "server_info", SERVER_INFO_ENTRY)
+                .await
+                .unwrap();
             if config.write_tools().contains(&"request_wiki_pages") {
-                wire::assert_discovery_entry(&client, "request_wiki_pages", REQUEST_PAGES_ENTRY)
-                    .await;
+                check_discovery_entry(&client, "request_wiki_pages", REQUEST_PAGES_ENTRY)
+                    .await
+                    .unwrap();
             }
             if let Some(entry) = report_gap_entry(config) {
-                wire::assert_discovery_entry(&client, "report_gap", &entry).await;
+                check_discovery_entry(&client, "report_gap", &entry)
+                    .await
+                    .unwrap();
             }
-            shut_down(client, server).await;
+            client.close().await.unwrap();
         }
     }
 }
@@ -144,7 +145,7 @@ fn server_info(config: Config) -> Value {
         config.write_tools().is_empty(),
         build.version,
         json!(config.write_tools()),
-    ))
+    )).unwrap()
 }
 
 #[tokio::test]
@@ -152,16 +153,18 @@ async fn server_info_names_the_offered_write_tools_whatever_arguments_it_is_give
     let stores = Stores::new();
     for version in VERSIONS {
         for config in CONFIGS {
-            let (client, server) = connect(stores.sources(config), &version).await;
+            let client = connect(stores.sources(config), &version).await;
 
             for arguments in [None, Some(json!({})), Some(json!({ "extra": [1] }))] {
                 assert_eq!(
-                    wire_result(&client, "server_info", arguments.as_ref()).await,
+                    wire_result(&client, "server_info", arguments.as_ref())
+                        .await
+                        .unwrap(),
                     negotiated(server_info(config), &version),
                     "{config:?} {version:?} {arguments:?}"
                 );
             }
-            shut_down(client, server).await;
+            client.close().await.unwrap();
         }
     }
 }
@@ -171,7 +174,7 @@ async fn instructions_mention_only_the_offered_write_tools() {
     let stores = Stores::new();
     for version in VERSIONS {
         for config in CONFIGS {
-            let (client, server) = connect(stores.sources(config), &version).await;
+            let client = connect(stores.sources(config), &version).await;
 
             let mut expected = INSTRUCTIONS.to_owned();
             if config.write_tools().contains(&"request_wiki_pages") {
@@ -185,7 +188,7 @@ async fn instructions_mention_only_the_offered_write_tools() {
             client.list_all_tools().await.unwrap();
 
             assert_eq!(instructions, Some(expected), "{config:?} {version:?}");
-            shut_down(client, server).await;
+            client.close().await.unwrap();
         }
     }
 }
@@ -197,7 +200,7 @@ async fn report_gap_accepts_exactly_the_listed_tool_names() {
     for version in VERSIONS {
         for config in REPORTING {
             let stores = Stores::new();
-            let (client, server) = connect(stores.sources(config), &version).await;
+            let client = connect(stores.sources(config), &version).await;
             let listed = listed_tools(config);
             let report = |tool: &str| {
                 json!({
@@ -209,7 +212,9 @@ async fn report_gap_accepts_exactly_the_listed_tool_names() {
             };
 
             for tool in &listed {
-                let result = wire_result(&client, "report_gap", Some(&report(tool))).await;
+                let result = wire_result(&client, "report_gap", Some(&report(tool)))
+                    .await
+                    .unwrap();
                 if config == Config::Queue {
                     assert_eq!(
                         result,
@@ -227,7 +232,9 @@ async fn report_gap_accepts_exactly_the_listed_tool_names() {
                 .chain(["", "Server_Info", "server_info ", "mcp__osrs__server_info"]);
             for tool in unlisted {
                 assert_eq!(
-                    protocol_error(&client, "report_gap", Some(&report(tool))).await,
+                    protocol_error(&client, "report_gap", Some(&report(tool)))
+                        .await
+                        .unwrap(),
                     json!({ "code": -32602, "message": "tools must name tools this server lists" }),
                     "{config:?} {tool:?}"
                 );
@@ -241,7 +248,7 @@ async fn report_gap_accepts_exactly_the_listed_tool_names() {
                     "one per accepted name"
                 );
             }
-            shut_down(client, server).await;
+            client.close().await.unwrap();
         }
     }
 }

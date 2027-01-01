@@ -6,23 +6,16 @@
 
 use std::fs;
 
+use mcp_tool_contract_testkit::Client;
 use osrs_mcp::mcp::{OsrsMcpServer, ServerSources};
 use osrs_mcp::runelite::{DataSyncSource, LocalExportSource};
 use rmcp::model::ProtocolVersion;
 use tempfile::TempDir;
-use tokio::task::JoinHandle;
-
-#[path = "../common/protocol_error.rs"]
-mod protocol_error;
-#[path = "../common/wire.rs"]
-mod wire;
 
 mod arguments;
 mod discovery;
 mod failures;
 mod results;
-
-use wire::{Client, VERSIONS};
 
 const CHARACTER: &str = r#"{"exported_at":"2026-01-01T12:00:00Z","plugin_version":"0.6.0",
     "session_id":"private-session","account_name":"Private Name","stats":{
@@ -115,12 +108,9 @@ impl Directories {
     }
 }
 
-async fn connect(sources: ServerSources, version: &ProtocolVersion) -> (Client, JoinHandle<()>) {
+async fn connect(sources: ServerSources, version: &ProtocolVersion) -> Client {
     let server = OsrsMcpServer::new(sources).expect("server should be configured");
-    wire::connect(server, version).await
-}
-
-async fn close(client: Client, server: JoinHandle<()>) {
-    drop(client);
-    server.await.unwrap();
+    mcp_tool_contract_testkit::connect(server, version)
+        .await
+        .unwrap()
 }
