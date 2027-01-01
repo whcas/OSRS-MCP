@@ -58,11 +58,16 @@ impl Harness {
         Ok(())
     }
 
+    #[expect(clippy::unwrap_used, reason = "fixture registration must succeed")]
     fn add<T: McpTool>(&mut self, tool: T) {
         self.register(into_route(tool).unwrap()).unwrap();
     }
 }
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "fixture server must initialise and stop cleanly"
+)]
 fn start(server: Harness, server_io: tokio::io::DuplexStream) -> JoinHandle<()> {
     tokio::spawn(async move {
         server
@@ -75,12 +80,17 @@ fn start(server: Harness, server_io: tokio::io::DuplexStream) -> JoinHandle<()> 
     })
 }
 
+#[expect(clippy::unwrap_used, reason = "fixture client must initialise")]
 async fn connect(server: Harness) -> (Client, JoinHandle<()>) {
     let (client_io, server_io) = tokio::io::duplex(16 * 1024);
     let running = start(server, server_io);
     (().serve(client_io).await.unwrap(), running)
 }
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "fixture shutdown must finish within its deadline"
+)]
 async fn finish(client: Client, running: JoinHandle<()>) {
     drop(client);
     tokio::time::timeout(Duration::from_secs(5), running)
@@ -389,6 +399,7 @@ fn fixture(record: Option<bool>) -> Fixture {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "assertion helper requires text content")]
 fn text(result: &CallToolResult) -> &str {
     &result.content.first().unwrap().as_text().unwrap().text
 }
@@ -399,6 +410,10 @@ fn assert_tool_error(result: &CallToolResult) {
     assert!(!text(result).contains("PRIVATE_SENTINEL"));
 }
 
+#[expect(
+    clippy::panic,
+    reason = "assertion helper reports incorrect error category"
+)]
 fn assert_protocol_error(error: &ServiceError, expected: ErrorCode) {
     let ServiceError::McpError(data) = error else {
         panic!("not a protocol error: {error:?}");
@@ -408,6 +423,10 @@ fn assert_protocol_error(error: &ServiceError, expected: ErrorCode) {
     assert!(data.data.is_none());
 }
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "assertion helper requires a discovered tool"
+)]
 fn find_tool<'a>(tools: &'a [Tool], name: &str) -> &'a Tool {
     tools.iter().find(|tool| tool.name == name).unwrap()
 }
@@ -445,7 +464,8 @@ async fn discovery_and_conformance_cover_the_configured_registry() {
         } = fixture(reports);
         let (client, running) = connect(server).await;
         let tools = client.list_all_tools().await.unwrap();
-        let names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
+        let mut names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
+        names.sort_unstable();
         let covered = if reports.is_some() {
             vec!["record", "scale", "status"]
         } else {
@@ -477,17 +497,15 @@ async fn discovery_and_conformance_cover_the_configured_registry() {
                 "Record notes only"
             };
             check_metadata(record, description, &annotations("Record", false));
-            if !reports {
-                assert_eq!(
-                    record.input_schema["properties"]["kind"]["enum"],
-                    json!(["note"])
-                );
+            let expected_kinds = if reports {
+                json!(["note", "report"])
             } else {
-                assert_ne!(
-                    record.input_schema["properties"]["kind"]["enum"],
-                    json!(["note"])
-                );
-            }
+                json!(["note"])
+            };
+            assert_eq!(
+                record.input_schema["properties"]["kind"]["enum"],
+                expected_kinds
+            );
         }
         let status = find_tool(&tools, "status");
         assert_eq!(status.input_schema["type"], "object");
