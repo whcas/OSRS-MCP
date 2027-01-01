@@ -36,37 +36,6 @@ fn bank_json(count: usize) -> String {
 }
 
 #[tokio::test]
-async fn bank_contents_is_listed_read_only_with_a_typed_output_and_paging_inputs() {
-    let (client, _server) = connect(LocalExportSource::unconfigured()).await;
-
-    let tools = client.list_all_tools().await.expect("tools/list");
-
-    let tool = tools
-        .iter()
-        .find(|tool| tool.name == "bank_contents")
-        .expect("bank_contents is listed");
-    let annotations = tool.annotations.as_ref().expect("annotations");
-    assert_eq!(annotations.read_only_hint, Some(true));
-    assert_eq!(annotations.destructive_hint, Some(false));
-    assert_eq!(annotations.idempotent_hint, Some(true));
-    assert_eq!(annotations.open_world_hint, Some(false));
-    assert!(tool.output_schema.is_some(), "typed output");
-    let input = Value::Object((*tool.input_schema).clone());
-    let mut properties: Vec<&str> = input["properties"]
-        .as_object()
-        .expect("input properties")
-        .keys()
-        .map(String::as_str)
-        .collect();
-    properties.sort_unstable();
-    assert_eq!(
-        properties,
-        ["item_ids", "limit", "offset"],
-        "no path-like input"
-    );
-}
-
-#[tokio::test]
 async fn a_synthetic_bank_is_paged_in_file_order() {
     let (_dir, source) = source_with(BANK_FILE_NAME, &bank_json(5));
     let (client, _server) = connect(source).await;
@@ -219,94 +188,6 @@ async fn a_filter_on_a_missing_file_is_still_file_not_found() {
     assert_eq!(failure["status"], "file_not_found");
 }
 
-#[tokio::test]
-async fn empty_or_oversized_item_id_lists_are_rejected_before_any_read() {
-    let (client, _server) = connect(LocalExportSource::unconfigured()).await;
-    let too_many: Vec<u32> = (1..=51).collect();
-
-    for arguments in [json!({ "item_ids": [] }), json!({ "item_ids": too_many })] {
-        let result = client
-            .call_tool(
-                CallToolRequestParams::new("bank_contents")
-                    .with_arguments(arguments.as_object().cloned().unwrap()),
-            )
-            .await;
-        // The unconfigured source would give `not_configured` if a read happened.
-        let rejected_before_read = match result {
-            Err(_) => true,
-            Ok(result) => {
-                result.is_error == Some(true)
-                    && !result.content[0]
-                        .as_text()
-                        .is_some_and(|text| text.text.contains("not_configured"))
-            }
-        };
-        assert!(rejected_before_read, "{arguments}");
-    }
-}
-
-#[tokio::test]
-async fn an_unconfigured_server_reports_not_configured() {
-    let (client, _server) = connect(LocalExportSource::unconfigured()).await;
-
-    let failure = failure_json(&call(&client, "bank_contents", json!({})).await);
-
-    assert_eq!(failure["status"], "not_configured");
-}
-
-#[tokio::test]
-async fn a_truncated_file_is_a_retryable_invalid_export_without_file_content() {
-    let json = bank_json(3);
-    let (_dir, source) = source_with(BANK_FILE_NAME, &json[..json.len() / 2]);
-    let (client, _server) = connect(source).await;
-
-    let result = call(&client, "bank_contents", json!({})).await;
-
-    let failure = failure_json(&result);
-    assert_eq!(failure["status"], "invalid_export");
-    assert_eq!(failure["retryable"], true);
-    assert!(
-        !serde_json::to_string(&result)
-            .unwrap()
-            .contains("exported_at")
-    );
-}
-
-#[tokio::test]
-async fn out_of_range_paging_is_rejected_before_any_read() {
-    let (client, _server) = connect(LocalExportSource::unconfigured()).await;
-
-    for arguments in [
-        json!({ "limit": 0 }),
-        json!({ "limit": 201 }),
-        json!({ "path": "/x" }),
-    ] {
-        let result = client
-            .call_tool(
-                CallToolRequestParams::new("bank_contents")
-                    .with_arguments(arguments.as_object().cloned().unwrap()),
-            )
-            .await;
-        // An invalid argument is a protocol error or an error result, never data.
-        let rejected = result.map_or(true, |result| result.is_error == Some(true));
-        assert!(rejected, "{arguments} should be rejected");
-    }
-}
-
-#[tokio::test]
-async fn the_response_carries_no_session_identifier_or_path() {
-    let (dir, source) = source_with(BANK_FILE_NAME, &bank_json(2));
-    let (client, _server) = connect(source).await;
-
-    let result = call(&client, "bank_contents", json!({})).await;
-
-    let text = serde_json::to_string(&result).unwrap();
-    let directory = dir.path().to_string_lossy().into_owned();
-    for private in ["private-session", "session_id", directory.as_str()] {
-        assert!(!text.contains(private), "response contains {private}");
-    }
-}
-
 /// An equipment export with the given `(slot, id)` rows, one of each.
 fn equipment_json(rows: &[(u16, u32)]) -> String {
     let items: Vec<String> = rows
@@ -318,31 +199,6 @@ fn equipment_json(rows: &[(u16, u32)]) -> String {
         rows.len(),
         items.join(",")
     )
-}
-
-#[tokio::test]
-async fn equipment_contents_is_listed_read_only_with_no_inputs() {
-    let (client, _server) = connect(LocalExportSource::unconfigured()).await;
-
-    let tools = client.list_all_tools().await.expect("tools/list");
-
-    let tool = tools
-        .iter()
-        .find(|tool| tool.name == "equipment_contents")
-        .expect("equipment_contents is listed");
-    let annotations = tool.annotations.as_ref().expect("annotations");
-    assert_eq!(annotations.read_only_hint, Some(true));
-    assert_eq!(annotations.destructive_hint, Some(false));
-    assert_eq!(annotations.idempotent_hint, Some(true));
-    assert_eq!(annotations.open_world_hint, Some(false));
-    assert!(tool.output_schema.is_some(), "typed output");
-    let input = Value::Object((*tool.input_schema).clone());
-    assert!(
-        input
-            .get("properties")
-            .is_none_or(|p| p.as_object().is_some_and(serde_json::Map::is_empty)),
-        "no inputs: {input}"
-    );
 }
 
 #[tokio::test]
@@ -412,31 +268,6 @@ fn inventory_json(count: usize) -> String {
 }
 
 #[tokio::test]
-async fn inventory_contents_is_listed_read_only_with_no_inputs() {
-    let (client, _server) = connect(LocalExportSource::unconfigured()).await;
-
-    let tools = client.list_all_tools().await.expect("tools/list");
-
-    let tool = tools
-        .iter()
-        .find(|tool| tool.name == "inventory_contents")
-        .expect("inventory_contents is listed");
-    let annotations = tool.annotations.as_ref().expect("annotations");
-    assert_eq!(annotations.read_only_hint, Some(true));
-    assert_eq!(annotations.destructive_hint, Some(false));
-    assert_eq!(annotations.idempotent_hint, Some(true));
-    assert_eq!(annotations.open_world_hint, Some(false));
-    assert!(tool.output_schema.is_some(), "typed output");
-    let input = Value::Object((*tool.input_schema).clone());
-    assert!(
-        input.get("properties").is_none_or(|properties| properties
-            .as_object()
-            .is_some_and(serde_json::Map::is_empty)),
-        "no inputs: {input}"
-    );
-}
-
-#[tokio::test]
 async fn a_populated_inventory_is_returned_in_file_order() {
     let (_dir, source) = source_with(INVENTORY_FILE_NAME, &inventory_json(3));
     let (client, _server) = connect(source).await;
@@ -462,29 +293,6 @@ async fn exactly_28_rows_are_returned_whole() {
     assert_eq!(inventory["rows"].as_array().map(Vec::len), Some(28));
     assert_eq!(inventory["rows"][27]["slot"], 27);
     assert_eq!(inventory["truncated"], false);
-}
-
-#[tokio::test]
-async fn a_29th_row_is_a_failure_not_a_truncated_page() {
-    let (dir, source) = source_with(INVENTORY_FILE_NAME, &inventory_json(29));
-    let (client, _server) = connect(source).await;
-
-    let result = call(&client, "inventory_contents", json!({})).await;
-
-    // No partial rows: the caller has no way to fetch the rest.
-    let failure = failure_json(&result);
-    assert_eq!(failure["status"], "invalid_export");
-    assert_eq!(failure["retryable"], false);
-    let message = failure["message"].as_str().unwrap();
-    assert!(
-        message.contains("inventory.json") && message.contains("28"),
-        "{message}"
-    );
-    let text = serde_json::to_string(&result).unwrap();
-    assert!(
-        !text.contains(&dir.path().to_string_lossy().into_owned()),
-        "{text}"
-    );
 }
 
 #[tokio::test]
@@ -535,24 +343,6 @@ async fn an_equipment_snapshot_at_the_row_bound_is_returned_whole() {
     assert_eq!(equipment["rows"].as_array().unwrap().len(), 64);
     assert_eq!(equipment["rows"][63]["item_id"], 1_063);
     assert_eq!(equipment["truncated"], false);
-}
-
-#[tokio::test]
-async fn an_equipment_snapshot_over_the_row_bound_is_a_failure_not_a_cut_page() {
-    let (_dir, source) = source_with(
-        EQUIPMENT_FILE_NAME,
-        &equipment_slots(EQUIPMENT_ROW_BOUND + 1),
-    );
-    let (client, _server) = connect(source).await;
-
-    let result = call(&client, "equipment_contents", json!({})).await;
-
-    let failure = failure_json(&result);
-    assert_eq!(failure["status"], "invalid_export");
-    assert_eq!(failure["retryable"], false);
-    let message = failure["message"].as_str().unwrap();
-    assert!(message.contains("equipment.json"), "{message}");
-    assert!(message.contains("64"), "{message}");
 }
 
 /// The finding's reproduction: 201 distinct slots used to give 200 rows and

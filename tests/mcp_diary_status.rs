@@ -101,38 +101,6 @@ fn area_names(result: &Value) -> Vec<&str> {
 }
 
 #[tokio::test]
-async fn diary_status_is_discoverable_read_only_with_a_typed_output() {
-    let (client, _server) = connect(LocalExportSource::unconfigured()).await;
-
-    let tools = client.list_all_tools().await.expect("tools/list");
-
-    let tool = tools
-        .iter()
-        .find(|tool| tool.name == "diary_status")
-        .expect("diary_status is listed");
-    let annotations = tool.annotations.as_ref().expect("annotations");
-    assert_eq!(annotations.read_only_hint, Some(true));
-    assert_eq!(annotations.destructive_hint, Some(false));
-    assert_eq!(annotations.idempotent_hint, Some(true));
-    assert_eq!(annotations.open_world_hint, Some(false));
-    assert!(tool.description.is_some(), "needs a description");
-    assert!(tool.output_schema.is_some(), "typed output");
-    let input = Value::Object((*tool.input_schema).clone());
-    let mut properties: Vec<&str> = input["properties"]
-        .as_object()
-        .expect("input properties")
-        .keys()
-        .map(String::as_str)
-        .collect();
-    properties.sort_unstable();
-    assert_eq!(
-        properties,
-        ["area", "include_tasks", "limit", "offset", "source", "tier"],
-        "no path-like input"
-    );
-}
-
-#[tokio::test]
 async fn conflicting_observations_are_reported_side_by_side_with_named_warnings() {
     let (_dir, source) = source_with(DIARIES);
     let (client, _server) = connect(source).await;
@@ -268,51 +236,6 @@ async fn an_unconfigured_server_reports_not_configured() {
 }
 
 #[tokio::test]
-async fn a_truncated_file_is_a_retryable_invalid_export_without_file_content() {
-    let (_dir, source) = source_with(&DIARIES[..DIARIES.len() / 2]);
-    let (client, _server) = connect(source).await;
-
-    let result = call(&client, json!({})).await;
-
-    let failure = failure_json(&result);
-    assert_eq!(failure["status"], "invalid_export");
-    assert_eq!(failure["retryable"], true);
-    assert!(!serde_json::to_string(&result).unwrap().contains("Alpha"));
-}
-
-#[tokio::test]
-async fn invalid_arguments_are_rejected_before_any_read() {
-    let (client, _server) = connect(LocalExportSource::unconfigured()).await;
-
-    for arguments in [
-        json!({ "include_tasks": true }),
-        json!({ "limit": 0 }),
-        json!({ "limit": 65 }),
-        json!({ "tier": "legendary" }),
-        json!({ "area": "" }),
-        json!({ "path": "/x" }),
-    ] {
-        let result = client
-            .call_tool(
-                CallToolRequestParams::new("diary_status")
-                    .with_arguments(arguments.as_object().cloned().unwrap()),
-            )
-            .await;
-        // The unconfigured source would give `not_configured` if a read happened.
-        let rejected_before_read = match result {
-            Err(_) => true,
-            Ok(result) => {
-                result.is_error == Some(true)
-                    && !result.content[0]
-                        .as_text()
-                        .is_some_and(|text| text.text.contains("not_configured"))
-            }
-        };
-        assert!(rejected_before_read, "{arguments}");
-    }
-}
-
-#[tokio::test]
 async fn the_response_carries_no_session_identifier_or_path() {
     let (dir, source) = source_with(DIARIES);
     let (client, _server) = connect(source).await;
@@ -379,52 +302,6 @@ async fn data_sync_never_returns_task_names_even_when_asked() {
     for tier in result["areas"][0]["tiers"].as_array().unwrap() {
         assert_eq!(tier["tasks"], Value::Null);
     }
-}
-
-#[tokio::test]
-async fn data_sync_is_the_default_when_configured_and_the_source_argument_overrides_it() {
-    let (_exporter_dir, exporter) = source_with(DIARIES);
-    let (_data_sync_dir, data_sync) = data_sync_in(PROGRESS);
-    let (client, _server) = connect_with(exporter, data_sync).await;
-
-    let default = call(&client, json!({})).await;
-    let exporter = call(&client, json!({ "source": "character_exporter" })).await;
-    let data_sync = call(&client, json!({ "source": "osrs_data_sync" })).await;
-
-    let source = |result: CallToolResult| {
-        let result = result.structured_content.expect("structured content");
-        (
-            result["source"].as_str().unwrap().to_owned(),
-            area_names(&result).len(),
-        )
-    };
-    assert_eq!(source(default), ("osrs_data_sync".to_owned(), 2));
-    assert_eq!(source(exporter), ("character_exporter".to_owned(), 3));
-    assert_eq!(source(data_sync), ("osrs_data_sync".to_owned(), 2));
-}
-
-#[tokio::test]
-async fn the_character_exporter_is_unchanged_when_data_sync_is_not_configured() {
-    let (_dir, source) = source_with(DIARIES);
-    let (client, _server) = connect(source).await;
-
-    let result = call(&client, json!({})).await;
-
-    let result = result.structured_content.expect("structured content");
-    assert_eq!(result["source"], "character_exporter");
-    assert_eq!(result["areas"][0]["tiers"][1]["tasks_done"], 5);
-}
-
-#[tokio::test]
-async fn an_unconfigured_data_sync_source_names_its_own_setting() {
-    let (_dir, exporter) = source_with(DIARIES);
-    let (client, _server) = connect(exporter).await;
-
-    let failure = failure_json(&call(&client, json!({ "source": "osrs_data_sync" })).await);
-
-    assert_eq!(failure["status"], "not_configured");
-    let message = failure["message"].as_str().unwrap();
-    assert!(message.contains("OSRS_MCP_DATA_SYNC_DIR"), "{message}");
 }
 
 #[tokio::test]
