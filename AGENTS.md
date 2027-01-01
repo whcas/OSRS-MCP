@@ -20,7 +20,7 @@ The maintainer is the sole intended user of OSRS-MCP. Issue authors, implementer
 
 Identifying a deficiency is sufficient justification for recording an issue. Implementing it requires justification that addressing it now is worthwhile.
 
-- Required work is necessary for correctness, safety or the current milestone. Evidenced improvements address demonstrated problems and are prioritised against other work. Potential improvements address plausible deficiencies; generally record them and defer until there is evidence.
+- Required work is necessary for correctness, safety or the current milestone, including anything these instructions already require, and needs no further justification. Evidenced improvements address demonstrated problems and are prioritised against other work. Potential improvements address plausible deficiencies; generally record them and defer until there is evidence.
 - Before an improvement becomes active work or a prerequisite, consider the demonstrated problem, the effect of deferring it, whether it truly blocks the current objective, whether the decision is reversible, what evidence would justify revisiting it, and whether the maintenance and context burden is proportionate to the benefit. Apply this as judgement, not as a form or approval step; routine engineering decisions need nothing extra.
 
 ### Feature design and implementation
