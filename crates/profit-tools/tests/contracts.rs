@@ -3,31 +3,29 @@
 //! accepts. A change here is a change to the public wire behaviour.
 
 use mcp_tool_contract_testkit::{
-    Client, VERSIONS, check_discovery_entry, check_malformed, negotiated, tool_error, wire_result,
+    Client, Failure, TestServer, VERSIONS, call_tool, check_discovery_entry, check_malformed,
+    negotiated, tool_error, wire_result,
 };
-use osrs_mcp::mcp::{OsrsMcpServer, ServerSources};
-use rmcp::model::ProtocolVersion;
+use profit_tools::CalculateProfit;
+use rmcp::model::{CallToolResult, ProtocolVersion};
 use serde_json::{Value, json};
 
 const NOTE: &str = "Arithmetic on the prices you supplied. It does not predict fills, \
     realised profit, fill rate or GP/hour. fees_gp, net_profit_gp and roi_basis_points are null \
     when the fee policy is unknown; roi_basis_points is also null when the acquisition cost is zero.";
 
-async fn connect(version: &ProtocolVersion) -> Client {
-    let server = OsrsMcpServer::new(ServerSources::default()).expect("server should be configured");
-    mcp_tool_contract_testkit::connect(server, version)
-        .await
-        .unwrap()
+async fn connect(version: &ProtocolVersion) -> Result<Client, Failure> {
+    let mut server = TestServer::default();
+    server.register(CalculateProfit)?;
+    mcp_tool_contract_testkit::connect(server, version).await
 }
 
-async fn call(client: &Client, arguments: Option<&Value>) -> Value {
-    wire_result(client, "calculate_profit", arguments)
-        .await
-        .unwrap()
+async fn call(client: &Client, arguments: Option<&Value>) -> Result<Value, Failure> {
+    wire_result(client, "calculate_profit", arguments).await
 }
 
-fn success(text: &str) -> Value {
-    mcp_tool_contract_testkit::success(&text.replace("{note}", NOTE)).unwrap()
+fn success(text: &str) -> Result<Value, Failure> {
+    mcp_tool_contract_testkit::success(&text.replace("{note}", NOTE))
 }
 
 fn trade(buy: u64, sell: u64, quantity: u64) -> Value {
@@ -52,7 +50,7 @@ const NO_FEE_TRADE: &str = r#"{"acquisition_cost_gp":1000,"fees":{"kind":"none"}
 #[tokio::test]
 async fn discovery_entry_is_unchanged() {
     for version in VERSIONS {
-        let client = connect(&version).await;
+        let client = connect(&version).await.unwrap();
         check_discovery_entry(
             &client,
             "calculate_profit",
@@ -96,11 +94,11 @@ async fn successful_results_keep_their_structured_content_and_text() {
     ];
 
     for version in VERSIONS {
-        let client = connect(&version).await;
+        let client = connect(&version).await.unwrap();
         for (arguments, text) in &cases {
             assert_eq!(
-                call(&client, Some(arguments)).await,
-                negotiated(success(text), &version),
+                call(&client, Some(arguments)).await.unwrap(),
+                negotiated(success(text).unwrap(), &version),
                 "{version:?} {arguments}"
             );
         }
@@ -197,10 +195,10 @@ async fn semantic_errors_keep_their_text_and_stay_tool_errors() {
     ];
 
     for version in VERSIONS {
-        let client = connect(&version).await;
+        let client = connect(&version).await.unwrap();
         for (arguments, message) in &cases {
             assert_eq!(
-                call(&client, Some(arguments)).await,
+                call(&client, Some(arguments)).await.unwrap(),
                 negotiated(tool_error(message), &version),
                 "{version:?} {arguments}"
             );
@@ -248,7 +246,7 @@ async fn malformed_arguments_are_rejected_as_one_text_tool_error() {
     ];
 
     for version in VERSIONS {
-        let client = connect(&version).await;
+        let client = connect(&version).await.unwrap();
         check_malformed(&client, "calculate_profit", &cases)
             .await
             .unwrap();
@@ -269,13 +267,189 @@ async fn leniently_decoded_arguments_stay_accepted() {
     ];
 
     for version in VERSIONS {
-        let client = connect(&version).await;
+        let client = connect(&version).await.unwrap();
         for arguments in &cases {
             assert_eq!(
-                call(&client, Some(arguments)).await,
-                negotiated(success(NO_FEE_TRADE), &version),
+                call(&client, Some(arguments)).await.unwrap(),
+                negotiated(success(NO_FEE_TRADE).unwrap(), &version),
                 "{version:?} {arguments}"
             );
+        }
+        client.close().await.unwrap();
+    }
+}
+
+/// The result of a call that must reach the endpoint.
+async fn result_of(client: &Client, arguments: &Value) -> Result<CallToolResult, Failure> {
+    call_tool(client, "calculate_profit", Some(arguments)).await
+}
+
+#[tokio::test]
+async fn tool_is_discoverable_read_only_closed_world_and_describes_its_input() {
+    for version in VERSIONS {
+        let client = connect(&version).await.unwrap();
+
+        let tools = client.list_all_tools().await.expect("tools/list");
+        client.close().await.unwrap();
+
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name == "calculate_profit")
+            .expect("calculate_profit is registered");
+        let annotations = tool.annotations.as_ref().expect("annotations");
+        assert_eq!(annotations.read_only_hint, Some(true));
+        assert_eq!(annotations.destructive_hint, Some(false));
+        assert_eq!(annotations.idempotent_hint, Some(true));
+        assert_eq!(annotations.open_world_hint, Some(false));
+        let schema = Value::Object((*tool.input_schema).clone());
+        assert_eq!(schema["required"], json!(["fees"]));
+        assert!(tool.output_schema.is_some(), "typed output schema");
+    }
+}
+
+#[tokio::test]
+async fn a_call_returns_structured_results_for_a_loss_and_for_unknown_fees() {
+    for version in VERSIONS {
+        let client = connect(&version).await.unwrap();
+
+        let loss = result_of(
+            &client,
+            &json!({
+                "trade": { "buy_price_gp": 120, "sell_price_gp": 100, "quantity": 5 },
+                "fees": { "kind": "none" }
+            }),
+        )
+        .await
+        .unwrap();
+        let unknown = result_of(
+            &client,
+            &json!({
+                "trade": { "buy_price_gp": 100, "sell_price_gp": 120, "quantity": 5 },
+                "fees": { "kind": "unknown" }
+            }),
+        )
+        .await
+        .unwrap();
+        client.close().await.unwrap();
+
+        let loss = loss.structured_content.expect("structured content");
+        assert_eq!(loss["net_profit_gp"], -100);
+        assert_eq!(loss["roi_basis_points"], -1_666);
+        let unknown = unknown.structured_content.expect("structured content");
+        assert_eq!(unknown["gross_profit_gp"], 100);
+        assert_eq!(unknown["net_profit_gp"], Value::Null);
+        assert_eq!(unknown["fees"], json!({ "kind": "unknown" }));
+    }
+}
+
+#[tokio::test]
+async fn a_recipe_is_evaluated_over_the_wire_and_both_forms_together_are_an_error() {
+    for version in VERSIONS {
+        let client = connect(&version).await.unwrap();
+        let recipe = json!({
+            "inputs": [{ "unit_price_gp": 100, "quantity": 2 }],
+            "outputs": [{ "unit_price_gp": 300, "quantity": 1 }]
+        });
+
+        let result = result_of(
+            &client,
+            &json!({ "recipe": recipe, "fees": { "kind": "none" } }),
+        )
+        .await
+        .unwrap();
+        let both = result_of(
+            &client,
+            &json!({
+                "recipe": recipe,
+                "trade": { "buy_price_gp": 1, "sell_price_gp": 2, "quantity": 1 },
+                "fees": { "kind": "none" }
+            }),
+        )
+        .await
+        .unwrap();
+        client.close().await.unwrap();
+
+        let structured = result.structured_content.expect("structured content");
+        assert_eq!(structured["acquisition_cost_gp"], 200);
+        assert_eq!(structured["net_profit_gp"], 100);
+        assert_eq!(structured["roi_basis_points"], 5_000);
+        assert_eq!(both.is_error, Some(true));
+    }
+}
+
+#[tokio::test]
+async fn percentage_fees_are_accepted_over_the_wire() {
+    for version in VERSIONS {
+        let client = connect(&version).await.unwrap();
+
+        let result = result_of(
+            &client,
+            &json!({
+                "trade": { "buy_price_gp": 0, "sell_price_gp": 1_000, "quantity": 10 },
+                "fees": { "kind": "percent_of_sale", "rate_basis_points": 200, "cap_per_unit_gp": 5 }
+            }),
+        )
+        .await
+        .unwrap();
+        client.close().await.unwrap();
+
+        let structured = result.structured_content.expect("structured content");
+        assert_eq!(structured["fees_gp"], 50);
+    }
+}
+
+#[tokio::test]
+async fn malformed_arguments_get_fixed_text_that_echoes_nothing() {
+    for version in VERSIONS {
+        let client = connect(&version).await.unwrap();
+
+        let result = result_of(
+            &client,
+            &json!({ "fees": { "kind": "none" }, "private_field": "private value" }),
+        )
+        .await
+        .unwrap();
+        client.close().await.unwrap();
+
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            negotiated(
+                json!({
+                    "content": [{ "type": "text", "text": "failed to deserialize parameters" }],
+                    "isError": true
+                }),
+                &version
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn invalid_requests_are_tool_errors_not_results() {
+    for version in VERSIONS {
+        let client = connect(&version).await.unwrap();
+        let valid_trade = json!({ "buy_price_gp": 1, "sell_price_gp": 2, "quantity": 1 });
+
+        for arguments in [
+            // Missing fees: no fee rule is assumed.
+            json!({ "trade": valid_trade }),
+            // Missing price: never read as zero.
+            json!({ "trade": { "sell_price_gp": 2, "quantity": 1 }, "fees": { "kind": "none" } }),
+            // Negative price.
+            json!({ "trade": { "buy_price_gp": -1, "sell_price_gp": 2, "quantity": 1 },
+                    "fees": { "kind": "none" } }),
+            // Unknown fee kind.
+            json!({ "trade": valid_trade, "fees": { "kind": "standard_tax" } }),
+            // Zero quantity, rate above 100%, and an out-of-range price.
+            json!({ "trade": { "buy_price_gp": 1, "sell_price_gp": 2, "quantity": 0 },
+                    "fees": { "kind": "none" } }),
+            json!({ "trade": valid_trade,
+                    "fees": { "kind": "percent_of_sale", "rate_basis_points": 10_001 } }),
+            json!({ "trade": { "buy_price_gp": 9_007_199_254_740_992_u64, "sell_price_gp": 2,
+                               "quantity": 1 }, "fees": { "kind": "none" } }),
+        ] {
+            let result = result_of(&client, &arguments).await.unwrap();
+            assert_eq!(result.is_error, Some(true), "{arguments}: {result:?}");
         }
         client.close().await.unwrap();
     }

@@ -7,9 +7,10 @@
 //! a gap report or requests a missing page in that queue.
 //! The stdio service separately records local usage metrics by default.
 //!
-//! Each tool family lives in its own submodule. [`OsrsMcpServer::new`] takes
-//! every local source as one [`ServerSources`] and builds the server once: no
-//! route is added, removed or replaced afterwards.
+//! Each tool family lives in its own submodule, except `calculate_profit`, which
+//! is in the `profit-tools` crate. [`OsrsMcpServer::new`] takes every local
+//! source as one [`ServerSources`] and builds the server once: no route is
+//! added, removed or replaced afterwards.
 //!
 //! Every tool implements [`mcp_tool_contract::McpTool`] and is registered the
 //! same way: its endpoint is built with only the sources and facts it needs,
@@ -35,7 +36,6 @@ mod info;
 mod market;
 mod market_data;
 mod prices;
-mod profit;
 mod provenance;
 mod quests;
 mod sources;
@@ -51,6 +51,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use mcp_tool_contract::{RegistrationError, into_route};
+use profit_tools::CalculateProfit;
 use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::router::tool::{ToolRoute, ToolRouter},
@@ -60,7 +61,6 @@ use rmcp::{
     transport::IntoTransport,
 };
 
-use self::profit::CalculateProfit;
 use crate::build_info;
 use crate::gaps::GapReportSource;
 use crate::market::{ClientConfig, ConfigError, HardcoreClient};

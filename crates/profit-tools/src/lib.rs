@@ -10,7 +10,7 @@
 //!
 //! JSON numbers above 2^53 − 1 lose precision in many clients. The domain types
 //! are wider, so this adapter rejects any request integer, and any result, that
-//! is outside ±([`MAX_EXACT_INTEGER`]). A domain-valid result that is not exactly
+//! is outside ±(2^53 − 1). A domain-valid result that is not exactly
 //! representable is an error rather than a rounded number.
 
 use std::future::ready;
@@ -133,7 +133,7 @@ struct RecipeInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
-pub(super) struct CalculateProfitInput {
+pub struct CalculateProfitInput {
     /// A trade to evaluate, using prices you choose. Give exactly one of `trade`
     /// and `recipe`.
     trade: Option<TradeInput>,
@@ -147,7 +147,7 @@ pub(super) struct CalculateProfitInput {
 /// Result of the `calculate_profit` tool. All amounts are whole GP.
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
-pub(super) struct CalculateProfitOutput {
+pub struct CalculateProfitOutput {
     /// Total paid: buy price times quantity.
     acquisition_cost_gp: i64,
     /// Total received before fees: sell price times quantity.
@@ -280,7 +280,7 @@ fn calculate(input: &CalculateProfitInput) -> Result<CalculateProfitOutput, Calc
 
 /// The `calculate_profit` endpoint.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct CalculateProfit;
+pub struct CalculateProfit;
 
 impl McpTool for CalculateProfit {
     type Request = CalculateProfitInput;
@@ -318,15 +318,9 @@ impl McpTool for CalculateProfit {
 
 #[cfg(test)]
 mod tests {
-    use rmcp::{
-        ServiceExt,
-        model::{CallToolRequestParams, CallToolResult},
-        service::{RoleClient, RunningService},
-    };
-    use serde_json::{Value, json};
+    use serde_json::Value;
 
     use super::*;
-    use crate::mcp::{OsrsMcpServer, ServerSources};
 
     fn input(buy: u64, sell: u64, quantity: u64, fees: FeesInput) -> CalculateProfitInput {
         CalculateProfitInput {
@@ -630,175 +624,5 @@ mod tests {
                 field: "gross_revenue_gp"
             })
         );
-    }
-
-    async fn connect() -> RunningService<RoleClient, ()> {
-        let (client_io, server_io) = tokio::io::duplex(16 * 1024);
-        let server =
-            OsrsMcpServer::new(ServerSources::default()).expect("server should be configured");
-        tokio::spawn(async move {
-            if let Ok(running) = server.serve(server_io).await {
-                let _ = running.waiting().await;
-            }
-        });
-        ().serve(client_io).await.expect("client should initialise")
-    }
-
-    async fn call(client: &RunningService<RoleClient, ()>, arguments: Value) -> CallToolResult {
-        let arguments = arguments.as_object().expect("object arguments").clone();
-        client
-            .call_tool(CallToolRequestParams::new("calculate_profit").with_arguments(arguments))
-            .await
-            .expect("tool call should complete")
-    }
-
-    #[tokio::test]
-    async fn tool_is_discoverable_read_only_closed_world_and_describes_its_input() {
-        let client = connect().await;
-
-        let tools = client.list_all_tools().await.expect("tools/list");
-        drop(client);
-
-        let tool = tools
-            .iter()
-            .find(|tool| tool.name == "calculate_profit")
-            .expect("calculate_profit is registered");
-        let annotations = tool.annotations.as_ref().expect("annotations");
-        assert_eq!(annotations.read_only_hint, Some(true));
-        assert_eq!(annotations.destructive_hint, Some(false));
-        assert_eq!(annotations.idempotent_hint, Some(true));
-        assert_eq!(annotations.open_world_hint, Some(false));
-        let schema = Value::Object((*tool.input_schema).clone());
-        assert_eq!(schema["required"], json!(["fees"]));
-        assert!(tool.output_schema.is_some(), "typed output schema");
-    }
-
-    #[tokio::test]
-    async fn a_call_returns_structured_results_for_a_loss_and_for_unknown_fees() {
-        let client = connect().await;
-
-        let loss = call(
-            &client,
-            json!({
-                "trade": { "buy_price_gp": 120, "sell_price_gp": 100, "quantity": 5 },
-                "fees": { "kind": "none" }
-            }),
-        )
-        .await;
-        let unknown = call(
-            &client,
-            json!({
-                "trade": { "buy_price_gp": 100, "sell_price_gp": 120, "quantity": 5 },
-                "fees": { "kind": "unknown" }
-            }),
-        )
-        .await;
-        drop(client);
-
-        let loss = loss.structured_content.expect("structured content");
-        assert_eq!(loss["net_profit_gp"], -100);
-        assert_eq!(loss["roi_basis_points"], -1_666);
-        let unknown = unknown.structured_content.expect("structured content");
-        assert_eq!(unknown["gross_profit_gp"], 100);
-        assert_eq!(unknown["net_profit_gp"], Value::Null);
-        assert_eq!(unknown["fees"], json!({ "kind": "unknown" }));
-    }
-
-    #[tokio::test]
-    async fn a_recipe_is_evaluated_over_the_wire_and_both_forms_together_are_an_error() {
-        let client = connect().await;
-        let recipe = json!({
-            "inputs": [{ "unit_price_gp": 100, "quantity": 2 }],
-            "outputs": [{ "unit_price_gp": 300, "quantity": 1 }]
-        });
-
-        let result = call(
-            &client,
-            json!({ "recipe": recipe, "fees": { "kind": "none" } }),
-        )
-        .await;
-        let both = call(
-            &client,
-            json!({
-                "recipe": recipe,
-                "trade": { "buy_price_gp": 1, "sell_price_gp": 2, "quantity": 1 },
-                "fees": { "kind": "none" }
-            }),
-        )
-        .await;
-        drop(client);
-
-        let structured = result.structured_content.expect("structured content");
-        assert_eq!(structured["acquisition_cost_gp"], 200);
-        assert_eq!(structured["net_profit_gp"], 100);
-        assert_eq!(structured["roi_basis_points"], 5_000);
-        assert_eq!(both.is_error, Some(true));
-    }
-
-    #[tokio::test]
-    async fn percentage_fees_are_accepted_over_the_wire() {
-        let client = connect().await;
-
-        let result = call(
-            &client,
-            json!({
-                "trade": { "buy_price_gp": 0, "sell_price_gp": 1_000, "quantity": 10 },
-                "fees": { "kind": "percent_of_sale", "rate_basis_points": 200, "cap_per_unit_gp": 5 }
-            }),
-        )
-        .await;
-        drop(client);
-
-        let structured = result.structured_content.expect("structured content");
-        assert_eq!(structured["fees_gp"], 50);
-    }
-
-    #[tokio::test]
-    async fn malformed_arguments_get_fixed_text_that_echoes_nothing() {
-        let client = connect().await;
-
-        let result = call(
-            &client,
-            json!({ "fees": { "kind": "none" }, "private_field": "private value" }),
-        )
-        .await;
-        drop(client);
-
-        assert_eq!(
-            serde_json::to_value(&result).unwrap(),
-            json!({
-                "content": [{ "type": "text", "text": "failed to deserialize parameters" }],
-                "isError": true
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn invalid_requests_are_tool_errors_not_results() {
-        let client = connect().await;
-        let valid_trade = json!({ "buy_price_gp": 1, "sell_price_gp": 2, "quantity": 1 });
-
-        for arguments in [
-            // Missing fees: no fee rule is assumed.
-            json!({ "trade": valid_trade }),
-            // Missing price: never read as zero.
-            json!({ "trade": { "sell_price_gp": 2, "quantity": 1 }, "fees": { "kind": "none" } }),
-            // Negative price.
-            json!({ "trade": { "buy_price_gp": -1, "sell_price_gp": 2, "quantity": 1 },
-                    "fees": { "kind": "none" } }),
-            // Unknown fee kind.
-            json!({ "trade": valid_trade, "fees": { "kind": "standard_tax" } }),
-            // Zero quantity, rate above 100%, and an out-of-range price.
-            json!({ "trade": { "buy_price_gp": 1, "sell_price_gp": 2, "quantity": 0 },
-                    "fees": { "kind": "none" } }),
-            json!({ "trade": valid_trade,
-                    "fees": { "kind": "percent_of_sale", "rate_basis_points": 10_001 } }),
-            json!({ "trade": { "buy_price_gp": 9_007_199_254_740_992_u64, "sell_price_gp": 2,
-                               "quantity": 1 }, "fees": { "kind": "none" } }),
-        ] {
-            let result = call(&client, arguments.clone()).await;
-            assert_eq!(result.is_error, Some(true), "{arguments}: {result:?}");
-        }
-        drop(client);
     }
 }

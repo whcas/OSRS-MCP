@@ -959,7 +959,7 @@ dependencies = [
  "mcp-tool-contract",
  "mcp-tool-contract-testkit",
  "osrs-types",
- "profit",
+ "profit-tools",
  "quick-xml",
  "reqwest",
  "rmcp",
@@ -1042,6 +1042,21 @@ version = "0.1.0"
 dependencies = [
  "osrs-types",
  "thiserror",
+]
+
+[[package]]
+name = "profit-tools"
+version = "0.1.0"
+dependencies = [
+ "mcp-tool-contract",
+ "mcp-tool-contract-testkit",
+ "osrs-types",
+ "profit",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]
