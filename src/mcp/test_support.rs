@@ -13,6 +13,7 @@ use rmcp::{
 };
 use serde_json::{Value, json};
 use tokio::io::DuplexStream;
+use tokio::sync::watch;
 
 use super::OsrsMcpServer;
 use super::market_data::{MarketData, MarketFuture};
@@ -36,14 +37,16 @@ pub(super) fn provenance(endpoint: Endpoint, retrieved_at: u64) -> Provenance {
     }
 }
 
-/// A market source returning canned responses and counting requests. A method a
-/// test did not configure fails the test if it is called.
+/// A market source returning canned responses and counting requests. Calling a
+/// method a test did not configure closes the server's connection, so that the
+/// waiting call fails.
 #[derive(Debug, Default)]
 pub(super) struct FakeMarket {
     mapping: Option<Response<Vec<ItemInfo>>>,
     latest: Option<Response<BTreeMap<ItemId, LatestPrices>>>,
     requests: AtomicUsize,
     latest_items: Mutex<Vec<ItemId>>,
+    misused: watch::Sender<bool>,
 }
 
 impl FakeMarket {
@@ -81,19 +84,30 @@ impl FakeMarket {
     pub(super) fn latest_items(&self) -> Vec<ItemId> {
         self.latest_items.lock().expect("not poisoned").clone()
     }
+
+    // A panic alone only ends the SDK's handler task: no response is sent and
+    // the client waits for ever. `serve` watches this flag and hangs up.
+    fn unconfigured(&self, method: &str) -> ! {
+        self.misused.send_replace(true);
+        panic!("{method} was not configured");
+    }
 }
 
 impl MarketData for FakeMarket {
     fn mapping(&self) -> MarketFuture<'_, Vec<ItemInfo>> {
         self.requests.fetch_add(1, Ordering::SeqCst);
-        let result = self.mapping.clone().expect("mapping was not configured");
+        let Some(result) = self.mapping.clone() else {
+            self.unconfigured("mapping");
+        };
         Box::pin(async move { result })
     }
 
     fn latest(&self, item: ItemId) -> MarketFuture<'_, BTreeMap<ItemId, LatestPrices>> {
         self.requests.fetch_add(1, Ordering::SeqCst);
         self.latest_items.lock().expect("not poisoned").push(item);
-        let result = self.latest.clone().expect("latest was not configured");
+        let Some(result) = self.latest.clone() else {
+            self.unconfigured("latest");
+        };
         Box::pin(async move { result })
     }
 }
@@ -102,9 +116,14 @@ impl MarketData for FakeMarket {
 fn serve(market: &Arc<FakeMarket>) -> DuplexStream {
     let (client_io, server_io) = tokio::io::duplex(16 * 1024);
     let server = OsrsMcpServer::with_market(market.clone()).expect("server should be configured");
+    let mut misused = market.misused.subscribe();
     tokio::spawn(async move {
         if let Ok(running) = server.serve(server_io).await {
-            let _ = running.waiting().await;
+            // Dropping the running server closes the connection.
+            tokio::select! {
+                _ = running.waiting() => {}
+                _ = misused.wait_for(|misused| *misused) => {}
+            }
         }
     });
     client_io
@@ -219,7 +238,8 @@ pub(super) async fn assert_calls(
 
 /// Asserts that each of `cases` is a tool error with one text block and no
 /// structured content, made without a market request. The text is not pinned.
-/// `market` must answer requests, so that one is counted rather than panicking.
+/// `market` must answer requests, so that one is counted rather than ending the
+/// connection.
 pub(super) async fn assert_malformed(
     market: &Arc<FakeMarket>,
     tool: &'static str,
@@ -264,4 +284,29 @@ pub(super) fn error_text(result: &CallToolResult) -> String {
         .expect("text content")
         .text
         .clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_call_to_an_unconfigured_market_method_fails_instead_of_hanging() {
+        for (tool, method) in [("item_search", "mapping"), ("item_prices", "latest")] {
+            let market = Arc::new(FakeMarket::default());
+            let client = connect(&market).await;
+            let arguments = json!({ "item_id": 1 });
+            let request = CallToolRequestParams::new(tool)
+                .with_arguments(arguments.as_object().expect("object").clone());
+
+            let outcome = tokio::time::timeout(Duration::from_secs(10), client.call_tool(request))
+                .await
+                .unwrap_or_else(|_| panic!("an unconfigured `{method}` call hung"));
+
+            assert!(outcome.is_err(), "{method}: {outcome:?}");
+            assert_eq!(market.requests(), 1, "{method}");
+        }
+    }
 }
