@@ -1,0 +1,208 @@
+{
+  "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": true,
+    "readOnlyHint": true,
+    "title": "Latest item prices"
+  },
+  "description": "Latest observed Hardcore Grand Exchange trades for one item id: the last instant-buy (high) and instant-sell (low) price, each with its trade time, age and freshness against a limit you can set, plus source and retrieval time. Missing, stale, future-dated and crossed data are reported, not hidden. Makes one request to the Hardcore prices API; never uses standard-world data. Observations are not guaranteed executable offers.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "item_id": {
+        "description": "The item id, for example from `item_search`.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "max_age_seconds": {
+        "description": "How old an observation may be, in whole seconds, and still be reported as\nfresh. Inclusive. 0 to 2592000 (30 days); defaults to 3600. Older\nobservations are still returned, marked stale.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "item_id"
+    ],
+    "type": "object"
+  },
+  "name": "item_prices",
+  "outputSchema": {
+    "$defs": {
+      "FreshnessOutput": {
+        "description": "Whether an observation is within the age limit.",
+        "oneOf": [
+          {
+            "const": "fresh",
+            "description": "Age is within the limit.",
+            "type": "string"
+          },
+          {
+            "const": "stale",
+            "description": "Older than the limit.",
+            "type": "string"
+          },
+          {
+            "const": "future",
+            "description": "Dated after the retrieval time: clock skew or bad data, never fresh.",
+            "type": "string"
+          }
+        ]
+      },
+      "SideOutput": {
+        "description": "One side's last observed trade.",
+        "properties": {
+          "age_seconds": {
+            "description": "Age in whole seconds at the retrieval time. Present for `fresh` and `stale`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ahead_seconds": {
+            "description": "How far after the retrieval time the observation is, in whole seconds.\nPresent only for `future`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "freshness": {
+            "$ref": "#/$defs/FreshnessOutput",
+            "description": "Whether this side is within the age limit. Judged for each side alone."
+          },
+          "observed_at_unix_seconds": {
+            "description": "When the trade was observed, in whole seconds since the Unix epoch (UTC).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "price_gp": {
+            "description": "Price in whole GP. Zero is a real observed price.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "price_gp",
+          "observed_at_unix_seconds",
+          "freshness"
+        ],
+        "type": "object"
+      },
+      "SourceOutput": {
+        "description": "Where and when the data came from.",
+        "properties": {
+          "endpoint": {
+            "description": "The upstream endpoint that supplied the data.",
+            "type": "string"
+          },
+          "retrieved_at_unix_seconds": {
+            "description": "When this server finished retrieving the response, in whole seconds since\nthe Unix epoch (UTC). It is not the time of any trade.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "source_url": {
+            "description": "The exact URL requested.",
+            "type": "string"
+          },
+          "world_type": {
+            "description": "Always `hardcore`: results never come from standard-world data.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "world_type",
+          "endpoint",
+          "source_url",
+          "retrieved_at_unix_seconds"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "crossed": {
+        "description": "Present only when both sides were returned: whether `low` is above\n`high`. Both prices are reported exactly as observed either way.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "evaluated_at_unix_seconds": {
+        "description": "The reference time ages were measured at: the retrieval time, in whole\nseconds since the Unix epoch (UTC).",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "high": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SideOutput"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Last observed instant-buy trade, or null if none was returned."
+      },
+      "item_id": {
+        "description": "The requested item id.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "low": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SideOutput"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Last observed instant-sell trade, or null if none was returned."
+      },
+      "max_age_seconds": {
+        "description": "The age limit applied, in whole seconds.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "note": {
+        "description": "What the observations do and do not mean.",
+        "type": "string"
+      },
+      "present_in_latest": {
+        "description": "Whether the item appeared in the latest-prices response. This does not\nestablish that the item is listed or tradable on the Grand Exchange.",
+        "type": "boolean"
+      },
+      "source": {
+        "$ref": "#/$defs/SourceOutput",
+        "description": "Where and when the prices were retrieved."
+      }
+    },
+    "required": [
+      "item_id",
+      "present_in_latest",
+      "high",
+      "low",
+      "max_age_seconds",
+      "evaluated_at_unix_seconds",
+      "source",
+      "note"
+    ],
+    "type": "object"
+  }
+}

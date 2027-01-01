@@ -224,9 +224,12 @@ impl OsrsMcpServer {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::super::test_support::{FakeMarket, call_tool, connect, error_text, provenance};
+    use super::super::test_support::{
+        FakeMarket, assert_calls, assert_discovery_entry, assert_malformed, call_tool, connect,
+        error_text, provenance, success, tool_error,
+    };
     use super::*;
-    use crate::market::{Endpoint, MarketDataError};
+    use crate::market::{Endpoint, MarketDataError, TransportKind};
 
     const RETRIEVED_AT: u64 = 1_700_000_000;
     const SOURCE_URL: &str = "https://example.invalid/mapping";
@@ -521,5 +524,142 @@ mod tests {
         let structured = result.structured_content.expect("structured content");
         assert_eq!(structured["matches"], json!([]));
         assert_eq!(structured["total_matches"], 0);
+    }
+
+    #[tokio::test]
+    async fn discovery_entry_is_unchanged() {
+        assert_discovery_entry(
+            "item_search",
+            include_str!("../../tests/fixtures/item_search/tool.json"),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn successful_results_keep_their_whole_wire_form() {
+        const BOTH: &str = r#"{"ambiguous":false,"matches":[{"buy_limit":11000,"high_alchemy_gp":3,"item_id":2,"low_alchemy_gp":2,"match_kind":"exact_name","members":true,"name":"Cannonball","value":5},{"item_id":3,"match_kind":"substring","name":"Granite cannonball"}],"note":"A match shows the item exists in the Hardcore item mapping. It does not show that the item is actively traded or currently has a price.","source":{"endpoint":"mapping","retrieved_at_unix_seconds":1700000000,"source_url":"https://example.invalid/mapping","world_type":"hardcore"},"total_matches":2,"truncated":false}"#;
+        const FIRST: &str = r#"{"ambiguous":false,"matches":[{"buy_limit":11000,"high_alchemy_gp":3,"item_id":2,"low_alchemy_gp":2,"match_kind":"exact_name","members":true,"name":"Cannonball","value":5}],"note":"A match shows the item exists in the Hardcore item mapping. It does not show that the item is actively traded or currently has a price.","source":{"endpoint":"mapping","retrieved_at_unix_seconds":1700000000,"source_url":"https://example.invalid/mapping","world_type":"hardcore"},"total_matches":2,"truncated":true}"#;
+        const BY_ID: &str = r#"{"ambiguous":false,"matches":[{"item_id":3,"match_kind":"id","name":"Granite cannonball"}],"note":"A match shows the item exists in the Hardcore item mapping. It does not show that the item is actively traded or currently has a price.","source":{"endpoint":"mapping","retrieved_at_unix_seconds":1700000000,"source_url":"https://example.invalid/mapping","world_type":"hardcore"},"total_matches":1,"truncated":false}"#;
+        const EMPTY: &str = r#"{"ambiguous":false,"matches":[],"note":"A match shows the item exists in the Hardcore item mapping. It does not show that the item is actively traded or currently has a price.","source":{"endpoint":"mapping","retrieved_at_unix_seconds":1700000000,"source_url":"https://example.invalid/mapping","world_type":"hardcore"},"total_matches":0,"truncated":false}"#;
+        let padded = format!("{}cannonball{}", " ".repeat(60), " ".repeat(60));
+        let market = FakeMarket::with_mapping(Ok(sample_mapping()));
+
+        assert_calls(
+            &market,
+            "item_search",
+            1,
+            &[
+                (json!({ "name": "cannonball" }), success(BOTH)),
+                (json!({ "name": "cannonball", "limit": 1 }), success(FIRST)),
+                (json!({ "item_id": 3 }), success(BY_ID)),
+                (json!({ "name": "zzzz" }), success(EMPTY)),
+                // An explicit null is an omitted argument.
+                (
+                    json!({ "item_id": null, "name": "cannonball", "limit": null }),
+                    success(BOTH),
+                ),
+                (json!({ "item_id": 3, "name": null }), success(BY_ID)),
+                // The length limit applies after trimming.
+                (json!({ "name": padded }), success(BOTH)),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn semantic_errors_keep_their_text_and_make_no_request() {
+        const EITHER: &str = "provide either `item_id` or `name`";
+        const ONE: &str = "provide only one of `item_id` and `name`";
+        const SHORT: &str = "`name` must be at least 2 characters after trimming";
+        const LIMIT: &str = "`limit` must be between 1 and 25";
+        let market = FakeMarket::with_mapping(Ok(sample_mapping()));
+
+        assert_calls(
+            &market,
+            "item_search",
+            0,
+            &[
+                (json!({}), tool_error(EITHER)),
+                (json!({ "item_id": null, "name": null }), tool_error(EITHER)),
+                (json!({ "item_id": 1, "name": "ab" }), tool_error(ONE)),
+                (json!({ "item_id": 1, "name": "" }), tool_error(ONE)),
+                (json!({ "name": " x " }), tool_error(SHORT)),
+                (
+                    json!({ "name": "x".repeat(101) }),
+                    tool_error("`name` must be at most 100 characters"),
+                ),
+                (json!({ "name": "ab", "limit": 0 }), tool_error(LIMIT)),
+                (json!({ "name": "ab", "limit": 26 }), tool_error(LIMIT)),
+                (
+                    json!({ "item_id": 1, "limit": u32::MAX }),
+                    tool_error(LIMIT),
+                ),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn failures_after_one_request_keep_their_text() {
+        let endpoint = Endpoint::Mapping;
+        let failures = [
+            (
+                MarketDataError::Http {
+                    endpoint,
+                    status: 429,
+                },
+                "Hardcore mapping endpoint returned HTTP 429",
+            ),
+            (
+                MarketDataError::Transport {
+                    endpoint,
+                    kind: TransportKind::Timeout,
+                },
+                "request to Hardcore mapping endpoint failed: timeout",
+            ),
+        ];
+        for (failure, message) in failures {
+            let market = FakeMarket::with_mapping(Err(failure));
+            assert_calls(
+                &market,
+                "item_search",
+                1,
+                &[(json!({ "name": "cannonball" }), tool_error(message))],
+            )
+            .await;
+        }
+
+        let market = FakeMarket::with_mapping(Ok(observed(vec![item(2, &"x".repeat(257))])));
+        assert_calls(
+            &market,
+            "item_search",
+            1,
+            &[(
+                json!({ "item_id": 2 }),
+                tool_error("An item name selected by item_search exceeds 256 UTF-8 bytes"),
+            )],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn malformed_arguments_are_rejected_without_a_request() {
+        assert_malformed(
+            "item_search",
+            &[
+                Some(json!({ "name": "ab", "extra": 1 })),
+                Some(json!({ "name": 5 })),
+                Some(json!({ "name": ["ab"] })),
+                Some(json!({ "item_id": "2" })),
+                Some(json!({ "item_id": -1 })),
+                Some(json!({ "item_id": 2.0 })),
+                Some(json!({ "item_id": 1_u64 << 32 })),
+                Some(json!({ "name": "ab", "limit": "1" })),
+                Some(json!({ "name": "ab", "limit": -1 })),
+                Some(json!({ "name": "ab", "limit": 1.5 })),
+                Some(json!({ "name": "ab", "limit": 1_u64 << 32 })),
+            ],
+        )
+        .await;
     }
 }
