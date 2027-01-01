@@ -7,18 +7,21 @@
 //! a gap report or requests a missing page in that queue.
 //! The stdio service separately records local usage metrics by default.
 //!
-//! Each tool family lives in its own submodule, and [`OsrsMcpServer::new`]
-//! assembles the server. Registration is mixed while tools move to the shared
-//! [`mcp_tool_contract`]:
+//! Each tool family lives in its own submodule. [`OsrsMcpServer::new`] takes
+//! every local source as one [`ServerSources`] and builds the server once: no
+//! route is added, removed or replaced afterwards. Registration is mixed while
+//! tools move to the shared [`mcp_tool_contract`]:
 //!
 //! - `calculate_profit`, `item_search` and `item_prices` implement `McpTool`,
 //!   and their routes are inserted with a check for duplicate names. The two
 //!   market tools share one market source.
-//! - Every other family has its own `rmcp` macro router, combined with `+`. A
-//!   tool that writes is not in that list: [`OsrsMcpServer::with_wiki_source`]
-//!   and [`OsrsMcpServer::with_gap_source`] add theirs only when the source
-//!   allows it.
+//! - Every other family has its own `rmcp` macro router. Those that only read
+//!   are combined with `+`.
+//! - A tool that writes is offered only if the sources allow it. That is
+//!   decided once, in `availability`, and its macro route is inserted with the
+//!   same duplicate check.
 
+mod availability;
 mod character;
 mod combat_achievements;
 mod containers;
@@ -32,6 +35,7 @@ mod prices;
 mod profit;
 mod provenance;
 mod quests;
+mod sources;
 #[cfg(test)]
 mod test_support;
 mod usage;
@@ -57,6 +61,7 @@ use crate::gaps::GapReportSource;
 use crate::market::{ClientConfig, ConfigError, HardcoreClient};
 use crate::runelite::{DataSyncSource, LocalExportSource};
 use crate::wiki::LocalWikiSource;
+use availability::WriteTools;
 use market::ItemSearch;
 use market_data::MarketData;
 use prices::ItemPrices;
@@ -80,6 +85,7 @@ pub use export_output::{
 };
 pub use gap_report::{GapFailure, GapFailureStatus, GapKindInput, GapOk, GapReported};
 pub use quests::{QuestCounts, QuestOutput, QuestStateOutput, QuestStatus, QuestWarningOutput};
+pub use sources::ServerSources;
 pub use wiki::{
     ChunkKindOutput, CitationOutput, ExcerptsOutput, LicenceOutput, LossOutput, WikiFailure,
     WikiFailureStatus, WikiHitOutput, WikiMatchMode, WikiOk, WikiSearch, WikiSourceOutput,
@@ -139,6 +145,20 @@ where
     Ok(())
 }
 
+/// [`insert_route`] for every route of a macro router.
+fn insert_routes<S>(
+    router: &mut ToolRouter<S>,
+    added: ToolRouter<S>,
+) -> Result<(), ConstructionError>
+where
+    S: Send + Sync + 'static,
+{
+    added
+        .map
+        .into_values()
+        .try_for_each(|route| insert_route(router, route))
+}
+
 /// The OSRS MCP server.
 #[derive(Debug, Clone)]
 pub struct OsrsMcpServer {
@@ -150,25 +170,49 @@ pub struct OsrsMcpServer {
 }
 
 impl OsrsMcpServer {
-    /// Creates a server with all tools registered, reading Hardcore market data
-    /// from the live prices API and with no `RuneLite` export directory
-    /// configured; see [`with_export_source`](Self::with_export_source).
-    /// Construction performs no network request.
+    /// Creates a server that reads and writes what `sources` configures, and
+    /// reads Hardcore market data from the live prices API. The tools that
+    /// write are decided here and do not change afterwards. Construction
+    /// performs no network request and opens no local file.
     ///
     /// # Errors
     ///
     /// Returns [`ConstructionError`] if the market client cannot be built or a
     /// tool cannot be registered.
-    pub fn new() -> Result<Self, ConstructionError> {
+    pub fn new(sources: ServerSources) -> Result<Self, ConstructionError> {
         let client = HardcoreClient::new(ClientConfig::default())?;
-        Self::with_market(Arc::new(client))
+        Self::with_market(Arc::new(client), sources)
     }
 
     /// Creates a server that reads market data from `market`. The production
     /// path is [`new`](Self::new); this exists so the market source can be
     /// injected at the service boundary.
-    fn with_market(market: Arc<dyn MarketData>) -> Result<Self, ConstructionError> {
-        let mut tool_router = Self::info_router()
+    fn with_market(
+        market: Arc<dyn MarketData>,
+        sources: ServerSources,
+    ) -> Result<Self, ConstructionError> {
+        let mut tool_router = Self::macro_read_routes();
+        Self::insert_endpoints(&mut tool_router, market)?;
+        Self::insert_write_tools(&mut tool_router, WriteTools::allowed_by(&sources))?;
+        let ServerSources {
+            export,
+            data_sync,
+            wiki,
+            gaps,
+        } = sources;
+        Ok(Self {
+            tool_router,
+            export_source: export,
+            data_sync_source: data_sync,
+            wiki_source: wiki,
+            gap_source: gaps,
+        })
+    }
+
+    /// The macro routers of the tools that only read and have not moved to the
+    /// contract.
+    fn macro_read_routes() -> ToolRouter<Self> {
+        Self::info_router()
             + Self::character_router()
             + Self::containers_router()
             + Self::quests_router()
@@ -176,56 +220,34 @@ impl OsrsMcpServer {
             + Self::diaries_router()
             + Self::wiki_router()
             + Self::wiki_page_router()
-            + Self::wiki_requests_router();
-        insert_route(&mut tool_router, into_route(CalculateProfit)?)?;
+            + Self::wiki_requests_router()
+    }
+
+    /// The tools that implement the contract.
+    fn insert_endpoints(
+        router: &mut ToolRouter<Self>,
+        market: Arc<dyn MarketData>,
+    ) -> Result<(), ConstructionError> {
+        insert_route(router, into_route(CalculateProfit)?)?;
         let item_search = ItemSearch {
             market: Arc::clone(&market),
         };
-        insert_route(&mut tool_router, into_route(item_search)?)?;
-        insert_route(&mut tool_router, into_route(ItemPrices { market })?)?;
-        Ok(Self {
-            tool_router,
-            export_source: LocalExportSource::unconfigured(),
-            data_sync_source: DataSyncSource::unconfigured(),
-            wiki_source: LocalWikiSource::unconfigured(),
-            gap_source: GapReportSource::unconfigured(),
-        })
+        insert_route(router, into_route(item_search)?)?;
+        insert_route(router, into_route(ItemPrices { market })?)
     }
 
-    /// Sets where account tools read the local `RuneLite` export from.
-    #[must_use]
-    pub fn with_export_source(mut self, source: LocalExportSource) -> Self {
-        self.export_source = source;
-        self
-    }
-
-    /// Sets where account tools read OSRS Data Sync's `progress.json` from.
-    #[must_use]
-    pub fn with_data_sync_source(mut self, source: DataSyncSource) -> Self {
-        self.data_sync_source = source;
-        self
-    }
-
-    /// Registers `request_wiki_pages` only when the source has both paths
-    /// configured and permits queue writes.
-    #[must_use]
-    pub fn with_wiki_source(mut self, source: LocalWikiSource) -> Self {
-        self.tool_router.remove_route(wiki_request_pages::TOOL_NAME);
-        if source.can_add_requests() {
-            self.tool_router.merge(Self::wiki_request_pages_router());
+    /// The tools that write, as far as `allowed` offers them.
+    fn insert_write_tools(
+        router: &mut ToolRouter<Self>,
+        allowed: WriteTools,
+    ) -> Result<(), ConstructionError> {
+        if allowed.request_wiki_pages {
+            insert_routes(router, Self::wiki_request_pages_router())?;
         }
-        self.wiki_source = source;
-        self.refresh_gap_route();
-        self
-    }
-
-    /// Set the gap report destination and opt-out. A writable Wiki queue
-    /// also qualifies as a destination for missing-page reports.
-    #[must_use]
-    pub fn with_gap_source(mut self, source: GapReportSource) -> Self {
-        self.gap_source = source;
-        self.refresh_gap_route();
-        self
+        if let Some(kinds) = allowed.report_gap {
+            insert_routes(router, Self::gap_report_router_for(kinds))?;
+        }
+        Ok(())
     }
 
     /// Names of the registered tools that change local data, sorted. Read from
@@ -292,12 +314,8 @@ impl ServerHandler for OsrsMcpServer {
 /// Returns an error if the server cannot be configured, the MCP handshake fails or
 /// the connection ends abnormally.
 pub async fn serve_stdio() -> Result<(), ServeError> {
-    let server = OsrsMcpServer::new()
-        .map_err(|error| ServeError::Configuration(Box::new(error)))?
-        .with_export_source(LocalExportSource::from_env())
-        .with_data_sync_source(DataSyncSource::from_env())
-        .with_wiki_source(LocalWikiSource::from_env())
-        .with_gap_source(GapReportSource::from_env());
+    let server = OsrsMcpServer::new(ServerSources::from_env())
+        .map_err(|error| ServeError::Configuration(Box::new(error)))?;
     usage::serve_stdio(server).await
 }
 
@@ -342,30 +360,11 @@ where
 mod tests {
     use std::error::Error;
 
+    use super::availability::ReportKinds;
     use super::*;
 
     fn cause() -> Cause {
         Box::new(std::io::Error::other("pipe closed"))
-    }
-
-    #[test]
-    fn changing_the_wiki_source_refreshes_the_gap_route_and_respects_opt_out() {
-        use crate::gaps::GapReportSetting;
-        use crate::wiki::QueueWriteSetting;
-        let wiki = LocalWikiSource::new("wiki.sqlite".into())
-            .with_queue("queue.sqlite".into())
-            .with_queue_writes(QueueWriteSetting::On);
-        let server = OsrsMcpServer::new()
-            .unwrap()
-            .with_gap_source(GapReportSource::unconfigured())
-            .with_wiki_source(wiki.clone());
-        assert!(server.tool_router.has_route(gap_report::TOOL_NAME));
-        let server = server.with_wiki_source(LocalWikiSource::unconfigured());
-        assert!(!server.tool_router.has_route(gap_report::TOOL_NAME));
-        let server = server
-            .with_gap_source(GapReportSource::unconfigured().with_writes(GapReportSetting::Off))
-            .with_wiki_source(wiki);
-        assert!(!server.tool_router.has_route(gap_report::TOOL_NAME));
     }
 
     #[test]
@@ -384,6 +383,32 @@ mod tests {
         let kept = router.get("calculate_profit").unwrap();
         assert_eq!(kept.description.as_deref(), Some("the original"));
         assert_eq!(router.list_all().len(), 1);
+    }
+
+    #[test]
+    fn a_write_tool_whose_name_is_taken_is_rejected() {
+        let only_page_requests = WriteTools {
+            request_wiki_pages: true,
+            report_gap: None,
+        };
+        let only_gap_reports = WriteTools {
+            request_wiki_pages: false,
+            report_gap: Some(ReportKinds::Both),
+        };
+        for (allowed, tool) in [
+            (only_page_requests, wiki_request_pages::TOOL_NAME),
+            (only_gap_reports, gap_report::TOOL_NAME),
+        ] {
+            let mut router = ToolRouter::new();
+            OsrsMcpServer::insert_write_tools(&mut router, allowed).unwrap();
+
+            let error = OsrsMcpServer::insert_write_tools(&mut router, allowed).unwrap_err();
+
+            assert!(
+                matches!(&error, ConstructionError::DuplicateTool(name) if name == tool),
+                "{error:?}"
+            );
+        }
     }
 
     #[test]

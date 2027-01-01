@@ -12,7 +12,7 @@
 
 use std::fs;
 
-use osrs_mcp::mcp::OsrsMcpServer;
+use osrs_mcp::mcp::{OsrsMcpServer, ServerSources};
 use osrs_mcp::runelite::LocalExportSource;
 use rmcp::{
     ServiceExt,
@@ -30,9 +30,12 @@ pub(crate) type Client = RunningService<RoleClient, ()>;
 pub(crate) async fn connect(source: LocalExportSource) -> (Client, JoinHandle<()>) {
     let (client_io, server_io) = tokio::io::duplex(65536);
     let server = tokio::spawn(async move {
-        OsrsMcpServer::new()
+        let sources = ServerSources {
+            export: source,
+            ..ServerSources::default()
+        };
+        OsrsMcpServer::new(sources)
             .expect("server should be configured")
-            .with_export_source(source)
             .serve(server_io)
             .await
             .expect("server should initialise")

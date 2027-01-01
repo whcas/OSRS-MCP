@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use osrs_mcp::gaps::commands::{ListRequest, list};
 use osrs_mcp::gaps::{GapReport, GapReportSetting, GapReportSource, StoredGap};
-use osrs_mcp::mcp::OsrsMcpServer;
+use osrs_mcp::mcp::{OsrsMcpServer, ServerSources};
 use osrs_mcp::wiki::commands::{ImportRequest, import};
 use osrs_mcp::wiki::queue_commands::{QueueTarget, ReadRequest, export_titles};
 use osrs_mcp::wiki::{LocalWikiSource, QueueWriteSetting};
@@ -160,10 +160,13 @@ impl Fixture {
 async fn connect(gaps: GapReportSource, wiki: LocalWikiSource) -> (Client, JoinHandle<()>) {
     let (client_io, server_io) = tokio::io::duplex(65536);
     let server = tokio::spawn(async move {
-        OsrsMcpServer::new()
+        let sources = ServerSources {
+            wiki,
+            gaps,
+            ..ServerSources::default()
+        };
+        OsrsMcpServer::new(sources)
             .expect("server should be configured")
-            .with_wiki_source(wiki)
-            .with_gap_source(gaps)
             .serve(server_io)
             .await
             .expect("server should initialise")

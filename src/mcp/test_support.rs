@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use tokio::io::DuplexStream;
 use tokio::sync::watch;
 
-use super::OsrsMcpServer;
 use super::market_data::{MarketData, MarketFuture};
+use super::{OsrsMcpServer, ServerSources};
 use crate::domain::{ItemId, UnixSeconds};
 use crate::market::{
     Endpoint, ItemInfo, LatestPrices, MarketDataError, Observed, Provenance, WorldType,
@@ -115,7 +115,8 @@ impl MarketData for FakeMarket {
 /// Starts a server reading from `market`, returning the client's end.
 fn serve(market: &Arc<FakeMarket>) -> DuplexStream {
     let (client_io, server_io) = tokio::io::duplex(16 * 1024);
-    let server = OsrsMcpServer::with_market(market.clone()).expect("server should be configured");
+    let server = OsrsMcpServer::with_market(market.clone(), ServerSources::default())
+        .expect("server should be configured");
     let mut misused = market.misused.subscribe();
     tokio::spawn(async move {
         if let Ok(running) = server.serve(server_io).await {

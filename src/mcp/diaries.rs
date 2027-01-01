@@ -625,6 +625,7 @@ fn data_sync_warning_output(
 mod tests {
     use super::super::export_output::{data_sync_failure_for, failure_for};
     use super::*;
+    use crate::mcp::ServerSources;
     use crate::runelite::{ExportReadError, parse_data_sync_diaries, parse_diary_export};
 
     fn ts(text: &str) -> Timestamp {
@@ -1047,14 +1048,17 @@ mod tests {
 
     #[test]
     fn data_sync_is_the_default_source_only_when_it_is_configured() {
-        let server = OsrsMcpServer::new().unwrap();
+        let server = OsrsMcpServer::new(ServerSources::default()).unwrap();
         assert_eq!(
             server.default_diary_source(),
             DiarySourceOutput::CharacterExporter
         );
 
-        let server =
-            server.with_data_sync_source(DataSyncSource::new(std::path::PathBuf::from("unused")));
+        let server = OsrsMcpServer::new(ServerSources {
+            data_sync: DataSyncSource::new(std::path::PathBuf::from("unused")),
+            ..ServerSources::default()
+        })
+        .unwrap();
 
         assert_eq!(
             server.default_diary_source(),

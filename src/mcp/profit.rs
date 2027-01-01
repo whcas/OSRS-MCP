@@ -328,7 +328,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::mcp::OsrsMcpServer;
+    use crate::mcp::{OsrsMcpServer, ServerSources};
 
     fn input(buy: u64, sell: u64, quantity: u64, fees: FeesInput) -> CalculateProfitInput {
         CalculateProfitInput {
@@ -636,7 +636,8 @@ mod tests {
 
     async fn connect() -> RunningService<RoleClient, ()> {
         let (client_io, server_io) = tokio::io::duplex(16 * 1024);
-        let server = OsrsMcpServer::new().expect("server should be configured");
+        let server =
+            OsrsMcpServer::new(ServerSources::default()).expect("server should be configured");
         tokio::spawn(async move {
             if let Ok(running) = server.serve(server_io).await {
                 let _ = running.waiting().await;

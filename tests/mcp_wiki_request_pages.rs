@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use osrs_mcp::mcp::OsrsMcpServer;
+use osrs_mcp::mcp::{OsrsMcpServer, ServerSources};
 use osrs_mcp::wiki::commands::{ImportRequest, import};
 use osrs_mcp::wiki::queue_commands::{
     DismissRequest, QueueTarget, ReadRequest, dismiss, export_titles, list,
@@ -124,9 +124,12 @@ impl Fixture {
 async fn connect(source: LocalWikiSource) -> (Client, JoinHandle<()>) {
     let (client_io, server_io) = tokio::io::duplex(65536);
     let server = tokio::spawn(async move {
-        OsrsMcpServer::new()
+        let sources = ServerSources {
+            wiki: source,
+            ..ServerSources::default()
+        };
+        OsrsMcpServer::new(sources)
             .expect("server should be configured")
-            .with_wiki_source(source)
             .serve(server_io)
             .await
             .expect("server should initialise")
