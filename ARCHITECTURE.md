@@ -13,7 +13,7 @@ plan; ordinary work still targets `main`.
 depends on the public rmcp SDK and serialization types, not on application code,
 domain services or persistence. Its tests use the SDK client.
 
-Tool registration is mixed while the migration is in progress. Ten tools are
+Tool registration is mixed while the migration is in progress. Fourteen tools are
 endpoint types that implement the contract and do not depend on the server:
 
 - `calculate_profit` ([`src/mcp/profit.rs`](src/mcp/profit.rs)), which has no
@@ -32,6 +32,12 @@ endpoint types that implement the contract and do not depend on the server:
   `diary_status` ([`diaries.rs`](src/mcp/diaries.rs)) holds both. Reading off
   the async threads and the typed read failures are shared in
   [`export_output.rs`](src/mcp/export_output.rs).
+- The Wiki read tools, each holding only the local Wiki source: `wiki_status`
+  and `wiki_search` ([`wiki.rs`](src/mcp/wiki.rs)), `wiki_page`
+  ([`wiki_page.rs`](src/mcp/wiki_page.rs)) and `wiki_requests`
+  ([`wiki_requests.rs`](src/mcp/wiki_requests.rs)). `wiki_search` and
+  `wiki_page` are also told at construction whether their `report_gap` hint
+  applies.
 
 The [MCP server](src/mcp/mod.rs) constructs each endpoint, turns it into a route
 and rejects a duplicate name before insertion. All other tools still use rmcp

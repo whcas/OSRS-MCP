@@ -12,12 +12,14 @@
 //! route is added, removed or replaced afterwards. Registration is mixed while
 //! tools move to the shared [`mcp_tool_contract`]:
 //!
-//! - `calculate_profit`, `item_search`, `item_prices` and the seven account
-//!   tools implement `McpTool`, and their routes are inserted with a check for
-//!   duplicate names. The two market tools share one market source. Each
-//!   account tool holds only the export or Data Sync source it reads.
-//! - Every other family has its own `rmcp` macro router. Those that only read
-//!   are combined with `+`.
+//! - `calculate_profit`, `item_search`, `item_prices`, the seven account tools
+//!   and the four Wiki read tools implement `McpTool`, and their routes are
+//!   inserted with a check for duplicate names. The two market tools share one
+//!   market source. Each account tool holds only the export or Data Sync source
+//!   it reads, and each Wiki tool the Wiki source. `wiki_search` and `wiki_page`
+//!   are also told whether their `report_gap` hint applies.
+//! - `server_info` and the tools that write still have their own `rmcp` macro
+//!   routers.
 //! - A tool that writes is offered only if the sources allow it. That is
 //!   decided once, in `availability`, and its macro route is inserted with the
 //!   same duplicate check.
@@ -62,7 +64,7 @@ use crate::gaps::GapReportSource;
 use crate::market::{ClientConfig, ConfigError, HardcoreClient};
 use crate::runelite::{DataSyncSource, LocalExportSource};
 use crate::wiki::LocalWikiSource;
-use availability::WriteTools;
+use availability::{ReportKinds, WriteTools};
 use character::CharacterSummaryTool;
 use combat_achievements::CombatAchievementsTool;
 use containers::{BankContentsTool, EquipmentContentsTool, InventoryContentsTool};
@@ -72,6 +74,9 @@ use market_data::MarketData;
 use prices::ItemPrices;
 use profit::CalculateProfit;
 use quests::QuestStatusTool;
+use wiki::{WikiSearchEndpoint, WikiStatusEndpoint};
+use wiki_page::WikiPageEndpoint;
+use wiki_requests::WikiRequestsEndpoint;
 
 pub use character::{CharacterSummary, SkillOutput, SummaryStatus, WarningOutput};
 pub use combat_achievements::{
@@ -197,7 +202,9 @@ impl OsrsMcpServer {
     ) -> Result<Self, ConstructionError> {
         let mut tool_router = Self::macro_read_routes();
         Self::insert_endpoints(&mut tool_router, market)?;
-        Self::insert_write_tools(&mut tool_router, WriteTools::allowed_by(&sources))?;
+        let write_tools = WriteTools::allowed_by(&sources);
+        Self::insert_wiki_read_tools(&mut tool_router, &sources.wiki, write_tools.report_gap)?;
+        Self::insert_write_tools(&mut tool_router, write_tools)?;
         let ServerSources {
             export,
             data_sync,
@@ -216,9 +223,6 @@ impl OsrsMcpServer {
     /// contract.
     fn macro_read_routes() -> ToolRouter<Self> {
         Self::info_router()
-            + Self::wiki_router()
-            + Self::wiki_page_router()
-            + Self::wiki_requests_router()
     }
 
     /// The tools that implement the contract.
@@ -266,6 +270,29 @@ impl OsrsMcpServer {
         };
         insert_route(router, into_route(diaries)?)?;
         insert_route(router, into_route(CombatAchievementsTool { data_sync })?)
+    }
+
+    /// The tools that read the Wiki database and request queue. `report_gap`
+    /// says what can be reported, which decides the hints two of them give.
+    fn insert_wiki_read_tools(
+        router: &mut ToolRouter<Self>,
+        wiki: &LocalWikiSource,
+        report_gap: Option<ReportKinds>,
+    ) -> Result<(), ConstructionError> {
+        let status = WikiStatusEndpoint { wiki: wiki.clone() };
+        insert_route(router, into_route(status)?)?;
+        let search = WikiSearchEndpoint {
+            wiki: wiki.clone(),
+            hint_retrieval_problems: report_gap.is_some_and(ReportKinds::reports),
+        };
+        insert_route(router, into_route(search)?)?;
+        let page = WikiPageEndpoint {
+            wiki: wiki.clone(),
+            hint_missing_pages: report_gap.is_some_and(ReportKinds::missing_pages),
+        };
+        insert_route(router, into_route(page)?)?;
+        let requests = WikiRequestsEndpoint { wiki: wiki.clone() };
+        insert_route(router, into_route(requests)?)
     }
 
     /// The tools that write, as far as `allowed` offers them.

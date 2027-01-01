@@ -376,44 +376,38 @@ impl OsrsMcpServer {
             site,
         })
     }
+}
 
-    /// `failure` with the hint to report the page, when this server can: the
-    /// failure says an exact title is not imported, `report_gap` is on, and
-    /// queue writes are on with a database and queue configured. Other
-    /// failures are returned as they are.
-    ///
-    /// The hint names the title that was looked up: the report re-checks it
-    /// and works out which page is missing, including when a redirect leads
-    /// to a section of it.
-    pub(super) fn with_missing_page_hint(&self, failure: WikiFailure) -> WikiFailure {
-        let hintable = matches!(
-            failure.status,
-            WikiFailureStatus::PageNotImported | WikiFailureStatus::RedirectTargetNotImported
-        );
-        let can_report =
-            self.tool_router.has_route(TOOL_NAME) && self.wiki_source.can_add_requests();
-        if !(hintable && can_report) {
-            return failure;
-        }
-        failure.with_hint(
-            "If the answer had to come from another source, you can record this once with \
-             report_gap kind missing_page, page set to the title you asked for, the \
-             same site if you gave one, and task saying why the page is \
-             wanted. It is re-checked here before it is queued. Do not report it again in this \
-             task, and keep answering either way.",
-        )
+/// `failure` with the hint to report the page, if `can_report` says this
+/// server can record a missing page and the failure says an exact title is not
+/// imported. Other failures are returned as they are.
+///
+/// The hint names the title that was looked up: the report re-checks it and
+/// works out which page is missing, including when a redirect leads to a
+/// section of it.
+pub(super) fn with_missing_page_hint(failure: WikiFailure, can_report: bool) -> WikiFailure {
+    let hintable = matches!(
+        failure.status,
+        WikiFailureStatus::PageNotImported | WikiFailureStatus::RedirectTargetNotImported
+    );
+    if !(hintable && can_report) {
+        return failure;
     }
+    failure.with_hint(
+        "If the answer had to come from another source, you can record this once with \
+         report_gap kind missing_page, page set to the title you asked for, the \
+         same site if you gave one, and task saying why the page is \
+         wanted. It is re-checked here before it is queued. Do not report it again in this \
+         task, and keep answering either way.",
+    )
+}
 
-    /// Adds the retrieval-problem reminder to a search result, if a report
-    /// could be recorded. It is on every result, not only empty ones: the
-    /// server cannot tell whether hits answer the question.
-    pub(super) fn with_retrieval_hint(&self, mut search: WikiSearch) -> WikiSearch {
-        search.hint = self
-            .gap_source
-            .writable_reports()
-            .map(|_| RETRIEVAL_HINT.to_owned());
-        search
-    }
+/// Adds the retrieval-problem reminder to a search result if `can_report` says
+/// one could be recorded. It is on every result, not only empty ones: the
+/// server cannot tell whether hits answer the question.
+pub(super) fn with_retrieval_hint(mut search: WikiSearch, can_report: bool) -> WikiSearch {
+    search.hint = can_report.then(|| RETRIEVAL_HINT.to_owned());
+    search
 }
 
 /// What a `missing_page` call asks for, after its arguments are checked.
