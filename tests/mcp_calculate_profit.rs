@@ -3,82 +3,30 @@
 //! accepts. A change here is a change to the public wire behaviour.
 
 use osrs_mcp::mcp::OsrsMcpServer;
-use rmcp::{
-    ClientLifecycleMode, ClientServiceExt, ServiceExt,
-    model::{CallToolRequestParams, ProtocolVersion},
-    service::{RoleClient, RunningService},
-};
+use rmcp::model::ProtocolVersion;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
-type Client = RunningService<RoleClient, ()>;
+#[path = "common/wire.rs"]
+mod wire;
 
-const VERSIONS: [ProtocolVersion; 2] =
-    [ProtocolVersion::V_2025_11_25, ProtocolVersion::V_2026_07_28];
+use wire::{Client, VERSIONS, negotiated, tool_error};
 
 const NOTE: &str = "Arithmetic on the prices you supplied. It does not predict fills, \
     realised profit, fill rate or GP/hour. fees_gp, net_profit_gp and roi_basis_points are null \
     when the fee policy is unknown; roi_basis_points is also null when the acquisition cost is zero.";
 
 async fn connect(version: &ProtocolVersion) -> (Client, JoinHandle<()>) {
-    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
-    let server = tokio::spawn(async move {
-        OsrsMcpServer::new()
-            .expect("server should be configured")
-            .serve(server_io)
-            .await
-            .expect("server should initialise")
-            .waiting()
-            .await
-            .expect("server should shut down cleanly");
-    });
-    let lifecycle = if *version == ProtocolVersion::V_2026_07_28 {
-        ClientLifecycleMode::Discover {
-            preferred_versions: vec![version.clone()],
-        }
-    } else {
-        ClientLifecycleMode::Initialize
-    };
-    let client =
-        ().serve_with_lifecycle(client_io, lifecycle)
-            .await
-            .expect("client should initialise");
-    let negotiated = &client.peer_info().expect("server info").protocol_version;
-    assert_eq!(negotiated, version);
-    (client, server)
+    let server = OsrsMcpServer::new().expect("server should be configured");
+    wire::connect(server, version).await
 }
 
-/// The whole result as the client received it. `None` omits the arguments.
 async fn call(client: &Client, arguments: Option<&Value>) -> Value {
-    let mut request = CallToolRequestParams::new("calculate_profit");
-    if let Some(arguments) = arguments {
-        request = request.with_arguments(arguments.as_object().expect("object").clone());
-    }
-    let result = client.call_tool(request).await.expect("a tool result");
-    serde_json::to_value(result).expect("result serialises")
+    wire::wire_result(client, "calculate_profit", arguments).await
 }
 
-/// Adds what the newer lifecycle puts on every result.
-fn negotiated(mut result: Value, version: &ProtocolVersion) -> Value {
-    if *version == ProtocolVersion::V_2026_07_28 {
-        result["resultType"] = json!("complete");
-    }
-    result
-}
-
-/// A successful result whose text fallback is exactly `text`.
 fn success(text: &str) -> Value {
-    let text = text.replace("{note}", NOTE);
-    let structured: Value = serde_json::from_str(&text).expect("expected text is JSON");
-    json!({
-        "content": [{ "type": "text", "text": text }],
-        "structuredContent": structured,
-        "isError": false,
-    })
-}
-
-fn tool_error(message: &str) -> Value {
-    json!({ "content": [{ "type": "text", "text": message }], "isError": true })
+    wire::success(&text.replace("{note}", NOTE))
 }
 
 fn trade(buy: u64, sell: u64, quantity: u64) -> Value {
@@ -102,18 +50,14 @@ const NO_FEE_TRADE: &str = r#"{"acquisition_cost_gp":1000,"fees":{"kind":"none"}
 
 #[tokio::test]
 async fn discovery_entry_is_unchanged() {
-    let expected: Value =
-        serde_json::from_str(include_str!("fixtures/calculate_profit/tool.json")).unwrap();
-
     for version in VERSIONS {
         let (client, server) = connect(&version).await;
-        let tools = client.list_all_tools().await.expect("tools/list");
-        let tool = tools
-            .iter()
-            .find(|tool| tool.name == "calculate_profit")
-            .expect("calculate_profit is registered");
-
-        assert_eq!(serde_json::to_value(tool).unwrap(), expected, "{version:?}");
+        wire::assert_discovery_entry(
+            &client,
+            "calculate_profit",
+            include_str!("fixtures/calculate_profit/tool.json"),
+        )
+        .await;
         drop(client);
         server.await.unwrap();
     }
@@ -306,16 +250,7 @@ async fn malformed_arguments_are_rejected_as_one_text_tool_error() {
 
     for version in VERSIONS {
         let (client, server) = connect(&version).await;
-        for arguments in &cases {
-            let result = call(&client, arguments.as_ref()).await;
-            let context = format!("{version:?} {arguments:?}: {result}");
-
-            assert_eq!(result["isError"], true, "{context}");
-            assert_eq!(result.get("structuredContent"), None, "{context}");
-            let blocks = result["content"].as_array().expect("content");
-            assert_eq!(blocks.len(), 1, "{context}");
-            assert_eq!(blocks[0]["type"], "text", "{context}");
-        }
+        wire::assert_malformed(&client, "calculate_profit", &cases).await;
         drop(client);
         server.await.unwrap();
     }
