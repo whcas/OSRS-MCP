@@ -5,10 +5,7 @@
 
 use jiff::Timestamp;
 use mcp_tool_contract::ToolFailure;
-use rmcp::{
-    model::{ErrorData, JsonObject},
-    schemars::JsonSchema,
-};
+use rmcp::{model::ErrorData, schemars::JsonSchema};
 use serde::Serialize;
 
 use crate::runelite::{DataSyncSource, ExportReadError, ExportedAt, LocalExportSource};
@@ -246,12 +243,6 @@ where
 /// result.
 pub(super) fn invalid_value(message: String) -> ToolFailure<ExportFailure> {
     ToolFailure::Protocol(ErrorData::invalid_params(message, None))
-}
-
-/// Removes the `$schema` key that [`NoArgs`](mcp_tool_contract::NoArgs) adds:
-/// the argumentless tools publish their input schema without one.
-pub(super) fn omit_schema_dialect(schema: &mut JsonObject) {
-    schema.remove("$schema");
 }
 
 /// A validated window onto a list of results: how many to skip, then how many

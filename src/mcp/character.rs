@@ -13,16 +13,12 @@
 //! activity is inferred.
 
 use jiff::Timestamp;
-use mcp_tool_contract::{McpTool, NoArgs, RegistrationError, ToolFailure, ToolMetadata};
-use rmcp::{
-    model::{JsonObject, ToolAnnotations},
-    schemars::JsonSchema,
-};
+use mcp_tool_contract::{McpTool, NoArgs, ToolFailure, ToolMetadata};
+use rmcp::{model::ToolAnnotations, schemars::JsonSchema};
 use serde::Serialize;
 
 use super::export_output::{
-    ExportFailure, ExportedAtOutput, ObservationTime, bounded, bounded_name, omit_schema_dialect,
-    read_export,
+    ExportFailure, ExportedAtOutput, ObservationTime, bounded, bounded_name, read_export,
 };
 use crate::runelite::{
     CHARACTER_FILE_NAME, CharacterExport, LocalExportSource, Skill, SkillRecord, Warning,
@@ -151,11 +147,6 @@ impl McpTool for CharacterSummaryTool {
                 .idempotent(true)
                 .open_world(false),
         )
-    }
-
-    fn refine_input_schema(&self, schema: &mut JsonObject) -> Result<(), RegistrationError> {
-        omit_schema_dialect(schema);
-        Ok(())
     }
 
     async fn execute(

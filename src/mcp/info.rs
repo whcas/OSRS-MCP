@@ -6,15 +6,14 @@
 use std::collections::BTreeMap;
 use std::future::ready;
 
-use mcp_tool_contract::{McpTool, NoArgs, RegistrationError, ToolFailure, ToolMetadata};
+use mcp_tool_contract::{McpTool, NoArgs, ToolFailure, ToolMetadata};
 use rmcp::{
-    model::{ErrorData, JsonObject, ServerCapabilities, ToolAnnotations},
+    model::{ErrorData, ServerCapabilities, ToolAnnotations},
     schemars::JsonSchema,
     serde_json,
 };
 use serde::Serialize;
 
-use super::export_output::omit_schema_dialect;
 use super::server_capabilities;
 use crate::build_info;
 
@@ -68,11 +67,6 @@ impl McpTool for ServerInfo {
                 .idempotent(true)
                 .open_world(false),
         )
-    }
-
-    fn refine_input_schema(&self, schema: &mut JsonObject) -> Result<(), RegistrationError> {
-        omit_schema_dialect(schema);
-        Ok(())
     }
 
     fn execute(
