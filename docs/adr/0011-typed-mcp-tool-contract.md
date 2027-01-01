@@ -41,10 +41,11 @@ type. A configured refinement must otherwise maintain valid, truthful schema
 semantics and be verified by endpoint tests. No general runtime JSON Schema
 validator is added.
 
-Stage 3 leaves existing production endpoints and router untouched. The root
-package is the default workspace member for existing commands; check scripts
-explicitly cover the workspace, inheriting the current lint baseline. One
-lockfile and existing dependency versions are retained.
+Stage 3 left the existing production endpoints and router untouched; stage 4
+moved all 17 tools onto the contract, with one registration path in the server.
+The root package is the default workspace member for existing commands; check
+scripts explicitly cover the workspace, inheriting the current lint baseline.
+One lockfile and existing dependency versions are retained.
 
 ## Alternatives considered
 
@@ -70,8 +71,8 @@ Shared conversion preserves consistent success/failure classification, but
 the concrete schema and semantic guarantees still need endpoint-owned tests.
 Configuration-dependent visibility and validation remain distinct. Changing
 this library requires checking all consumers after endpoint migration.
-Future server-info/gap tools may need a narrow read-only registry query;
-do not introduce that dependency until its contract is needed.
+`server_info` and `report_gap` needed no registry query: the server supplies the
+facts they use when it constructs them.
 
 ## Verification and revisit criteria
 

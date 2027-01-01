@@ -205,6 +205,12 @@ queue, is reported as a `request_refused` failure that names the rule and not
 the text, and the whole call records nothing. An invalid reason can still leave
 a new, empty queue file behind, as with the command line.
 
+A value outside this tool's bounds (the number of titles, or the length of a
+title, reason or `site`) is a protocol error naming the bound. Arguments that do
+not match the schema, such as an unknown field, a missing `reason` or a
+`priority` above 255, are a tool error with the fixed text
+`failed to deserialize parameters`. Neither writes anything.
+
 **What it does not do.** It never deletes or dismisses a request, never writes
 the Wiki database, never exports, fetches or imports a page and never contacts
 any site. A request is a note: a person still pastes the titles from
