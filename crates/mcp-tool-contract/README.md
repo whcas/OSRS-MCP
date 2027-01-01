@@ -72,8 +72,8 @@ categories, registration failure and legacy/current negotiated results.
 Shared assertions operate on public SDK calls. Each endpoint supplies a
 `ConformanceCase`; `check_registry` records a tool as covered only after its
 metadata and schema checks and at least one successful call, and fails if
-discovery lists a tool that was not covered. Stage 4 should supply cases for
-migrated tools in every registered configuration in the same way. The
-conformance helpers live in the local suite until actual cross-crate reuse
-warrants a dev-only testkit.
+discovery lists a tool that was not covered. The conformance helpers live in the
+local suite until actual cross-crate reuse warrants a dev-only testkit, expected
+with the first separate endpoint crate. Until then the application's own wire
+tests and exact tool lists cover its registered tools.
 See [ADR-0010](../../docs/adr/0010-public-contract-tests.md).

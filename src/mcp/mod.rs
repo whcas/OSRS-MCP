@@ -196,7 +196,7 @@ impl OsrsMcpServer {
             gaps,
         } = sources;
         let mut tool_router = ToolRouter::new();
-        Self::insert_endpoints(&mut tool_router, market)?;
+        Self::insert_profit_and_market_tools(&mut tool_router, market)?;
         Self::insert_account_tools(&mut tool_router, export, data_sync)?;
         Self::insert_wiki_read_tools(&mut tool_router, &wiki, write_tools.report_gap)?;
         // `report_gap` and `server_info` are told what is registered, so every
@@ -207,7 +207,7 @@ impl OsrsMcpServer {
     }
 
     /// `calculate_profit` and the market tools.
-    fn insert_endpoints(
+    fn insert_profit_and_market_tools(
         router: &mut ToolRouter<Self>,
         market: Arc<dyn MarketData>,
     ) -> Result<(), ConstructionError> {
