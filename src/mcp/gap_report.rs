@@ -14,14 +14,15 @@
 
 use jiff::Timestamp;
 use rmcp::{
-    handler::server::{tool::schema_for_output, wrapper::Parameters},
-    model::{CallToolResult, ContentBlock, ErrorData},
+    handler::server::{router::tool::ToolRouter, tool::schema_for_output, wrapper::Parameters},
+    model::{CallToolResult, ContentBlock, ErrorData, JsonObject},
     schemars::JsonSchema,
     serde_json, tool, tool_router,
 };
 use serde::{Deserialize, Serialize};
 
 use super::OsrsMcpServer;
+use super::availability::ReportKinds;
 use super::export_output::bounded_name_to;
 use super::wiki::{
     MAX_SITE_CHARS, MAX_TITLE_CHARS, WikiFailure, WikiFailureStatus, WikiSearch, WikiSourceOutput,
@@ -58,17 +59,36 @@ const RETRIEVAL_HINT: &str = "If a fallback confirms that an already-imported pa
 held the answer but search missed it, call report_gap with kind: \"retrieval_problem\" at most \
 once per task for that gap. Zero hits alone prove neither a retrieval problem nor a missing page.";
 
-fn report_description(reports: bool, pages: bool) -> String {
+fn report_description(kinds: ReportKinds) -> String {
     let mut text = String::from(
         "`report_gap` WRITES locally. Use only after falling back to another source, at most once per task for each gap. A search with no hits is not evidence of a gap. Keep each field to one short line without names, account details, item holdings, quoted chat or tool output. Nothing is sent anywhere or filed as an issue. Always keep answering the person.",
     );
-    if reports {
+    if kinds.reports() {
         text.push_str(" Record `missing_capability` (task, needed, optional tools) for something no tool could do, or `retrieval_problem` (query, page, optional section) when an imported page held the answer but search missed it. Repeats increment a count in the local report file.");
     }
-    if pages {
+    if kinds.missing_pages() {
         text.push_str(" Use `missing_page` (page, task, optional site) after `wiki_page` says an exact title is not imported. It re-checks the title and adds a confirmed miss to the local Wiki request queue like `request_wiki_pages`, without writing a report.");
     }
     text
+}
+
+/// Removes from the input schema the kinds that `kinds` has no destination for.
+fn publish_only(kinds: ReportKinds, schema: &mut JsonObject) {
+    let Some(published) = schema
+        .get_mut("$defs")
+        .and_then(|defs| defs.get_mut("GapKindInput"))
+        .and_then(|kind| kind.get_mut("oneOf"))
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    published.retain(|kind| {
+        if kind["const"] == "missing_page" {
+            kinds.missing_pages()
+        } else {
+            kinds.reports()
+        }
+    });
 }
 
 /// What kind of gap is being reported.
@@ -224,35 +244,17 @@ impl OsrsMcpServer {
 }
 
 impl OsrsMcpServer {
-    /// Both source builders can change the available report kinds.
-    pub(super) fn refresh_gap_route(&mut self) {
-        self.tool_router.remove_route(TOOL_NAME);
-        let reports = self.gap_source.writable_reports().is_some();
-        let pages =
-            self.gap_source.writes().allows_reports() && self.wiki_source.can_add_requests();
-        if !reports && !pages {
-            return;
-        }
+    /// The `report_gap` router, describing and publishing only `kinds`.
+    pub(super) fn gap_report_router_for(kinds: ReportKinds) -> ToolRouter<Self> {
         let mut router = Self::gap_report_router();
         if let Some(route) = router.map.get_mut(TOOL_NAME) {
-            route.attr.description = Some(report_description(reports, pages).into());
-            let schema = std::sync::Arc::make_mut(&mut route.attr.input_schema);
-            if let Some(kinds) = schema
-                .get_mut("$defs")
-                .and_then(|defs| defs.get_mut("GapKindInput"))
-                .and_then(|kind| kind.get_mut("oneOf"))
-                .and_then(serde_json::Value::as_array_mut)
-            {
-                kinds.retain(|kind| {
-                    if kind["const"] == "missing_page" {
-                        pages
-                    } else {
-                        reports
-                    }
-                });
-            }
+            route.attr.description = Some(report_description(kinds).into());
+            publish_only(
+                kinds,
+                std::sync::Arc::make_mut(&mut route.attr.input_schema),
+            );
         }
-        self.tool_router.merge(router);
+        router
     }
 
     /// Counts a missing-capability or retrieval-problem report in the report

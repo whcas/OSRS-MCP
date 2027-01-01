@@ -2,7 +2,7 @@
 //! lifecycles: its discovery entry, result text, errors and which arguments it
 //! accepts. A change here is a change to the public wire behaviour.
 
-use osrs_mcp::mcp::OsrsMcpServer;
+use osrs_mcp::mcp::{OsrsMcpServer, ServerSources};
 use rmcp::model::ProtocolVersion;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
@@ -17,7 +17,7 @@ const NOTE: &str = "Arithmetic on the prices you supplied. It does not predict f
     when the fee policy is unknown; roi_basis_points is also null when the acquisition cost is zero.";
 
 async fn connect(version: &ProtocolVersion) -> (Client, JoinHandle<()>) {
-    let server = OsrsMcpServer::new().expect("server should be configured");
+    let server = OsrsMcpServer::new(ServerSources::default()).expect("server should be configured");
     wire::connect(server, version).await
 }
 

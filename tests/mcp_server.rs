@@ -1,7 +1,7 @@
 //! In-process MCP protocol tests: a real rmcp client talks to the server over
 //! an in-memory duplex pipe. No process is spawned and no network is used.
 
-use osrs_mcp::mcp::OsrsMcpServer;
+use osrs_mcp::mcp::{OsrsMcpServer, ServerSources};
 use rmcp::{
     ServiceExt,
     model::{CallToolRequestParams, CallToolResult},
@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 async fn connect() -> (RunningService<RoleClient, ()>, JoinHandle<()>) {
     let (client_io, server_io) = tokio::io::duplex(8192);
     let server = tokio::spawn(async move {
-        OsrsMcpServer::new()
+        OsrsMcpServer::new(ServerSources::default())
             .expect("server should be configured")
             .serve(server_io)
             .await

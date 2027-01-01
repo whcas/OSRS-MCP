@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use osrs_mcp::mcp::OsrsMcpServer;
+use osrs_mcp::mcp::{OsrsMcpServer, ServerSources};
 use osrs_mcp::runelite::LocalExportSource;
 use osrs_mcp::wiki::commands::{ImportRequest, import};
 use osrs_mcp::wiki::{ExcerptSetting, LocalWikiSource};
@@ -102,10 +102,13 @@ async fn connect_with_account(
 ) -> (Client, JoinHandle<()>) {
     let (client_io, server_io) = tokio::io::duplex(65536);
     let server = tokio::spawn(async move {
-        OsrsMcpServer::new()
+        let sources = ServerSources {
+            wiki: source,
+            export: account,
+            ..ServerSources::default()
+        };
+        OsrsMcpServer::new(sources)
             .expect("server should be configured")
-            .with_wiki_source(source)
-            .with_export_source(account)
             .serve(server_io)
             .await
             .expect("server should initialise")

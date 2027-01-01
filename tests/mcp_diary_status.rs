@@ -4,7 +4,7 @@
 
 use std::fs;
 
-use osrs_mcp::mcp::OsrsMcpServer;
+use osrs_mcp::mcp::{OsrsMcpServer, ServerSources};
 use osrs_mcp::runelite::{
     DATA_SYNC_PROGRESS_FILE_NAME, DIARY_FILE_NAME, DataSyncSource, LocalExportSource,
 };
@@ -29,10 +29,13 @@ async fn connect_with(
 ) -> (Client, JoinHandle<()>) {
     let (client_io, server_io) = tokio::io::duplex(65536);
     let server = tokio::spawn(async move {
-        OsrsMcpServer::new()
+        let sources = ServerSources {
+            export: source,
+            data_sync,
+            ..ServerSources::default()
+        };
+        OsrsMcpServer::new(sources)
             .expect("server should be configured")
-            .with_export_source(source)
-            .with_data_sync_source(data_sync)
             .serve(server_io)
             .await
             .expect("server should initialise")

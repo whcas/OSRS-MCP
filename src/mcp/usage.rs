@@ -178,6 +178,7 @@ mod tests {
     use rmcp::ServiceExt;
     use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
 
+    use super::super::ServerSources;
     use super::super::test_support::{FakeMarket, provenance};
     use super::*;
     use crate::market::{Endpoint, Observed};
@@ -207,7 +208,7 @@ mod tests {
         let (sender, receiver) = mpsc::sync_channel(1);
         let queue = Arc::new(sender);
         let service = MeasuredServer {
-            server: OsrsMcpServer::new().unwrap(),
+            server: OsrsMcpServer::new(ServerSources::default()).unwrap(),
             queue: Arc::downgrade(&queue),
         };
         let (client_io, server_io) = tokio::io::duplex(8192);
@@ -244,7 +245,7 @@ mod tests {
         let (sender, receiver) = mpsc::sync_channel(1);
         let queue = Arc::new(sender);
         let service = MeasuredServer {
-            server: OsrsMcpServer::with_market(market).unwrap(),
+            server: OsrsMcpServer::with_market(market, ServerSources::default()).unwrap(),
             queue: Arc::downgrade(&queue),
         };
         let (client_io, server_io) = tokio::io::duplex(8192);

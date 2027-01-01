@@ -4,7 +4,7 @@
 
 use std::fs;
 
-use osrs_mcp::mcp::OsrsMcpServer;
+use osrs_mcp::mcp::{OsrsMcpServer, ServerSources};
 use osrs_mcp::runelite::{DATA_SYNC_PROGRESS_FILE_NAME, DataSyncSource};
 use rmcp::{
     ServiceExt,
@@ -24,9 +24,12 @@ const PROGRESS: &str = include_str!("fixtures/data_sync/progress.synthetic.json"
 async fn connect(source: DataSyncSource) -> (Client, JoinHandle<()>) {
     let (client_io, server_io) = tokio::io::duplex(65536);
     let server = tokio::spawn(async move {
-        OsrsMcpServer::new()
+        let sources = ServerSources {
+            data_sync: source,
+            ..ServerSources::default()
+        };
+        OsrsMcpServer::new(sources)
             .expect("server should be configured")
-            .with_data_sync_source(source)
             .serve(server_io)
             .await
             .expect("server should initialise")
