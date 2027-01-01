@@ -354,6 +354,29 @@ impl McpTool for Broken {
     }
 }
 
+struct RegistrationTool {
+    metadata: ToolMetadata,
+    refinement: Result<(), RegistrationError>,
+}
+
+impl McpTool for RegistrationTool {
+    type Request = NoArgs;
+    type Response = u32;
+    type Failure = ();
+
+    fn metadata(&self) -> ToolMetadata {
+        self.metadata.clone()
+    }
+
+    fn refine_input_schema(&self, _: &mut JsonObject) -> Result<(), RegistrationError> {
+        self.refinement
+    }
+
+    fn execute(&self, _: NoArgs) -> impl Future<Output = Result<u32, ToolFailure<()>>> + Send {
+        ready(Ok(0))
+    }
+}
+
 struct BadInput;
 
 impl McpTool for BadInput {
@@ -865,6 +888,75 @@ async fn invalid_route_construction_and_duplicate_names_do_not_replace_a_tool() 
     )
     .unwrap();
     finish(client, running).await;
+}
+
+#[test]
+fn registration_accepts_names_up_to_128_characters() {
+    const TOO_LONG: &str = concat!(
+        "abcdefghijklmnopqrstuvwxyz012345",
+        "abcdefghijklmnopqrstuvwxyz012345",
+        "abcdefghijklmnopqrstuvwxyz012345",
+        "abcdefghijklmnopqrstuvwxyz012345",
+        "x",
+    );
+    let route = |name| {
+        into_route::<Harness, _>(Scale {
+            name,
+            offset: 0,
+            calls: Arc::new(AtomicUsize::new(0)),
+        })
+    };
+    let (limit, _) = TOO_LONG.split_at(128);
+    assert_eq!(TOO_LONG.len(), 129);
+    assert!(route("a").is_ok());
+    assert!(route(limit).is_ok());
+    assert!(matches!(
+        route(TOO_LONG),
+        Err(RegistrationError::InvalidName)
+    ));
+}
+
+#[test]
+fn registration_rejects_incomplete_metadata() {
+    let complete = annotations("Example", true);
+    let mut missing_title = complete.clone();
+    missing_title.title = None;
+    let mut missing_read_only = complete.clone();
+    missing_read_only.read_only_hint = None;
+    let mut missing_destructive = complete.clone();
+    missing_destructive.destructive_hint = None;
+    let mut missing_idempotent = complete.clone();
+    missing_idempotent.idempotent_hint = None;
+    let mut missing_open_world = complete.clone();
+    missing_open_world.open_world_hint = None;
+
+    for (case, description, hints) in [
+        ("blank description", "  ", complete),
+        ("missing title", "Example", missing_title),
+        ("blank title", "Example", annotations(" ", true)),
+        ("read-only", "Example", missing_read_only),
+        ("destructive", "Example", missing_destructive),
+        ("idempotent", "Example", missing_idempotent),
+        ("open-world", "Example", missing_open_world),
+    ] {
+        let route = into_route::<Harness, _>(RegistrationTool {
+            metadata: ToolMetadata::new("example", description, hints),
+            refinement: Ok(()),
+        });
+        assert!(
+            matches!(route, Err(RegistrationError::IncompleteMetadata)),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn registration_propagates_refinement_failure_even_with_a_valid_schema() {
+    let route = into_route::<Harness, _>(RegistrationTool {
+        metadata: ToolMetadata::new("example", "Example", annotations("Example", true)),
+        refinement: Err(RegistrationError::InvalidInputSchema),
+    });
+    assert!(matches!(route, Err(RegistrationError::InvalidInputSchema)));
 }
 
 #[test]
