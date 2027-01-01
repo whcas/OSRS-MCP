@@ -504,13 +504,11 @@ async fn discovery_and_conformance_cover_the_configured_registry() {
             // Schemars may place the enum in a local schema definition.
             let schema = Value::Object(record.input_schema.as_ref().clone());
             let kind = &schema["properties"]["kind"];
-            let kind = if let Some(reference) = kind["$ref"].as_str() {
+            let kind = kind["$ref"].as_str().map_or(kind, |reference| {
                 schema
                     .pointer(reference.strip_prefix('#').unwrap())
                     .unwrap()
-            } else {
-                kind
-            };
+            });
             assert_eq!(kind["enum"], expected_kinds);
         }
         let status = find_tool(&tools, "status");
