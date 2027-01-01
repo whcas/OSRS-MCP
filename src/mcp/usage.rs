@@ -178,7 +178,9 @@ mod tests {
     use rmcp::ServiceExt;
     use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
 
+    use super::super::test_support::{FakeMarket, provenance};
     use super::*;
+    use crate::market::{Endpoint, Observed};
 
     #[test]
     fn empty_success_and_tool_errors_include_serialised_result_size() {
@@ -228,11 +230,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn profit_calls_are_recorded_under_their_name_and_outcome() {
-        let (sender, receiver) = mpsc::sync_channel(3);
+    async fn endpoint_calls_are_recorded_under_their_name_and_outcome() {
+        let market = FakeMarket::with_mapping_and_latest(
+            Ok(Observed {
+                value: Vec::new(),
+                provenance: provenance(Endpoint::Mapping, 0),
+            }),
+            Ok(Observed {
+                value: std::collections::BTreeMap::new(),
+                provenance: provenance(Endpoint::Latest, 0),
+            }),
+        );
+        let (sender, receiver) = mpsc::sync_channel(1);
         let queue = Arc::new(sender);
         let service = MeasuredServer {
-            server: OsrsMcpServer::new().unwrap(),
+            server: OsrsMcpServer::with_market(market).unwrap(),
             queue: Arc::downgrade(&queue),
         };
         let (client_io, server_io) = tokio::io::duplex(8192);
@@ -240,25 +252,43 @@ mod tests {
         let client = ().serve(client_io).await.unwrap();
         let trade = serde_json::json!({ "buy_price_gp": 1, "sell_price_gp": 2, "quantity": 1 });
 
-        for (arguments, outcome) in [
+        // For each tool: a success, then a semantic error or malformed arguments.
+        for (tool, arguments, outcome) in [
             (
+                "calculate_profit",
                 serde_json::json!({ "trade": trade, "fees": { "kind": "none" } }),
                 Outcome::Success,
             ),
-            // A semantic error and malformed arguments.
             (
+                "calculate_profit",
                 serde_json::json!({ "fees": { "kind": "none" } }),
                 Outcome::ToolError,
             ),
-            (serde_json::json!({}), Outcome::ToolError),
+            (
+                "calculate_profit",
+                serde_json::json!({}),
+                Outcome::ToolError,
+            ),
+            (
+                "item_search",
+                serde_json::json!({ "item_id": 1 }),
+                Outcome::Success,
+            ),
+            ("item_search", serde_json::json!({}), Outcome::ToolError),
+            (
+                "item_prices",
+                serde_json::json!({ "item_id": 1 }),
+                Outcome::Success,
+            ),
+            ("item_prices", serde_json::json!({}), Outcome::ToolError),
         ] {
             let arguments = arguments.as_object().unwrap().clone();
             client
-                .call_tool(CallToolRequestParams::new("calculate_profit").with_arguments(arguments))
+                .call_tool(CallToolRequestParams::new(tool).with_arguments(arguments))
                 .await
                 .unwrap();
             let sample = receiver.try_recv().unwrap();
-            assert_eq!(sample.tool, "calculate_profit");
+            assert_eq!(sample.tool, tool);
             assert_eq!(sample.outcome, outcome);
         }
         client.cancel().await.unwrap();

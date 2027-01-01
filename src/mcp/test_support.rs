@@ -61,6 +61,17 @@ impl FakeMarket {
         })
     }
 
+    pub(super) fn with_mapping_and_latest(
+        mapping: Response<Vec<ItemInfo>>,
+        latest: Response<BTreeMap<ItemId, LatestPrices>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            mapping: Some(mapping),
+            latest: Some(latest),
+            ..Self::default()
+        })
+    }
+
     /// Requests made through any method so far.
     pub(super) fn requests(&self) -> usize {
         self.requests.load(Ordering::SeqCst)
