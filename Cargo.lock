@@ -945,6 +945,7 @@ dependencies = [
  "clap",
  "jiff",
  "mcp-tool-contract",
+ "osrs-types",
  "quick-xml",
  "reqwest",
  "rmcp",
@@ -954,6 +955,13 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "osrs-types"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
 ]
 
 [[package]]

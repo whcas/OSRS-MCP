@@ -15,11 +15,11 @@ use serde::{Deserialize, Serialize};
 
 use super::market_data::MarketData;
 use super::provenance::SourceOutput;
-use crate::domain::ItemId;
 use crate::market::{
     LatestAssessment, LatestPrices, MaxAge, MaxAgeError, ObservationAge, Observed, SideAssessment,
     assess_latest,
 };
+use osrs_types::ItemId;
 
 /// Shown with every result so observations are not read as executable offers.
 const PRICES_NOTE: &str = "high is the last observed instant-buy trade and low is the last \
@@ -224,8 +224,8 @@ mod tests {
         error_text, provenance, success, tool_error,
     };
     use super::*;
-    use crate::domain::{Price, UnixSeconds};
     use crate::market::{Endpoint, MarketDataError, TimedPrice};
+    use osrs_types::{Price, UnixSeconds};
 
     const RETRIEVED_AT: u64 = 1_700_000_000;
     const ITEM: ItemId = ItemId(2);

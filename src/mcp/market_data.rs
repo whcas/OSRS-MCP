@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 
-use crate::domain::ItemId;
 use crate::market::{HardcoreClient, ItemInfo, LatestPrices, MarketDataError, Observed};
+use osrs_types::ItemId;
 
 /// A boxed future, so the trait can be used as `dyn` without an extra crate.
 pub(super) type MarketFuture<'a, T> =

@@ -13,7 +13,7 @@ use super::ExportedAt;
 use super::envelope::{
     EnvelopeError, Fields, MAX_ENVELOPE_TEXT_BYTES, decode_object, read_envelope, required,
 };
-use crate::domain::{ItemId, Quantity};
+use osrs_types::{ItemId, Quantity};
 
 /// Largest container export accepted, in bytes.
 pub const MAX_CONTAINER_EXPORT_BYTES: usize = 4 * 1024 * 1024;

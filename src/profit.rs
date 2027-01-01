@@ -68,7 +68,7 @@
 //! - ROI is `None` when the acquisition cost is zero, since it is undefined
 //!   rather than zero.
 
-use crate::domain::{Gp, Price, Quantity};
+use osrs_types::{Gp, Price, Quantity};
 
 /// Basis points in one whole: 10,000 bp is 100%.
 const BASIS_POINTS_PER_UNIT: u32 = 10_000;

@@ -20,11 +20,11 @@
 
 use std::time::Duration;
 
-use osrs_mcp::domain::{ItemId, UnixSeconds};
 use osrs_mcp::market::{
     ClientConfig, Endpoint, HARDCORE_BASE_URL, HardcoreClient, Lookback, Observed, WindowLength,
     WorldType,
 };
+use osrs_types::{ItemId, UnixSeconds};
 
 const ENABLE_VAR: &str = "OSRS_MCP_LIVE_API";
 /// Deliberately slow: one request every two seconds, to stay well inside the

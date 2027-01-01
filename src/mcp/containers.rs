@@ -23,11 +23,11 @@ use super::export_output::{
     ExportFailure, ObservationTime, Page, bounded, bounded_name, invalid_value,
     omit_schema_dialect, oversized_snapshot, read_export, read_export_checked,
 };
-use crate::domain::ItemId;
 use crate::runelite::{
     ContainerKind, ContainerRow, ContainerSnapshot, ContainerWarning, LocalExportSource,
     container_file_name,
 };
+use osrs_types::ItemId;
 
 /// Rows returned when `limit` is not given.
 const DEFAULT_LIMIT: usize = 100;
