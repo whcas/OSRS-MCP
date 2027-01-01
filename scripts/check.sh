@@ -22,12 +22,12 @@ check_fmt() {
 }
 
 check_clippy() {
-    run cargo clippy --locked --all-targets --all-features -- -D warnings
+    run cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
 }
 
 check_test() {
-    run cargo build --locked --all-targets
-    run cargo test --locked
+    run cargo build --workspace --locked --all-targets
+    run cargo test --workspace --locked
 }
 
 check_audit() {
@@ -35,7 +35,7 @@ check_audit() {
         echo "cargo-deny is not installed; run: cargo install --locked --version 0.20.2 cargo-deny" >&2
         exit 1
     fi
-    run cargo deny --locked check advisories bans sources
+    run cargo deny --locked --workspace check advisories bans sources
 }
 
 usage() {
