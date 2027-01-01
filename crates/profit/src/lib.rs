@@ -2,7 +2,7 @@
 //!
 //! Everything here is a pure function of explicit inputs: no network, storage,
 //! clock or MCP types. Callers supply prices, quantities and a [`FeePolicy`];
-//! this module only does checked integer arithmetic on them.
+//! this crate only does checked integer arithmetic on them.
 //!
 //! # Units and arithmetic
 //!
@@ -23,7 +23,7 @@
 //! - Percentage fees are computed **per unit sold**, rounded **down** (floor)
 //!   to whole GP, optionally capped per unit, then multiplied by the quantity.
 //!   Whether a given game mechanic rounds this way is an input assumption of
-//!   the chosen [`FeePolicy`], not something this module decides.
+//!   the chosen [`FeePolicy`], not something this crate decides.
 //! - Return on investment is reported in basis points (1 bp = 0.01%) and
 //!   truncated toward zero.
 //!
@@ -43,7 +43,7 @@
 //!   points and `cap_per_unit: Some(Price(5_000_000))`, but the item exemptions
 //!   are not modelled (see "Scope of a fee policy").
 //!
-//! This module deliberately contains no world-specific rules, so it stays
+//! This crate deliberately contains no world-specific rules, so it stays
 //! correct if either rule changes. Standard-world tax is never applied
 //! implicitly to Hardcore trades, and vice versa.
 //!
@@ -58,7 +58,7 @@
 //!
 //! - A missing unit price is [`ProfitError::MissingPrice`], never treated as
 //!   zero. Valuing an input at zero is a decision the caller makes with an
-//!   explicit price of `Gp::new(0)`. This module does not infer it: an item the
+//!   explicit price of `Gp::new(0)`. This crate does not infer it: an item the
 //!   player already owns still has an opportunity cost (what it could be sold
 //!   for), which differs from cash spent, and which one to use is the caller's
 //!   choice.

@@ -1,0 +1,15 @@
+[package]
+name = "profit"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Deterministic profit calculations for OSRS trades and processing recipes"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+osrs-types = { path = "../osrs-types" }
+thiserror.workspace = true
+
+[lints]
+workspace = true
