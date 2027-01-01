@@ -92,7 +92,8 @@ names and choices in a published schema are treated as public.
   `by_name` must be ...``.
 - Choices are omitted when any applicable schema keyword that the adapter does
   not interpret (such as `not`, `if` or `pattern`) might narrow them, or a
-  reference is not to the root or a `$defs` entry.
+  reference is not to the root or a `$defs` entry. Overlapping `oneOf` choice
+  lists also suppress guidance about choices because a match must be unique.
 
 **Limits.** At most 8 location steps and 256 bytes, 128 bytes per field name, and
 20 choices within 512 bytes. A longer location is cut at a step; a longer choice

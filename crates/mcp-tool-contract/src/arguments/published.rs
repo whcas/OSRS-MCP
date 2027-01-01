@@ -93,10 +93,10 @@ impl<'s> Site<'s> {
         }
     }
 
-    fn or(self, other: Self) -> Self {
+    fn alternatives(self, other: Self, exclusive: bool) -> Self {
         Self {
             name: self.name.or(other.name),
-            choices: self.choices.or(other.choices),
+            choices: self.choices.alternatives(other.choices, exclusive),
         }
     }
 }
@@ -121,11 +121,17 @@ impl<'s> Choices<'s> {
         }
     }
 
-    fn or(self, other: Self) -> Self {
+    fn alternatives(self, other: Self, exclusive: bool) -> Self {
         match (self, other) {
             (Self::Only(mut choices), Self::Only(more)) => {
                 for choice in more {
-                    if !choices.contains(&choice) {
+                    if choices.contains(&choice) {
+                        // An overlapping oneOf cannot establish a permitted choice
+                        // without evaluating the full branches against the input.
+                        if exclusive {
+                            return Self::Unknown;
+                        }
+                    } else {
                         choices.push(choice);
                     }
                 }
@@ -194,7 +200,7 @@ impl<'s> Lookup<'s> {
                 let permitted = branches(schema, keyword)
                     .iter()
                     .filter_map(|branch| self.schema(branch, path))
-                    .reduce(Site::or)?;
+                    .reduce(|left, right| left.alternatives(right, keyword == "oneOf"))?;
                 site = site.and(permitted);
             }
         }

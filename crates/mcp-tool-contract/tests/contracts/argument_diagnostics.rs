@@ -75,13 +75,15 @@ where
         calls: Arc::clone(&calls),
         request: std::marker::PhantomData,
     });
-    let (client, running) = connect(server).await;
-    for (arguments, expected) in cases {
-        let received = rejected(&client, "probe", Some(arguments.clone())).await;
-        assert_eq!(received, expected, "{arguments}");
+    for version in VERSIONS {
+        let (client, running) = connect_with_version(server.clone(), &version).await;
+        for (arguments, expected) in &cases {
+            let received = rejected(&client, "probe", Some(arguments.clone())).await;
+            assert_eq!(&received, expected, "{arguments}");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        finish(client, running).await;
     }
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-    finish(client, running).await;
 }
 
 async fn check<T>(cases: Vec<(Value, String)>)
@@ -415,7 +417,7 @@ struct NarrowedRequest {
 async fn refined_schemas_never_reveal_what_they_remove() {
     let only_note = guidance("`kind` must be one of: `note`");
     let unlisted = guidance("invalid value in `kind`");
-    let narrowings: [(Refinement, &String); 9] = [
+    let narrowings: [(Refinement, &String); 10] = [
         (
             |schema| narrow_kind(schema, json!({"const": "note"})),
             &only_note,
@@ -448,6 +450,14 @@ async fn refined_schemas_never_reveal_what_they_remove() {
         ),
         (
             |schema| narrow_kind(schema, json!({"enum": ["absent"]})),
+            &unlisted,
+        ),
+        // "report" matches both branches, so oneOf excludes it.
+        (
+            |schema| {
+                let kind = json!({"oneOf": [{"enum": ["note", "report"]}, {"const": "report"}]});
+                narrow_kind(schema, kind);
+            },
             &unlisted,
         ),
         // Restrictions the adapter does not interpret suppress the whole list.
