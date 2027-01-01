@@ -1,16 +1,19 @@
 //! The `item_prices` tool: latest observed Hardcore Grand Exchange trades.
 //!
-//! The adapter validates input, makes at most one `latest` request through
-//! [`MarketData`], and converts the pure assessment from [`crate::market`] into
-//! tool output. Missing, stale, future-dated and crossed data are reported, not
-//! hidden; only failures to obtain data are errors.
+//! [`ItemPrices`] implements the shared [`McpTool`] contract and depends only
+//! on the market source. It validates input, makes at most one `latest` request
+//! through [`MarketData`], and converts the pure assessment from
+//! [`crate::market`] into tool output. Missing, stale, future-dated and crossed
+//! data are reported, not hidden; only failures to obtain data are errors.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use rmcp::{Json, handler::server::wrapper::Parameters, schemars::JsonSchema, tool, tool_router};
+use mcp_tool_contract::{McpTool, ToolFailure, ToolMetadata};
+use rmcp::{model::ToolAnnotations, schemars::JsonSchema};
 use serde::{Deserialize, Serialize};
 
-use super::OsrsMcpServer;
+use super::market_data::MarketData;
 use super::provenance::SourceOutput;
 use crate::domain::ItemId;
 use crate::market::{
@@ -28,7 +31,7 @@ Ages are measured at the retrieval time, not the current time.";
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
-struct ItemPricesInput {
+pub(super) struct ItemPricesInput {
     /// The item id, for example from `item_search`.
     item_id: u32,
     /// How old an observation may be, in whole seconds, and still be reported as
@@ -114,7 +117,7 @@ impl From<SideAssessment> for SideOutput {
 /// Result of the `item_prices` tool.
 #[derive(Debug, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
-struct ItemPricesOutput {
+pub(super) struct ItemPricesOutput {
     /// The requested item id.
     item_id: u32,
     /// Whether the item appeared in the latest-prices response. This does not
@@ -167,37 +170,48 @@ fn item_prices_output(
     }
 }
 
-#[tool_router(router = prices_router, vis = "pub(super)")]
-impl OsrsMcpServer {
-    /// Reports the latest observed Hardcore trades for one item.
-    #[tool(
-        name = "item_prices",
-        description = "Latest observed Hardcore Grand Exchange trades for one item id: the last \
-                       instant-buy (high) and instant-sell (low) price, each with its trade \
-                       time, age and freshness against a limit you can set, plus source and \
-                       retrieval time. Missing, stale, future-dated and crossed data are \
-                       reported, not hidden. Makes one request to the Hardcore prices API; \
-                       never uses standard-world data. Observations are not guaranteed \
-                       executable offers.",
-        annotations(
-            title = "Latest item prices",
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = true
+/// The `item_prices` endpoint.
+#[derive(Debug)]
+pub(super) struct ItemPrices {
+    pub(super) market: Arc<dyn MarketData>,
+}
+
+impl McpTool for ItemPrices {
+    type Request = ItemPricesInput;
+    type Response = ItemPricesOutput;
+    type Failure = ();
+
+    fn metadata(&self) -> ToolMetadata {
+        ToolMetadata::new(
+            "item_prices",
+            "Latest observed Hardcore Grand Exchange trades for one item id: the last \
+             instant-buy (high) and instant-sell (low) price, each with its trade \
+             time, age and freshness against a limit you can set, plus source and \
+             retrieval time. Missing, stale, future-dated and crossed data are \
+             reported, not hidden. Makes one request to the Hardcore prices API; \
+             never uses standard-world data. Observations are not guaranteed \
+             executable offers.",
+            ToolAnnotations::with_title("Latest item prices")
+                .read_only(true)
+                .destructive(false)
+                .idempotent(true)
+                .open_world(true),
         )
-    )]
-    async fn item_prices(
+    }
+
+    async fn execute(
         &self,
-        Parameters(input): Parameters<ItemPricesInput>,
-    ) -> Result<Json<ItemPricesOutput>, String> {
-        let request = input.into_request().map_err(|error| error.to_string())?;
+        input: Self::Request,
+    ) -> Result<Self::Response, ToolFailure<Self::Failure>> {
+        let request = input
+            .into_request()
+            .map_err(|error| ToolFailure::Text(error.to_string()))?;
         let latest = self
             .market
             .latest(request.item)
             .await
-            .map_err(|error| error.to_string())?;
-        Ok(Json(item_prices_output(&request, &latest)))
+            .map_err(|error| ToolFailure::Text(error.to_string()))?;
+        Ok(item_prices_output(&request, &latest))
     }
 }
 

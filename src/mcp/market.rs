@@ -1,13 +1,17 @@
-//! Market tools: Hardcore Grand Exchange lookups.
+//! The `item_search` tool: Hardcore item lookup by id or name.
 //!
-//! The adapter validates input, makes at most one upstream request through
-//! [`MarketData`], and converts typed library results into tool output. The
-//! lookup and ranking rules live in [`crate::market`].
+//! [`ItemSearch`] implements the shared [`McpTool`] contract and depends only
+//! on the market source. It validates input, makes at most one `mapping` request
+//! through [`MarketData`], and converts typed library results into tool output.
+//! The lookup and ranking rules live in [`crate::market`].
 
-use rmcp::{Json, handler::server::wrapper::Parameters, schemars::JsonSchema, tool, tool_router};
+use std::sync::Arc;
+
+use mcp_tool_contract::{McpTool, ToolFailure, ToolMetadata};
+use rmcp::{model::ToolAnnotations, schemars::JsonSchema};
 use serde::{Deserialize, Serialize};
 
-use super::OsrsMcpServer;
+use super::market_data::MarketData;
 use super::provenance::SourceOutput;
 use crate::domain::ItemId;
 use crate::market::{
@@ -26,7 +30,7 @@ const MAX_OUTPUT_NAME_BYTES: usize = 256;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
-struct ItemSearchInput {
+pub(super) struct ItemSearchInput {
     /// Exact item id. Give either `item_id` or `name`, not both.
     item_id: Option<u32>,
     /// Item name, 2 to 100 characters after trimming. Matched case-insensitively:
@@ -139,7 +143,7 @@ impl From<ItemMatch> for ItemMatchOutput {
 /// Result of the `item_search` tool.
 #[derive(Debug, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
-struct ItemSearchOutput {
+pub(super) struct ItemSearchOutput {
     /// Best matches first. Empty when nothing matched, which is not an error.
     matches: Vec<ItemMatchOutput>,
     /// How many items matched before `limit` was applied.
@@ -188,35 +192,46 @@ fn run_item_search(
     item_search_output(&mapping.provenance, outcome)
 }
 
-#[tool_router(router = market_router, vis = "pub(super)")]
-impl OsrsMcpServer {
-    /// Looks up Hardcore items by id or name.
-    #[tool(
-        name = "item_search",
-        description = "Find Old School RuneScape items in the Hardcore item mapping by exact id \
-                       or by name (case-insensitive: exact, then prefix, then substring). \
-                       Returns item ids and available metadata with the source and retrieval \
-                       time. Makes one request to the Hardcore prices API; never uses \
-                       standard-world data. A match does not mean the item is actively traded.",
-        annotations(
-            title = "Item search",
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = true
+/// The `item_search` endpoint.
+#[derive(Debug)]
+pub(super) struct ItemSearch {
+    pub(super) market: Arc<dyn MarketData>,
+}
+
+impl McpTool for ItemSearch {
+    type Request = ItemSearchInput;
+    type Response = ItemSearchOutput;
+    type Failure = ();
+
+    fn metadata(&self) -> ToolMetadata {
+        ToolMetadata::new(
+            "item_search",
+            "Find Old School RuneScape items in the Hardcore item mapping by exact id \
+             or by name (case-insensitive: exact, then prefix, then substring). \
+             Returns item ids and available metadata with the source and retrieval \
+             time. Makes one request to the Hardcore prices API; never uses \
+             standard-world data. A match does not mean the item is actively traded.",
+            ToolAnnotations::with_title("Item search")
+                .read_only(true)
+                .destructive(false)
+                .idempotent(true)
+                .open_world(true),
         )
-    )]
-    async fn item_search(
+    }
+
+    async fn execute(
         &self,
-        Parameters(input): Parameters<ItemSearchInput>,
-    ) -> Result<Json<ItemSearchOutput>, String> {
-        let request = input.into_request().map_err(|error| error.to_string())?;
+        input: Self::Request,
+    ) -> Result<Self::Response, ToolFailure<Self::Failure>> {
+        let request = input
+            .into_request()
+            .map_err(|error| ToolFailure::Text(error.to_string()))?;
         let mapping = self
             .market
             .mapping()
             .await
-            .map_err(|error| error.to_string())?;
-        run_item_search(&mapping, &request).map(Json)
+            .map_err(|error| ToolFailure::Text(error.to_string()))?;
+        run_item_search(&mapping, &request).map_err(ToolFailure::Text)
     }
 }
 
