@@ -16,6 +16,13 @@ The maintainer is the sole intended user of OSRS-MCP. Issue authors, implementer
 - Keep `main` functional. For migration work, record the integration baseline and report relevant divergence from `main` to the maintainer/coordinator; do not merge, rebase or port unrelated changes across integration targets without an agreed integration plan. Each migration PR must leave its integration target functional and verified.
 - Open a PR linked to the issue. Report assumptions, verification results and limitations. Use an explicit issue reference for a migration PR and record completion after its approved merge into the architecture branch; do not rely on automatic issue closure. Do not merge PRs, change repository protections or deploy without explicit maintainer approval. The final migration integration into `main` is a separate approval decision.
 
+### Prioritisation
+
+Identifying a deficiency is sufficient justification for recording an issue. Implementing it requires justification that addressing it now is worthwhile.
+
+- Required work is necessary for correctness, safety or the current milestone, including anything these instructions already require, and needs no further justification. Evidenced improvements address demonstrated problems and are prioritised against other work. Potential improvements address plausible deficiencies; generally record them and defer until there is evidence.
+- Before an improvement becomes active work or a prerequisite, consider the demonstrated problem, the effect of deferring it, whether it truly blocks the current objective, whether the decision is reversible, what evidence would justify revisiting it, and whether the maintenance and context burden is proportionate to the benefit. Apply this as judgement, not as a form or approval step; routine engineering decisions need nothing extra.
+
 ### Feature design and implementation
 
 - Design features in a parent issue before implementation: objective, requirements, responsibilities, contract/dependency changes, acceptance criteria and integration. Decompose cross-component work into linked, dependency-aware child issues, each targeting one crate where practical; specify scope, public contracts and verification. Justify broader scopes.
