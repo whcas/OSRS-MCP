@@ -16,8 +16,9 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::path::Path;
 
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 use thiserror::Error;
+use versioned_sqlite::{CurrentFile, Migration, OpenError, Step, open_or_create, open_read_only};
 
 use super::SourceId;
 use super::queue::{QueueError, RequestQueue, RequestStatus, RequestTitle, StoredRequest};
@@ -59,6 +60,8 @@ CREATE TABLE request_reason (
     FOREIGN KEY (source_id, title) REFERENCES request (source_id, title) ON DELETE CASCADE
 ) STRICT;
 ";
+
+const MIGRATIONS: [Migration; 1] = [|connection| connection.execute_batch(V1)];
 
 /// The newest schema version this build understands.
 const LATEST: i64 = 1;
@@ -138,6 +141,23 @@ impl RequestStoreError {
     const fn database(operation: Operation) -> impl FnOnce(rusqlite::Error) -> Self {
         move |source| Self::Database { operation, source }
     }
+
+    /// Puts a failure to open the file in this store's terms.
+    fn opening(error: OpenError) -> Self {
+        match error {
+            OpenError::Database { step, source } => Self::Database {
+                operation: match step {
+                    Step::Open => Operation::Open,
+                    Step::Configure | Step::Prepare => Operation::Prepare,
+                    Step::Check => Operation::Read,
+                },
+                source,
+            },
+            OpenError::Newer { found, supported } => Self::UnsupportedSchema { found, supported },
+            OpenError::NotCurrent { found, required } => Self::NotCurrentSchema { found, required },
+            OpenError::MissingTable => Self::Corrupt { what: "schema" },
+        }
+    }
 }
 
 /// The request queues of every source, in one `SQLite` file.
@@ -156,12 +176,8 @@ impl RequestStore {
     ///
     /// Fails if the file cannot be opened or was written by a newer version.
     pub fn open(path: &Path) -> Result<Self, RequestStoreError> {
-        let mut connection =
-            Connection::open(path).map_err(RequestStoreError::database(Operation::Open))?;
-        connection
-            .pragma_update(None, "foreign_keys", true)
-            .map_err(RequestStoreError::database(Operation::Prepare))?;
-        initialise(&mut connection)?;
+        let connection = open_or_create(path, &MIGRATIONS, CurrentFile::Accept)
+            .map_err(RequestStoreError::opening)?;
         Ok(Self { connection })
     }
 
@@ -176,9 +192,8 @@ impl RequestStore {
     /// Fails if the file cannot be opened, is not at the current version, or
     /// lacks the queue's tables.
     pub fn open_existing(path: &Path) -> Result<Self, RequestStoreError> {
-        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(RequestStoreError::database(Operation::Open))?;
-        validate(&connection)?;
+        let connection =
+            open_read_only(path, LATEST, &REQUIRED_TABLES).map_err(RequestStoreError::opening)?;
         Ok(Self { connection })
     }
 
@@ -234,97 +249,6 @@ impl RequestStore {
             .map_err(RequestStoreError::database(Operation::Write))?;
         Ok(outcome)
     }
-}
-
-/// Brings a new or older file to [`LATEST`].
-fn initialise(connection: &mut Connection) -> Result<(), RequestStoreError> {
-    // The write lock comes before the version is read: with a deferred
-    // transaction two first opens can both read version 0, and the second then
-    // fails to upgrade its read lock instead of waiting its turn.
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(RequestStoreError::database(Operation::Prepare))?;
-    let found = user_version(&transaction, Operation::Prepare)?;
-    if found > LATEST {
-        return Err(RequestStoreError::UnsupportedSchema {
-            found,
-            supported: LATEST,
-        });
-    }
-    if found != LATEST && (found != 0 || holds_objects(&transaction)?) {
-        // Only a database at exactly version 0 that holds nothing of its own is
-        // new. Version 0 is also what every database that never set a version
-        // reports, and SQLite accepts negative versions, so anything else is
-        // not a queue file and must not be adopted.
-        return Err(RequestStoreError::NotCurrentSchema {
-            found,
-            required: LATEST,
-        });
-    }
-    if found < LATEST {
-        transaction
-            .execute_batch(V1)
-            .map_err(RequestStoreError::database(Operation::Prepare))?;
-        transaction
-            .pragma_update(None, "user_version", LATEST)
-            .map_err(RequestStoreError::database(Operation::Prepare))?;
-    }
-    transaction
-        .commit()
-        .map_err(RequestStoreError::database(Operation::Prepare))
-}
-
-/// Whether the database holds any table, index, view or trigger of its own.
-///
-/// `GLOB` rather than `LIKE`: in `LIKE` the `_` of `sqlite_` is a wildcard, so a
-/// table named `sqliteNotes` would be mistaken for SQLite's own.
-///
-/// Version 0 is what every database that never set a version reports, so it
-/// does not by itself mean the file is new.
-fn holds_objects(connection: &Connection) -> Result<bool, RequestStoreError> {
-    connection
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(RequestStoreError::database(Operation::Prepare))
-}
-
-/// Checks that an existing file is at [`LATEST`] and has the queue's tables.
-fn validate(connection: &Connection) -> Result<(), RequestStoreError> {
-    let found = user_version(connection, Operation::Read)?;
-    if found > LATEST {
-        return Err(RequestStoreError::UnsupportedSchema {
-            found,
-            supported: LATEST,
-        });
-    }
-    if found < LATEST {
-        return Err(RequestStoreError::NotCurrentSchema {
-            found,
-            required: LATEST,
-        });
-    }
-    for table in REQUIRED_TABLES {
-        let exists: bool = connection
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
-                [table],
-                |row| row.get(0),
-            )
-            .map_err(RequestStoreError::database(Operation::Read))?;
-        if !exists {
-            return Err(RequestStoreError::Corrupt { what: "schema" });
-        }
-    }
-    Ok(())
-}
-
-fn user_version(connection: &Connection, operation: Operation) -> Result<i64, RequestStoreError> {
-    connection
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(RequestStoreError::database(operation))
 }
 
 fn find_source(

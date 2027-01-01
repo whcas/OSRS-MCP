@@ -956,6 +956,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "versioned-sqlite",
 ]
 
 [[package]]

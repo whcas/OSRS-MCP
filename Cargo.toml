@@ -67,6 +67,8 @@ serde_json = { workspace = true, features = ["raw_value"] }
 # locked version is already pulled in by rmcp.
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt"] }
+# Opens the files of the versioned stores (ADR-0012).
+versioned-sqlite = { path = "crates/versioned-sqlite" }
 
 [dev-dependencies]
 # Client side of the SDK, used only to drive the server from tests.
