@@ -13,8 +13,11 @@ use std::num::NonZeroU64;
 use std::path::Path;
 
 use jiff::Timestamp;
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 use thiserror::Error;
+use versioned_sqlite::{
+    CurrentFile, Migration, OpenError, Step, open_for_update, open_or_create, open_read_only,
+};
 
 use super::report::{GapKind, GapReport, MissingCapability, RetrievalProblem};
 use crate::wiki::request_store::Operation;
@@ -54,6 +57,8 @@ CREATE TABLE gap_tool (
     PRIMARY KEY (gap_id, tool)
 ) STRICT;
 ";
+
+const MIGRATIONS: [Migration; 1] = [|connection| connection.execute_batch(V1)];
 
 /// The newest schema version this build understands.
 const LATEST: i64 = 1;
@@ -112,6 +117,23 @@ pub enum GapStoreError {
 impl GapStoreError {
     const fn database(operation: Operation) -> impl FnOnce(rusqlite::Error) -> Self {
         move |source| Self::Database { operation, source }
+    }
+
+    /// Puts a failure to open the file in this store's terms.
+    fn opening(error: OpenError) -> Self {
+        match error {
+            OpenError::Database { step, source } => Self::Database {
+                operation: match step {
+                    Step::Open => Operation::Open,
+                    Step::Configure | Step::Prepare => Operation::Prepare,
+                    Step::Check => Operation::Read,
+                },
+                source,
+            },
+            OpenError::Newer { found, supported } => Self::UnsupportedSchema { found, supported },
+            OpenError::NotCurrent { found, required } => Self::NotCurrentSchema { found, required },
+            OpenError::MissingTable => Self::Corrupt { what: "schema" },
+        }
     }
 }
 
@@ -214,12 +236,9 @@ impl GapStore {
     /// claims the current version without the store's tables). Such a file is
     /// left as it was.
     pub fn open(path: &Path) -> Result<Self, GapStoreError> {
-        let mut connection =
-            Connection::open(path).map_err(GapStoreError::database(Operation::Open))?;
-        connection
-            .pragma_update(None, "foreign_keys", true)
-            .map_err(GapStoreError::database(Operation::Prepare))?;
-        initialise(&mut connection)?;
+        let current = CurrentFile::RequireTables(&REQUIRED_TABLES);
+        let connection =
+            open_or_create(path, &MIGRATIONS, current).map_err(GapStoreError::opening)?;
         Ok(Self { connection })
     }
 
@@ -234,12 +253,8 @@ impl GapStore {
     /// Fails if the file cannot be opened, is not at the current version, or
     /// lacks the store's tables.
     pub fn open_existing_for_update(path: &Path) -> Result<Self, GapStoreError> {
-        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .map_err(GapStoreError::database(Operation::Open))?;
-        validate(&connection)?;
-        connection
-            .pragma_update(None, "foreign_keys", true)
-            .map_err(GapStoreError::database(Operation::Prepare))?;
+        let connection =
+            open_for_update(path, LATEST, &REQUIRED_TABLES).map_err(GapStoreError::opening)?;
         Ok(Self { connection })
     }
 
@@ -254,9 +269,8 @@ impl GapStore {
     /// Fails if the file cannot be opened, is not at the current version, or
     /// lacks the store's tables.
     pub fn open_existing(path: &Path) -> Result<Self, GapStoreError> {
-        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(GapStoreError::database(Operation::Open))?;
-        validate(&connection)?;
+        let connection =
+            open_read_only(path, LATEST, &REQUIRED_TABLES).map_err(GapStoreError::opening)?;
         Ok(Self { connection })
     }
 
@@ -336,101 +350,6 @@ impl GapStore {
             .commit()
             .map_err(GapStoreError::database(Operation::Write))
     }
-}
-
-/// Brings a new file to [`LATEST`].
-fn initialise(connection: &mut Connection) -> Result<(), GapStoreError> {
-    // The write lock comes before the version is read: with a deferred
-    // transaction two first opens can both read version 0, and the second then
-    // fails to upgrade its read lock instead of waiting its turn.
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(GapStoreError::database(Operation::Prepare))?;
-    let found = user_version(&transaction, Operation::Prepare)?;
-    if found > LATEST {
-        return Err(GapStoreError::UnsupportedSchema {
-            found,
-            supported: LATEST,
-        });
-    }
-    if found == LATEST {
-        require_tables(&transaction)?;
-    } else if found != 0 || holds_objects(&transaction)? {
-        // Only a database at exactly version 0 that holds nothing of its own is
-        // new. Version 0 is also what every database that never set a version
-        // reports, and SQLite accepts negative versions, so anything else is
-        // not a gap store and must not be adopted.
-        return Err(GapStoreError::NotCurrentSchema {
-            found,
-            required: LATEST,
-        });
-    }
-    if found < LATEST {
-        transaction
-            .execute_batch(V1)
-            .map_err(GapStoreError::database(Operation::Prepare))?;
-        transaction
-            .pragma_update(None, "user_version", LATEST)
-            .map_err(GapStoreError::database(Operation::Prepare))?;
-    }
-    transaction
-        .commit()
-        .map_err(GapStoreError::database(Operation::Prepare))
-}
-
-/// Checks that an existing file is at [`LATEST`] and has the store's tables.
-fn validate(connection: &Connection) -> Result<(), GapStoreError> {
-    let found = user_version(connection, Operation::Read)?;
-    if found > LATEST {
-        return Err(GapStoreError::UnsupportedSchema {
-            found,
-            supported: LATEST,
-        });
-    }
-    if found < LATEST {
-        return Err(GapStoreError::NotCurrentSchema {
-            found,
-            required: LATEST,
-        });
-    }
-    require_tables(connection)
-}
-
-/// Checks that the store's tables exist.
-fn require_tables(connection: &Connection) -> Result<(), GapStoreError> {
-    for table in REQUIRED_TABLES {
-        let exists: bool = connection
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
-                [table],
-                |row| row.get(0),
-            )
-            .map_err(GapStoreError::database(Operation::Read))?;
-        if !exists {
-            return Err(GapStoreError::Corrupt { what: "schema" });
-        }
-    }
-    Ok(())
-}
-
-/// Whether the database holds any table, index, view or trigger of its own.
-///
-/// `GLOB` rather than `LIKE`: in `LIKE` the `_` of `sqlite_` is a wildcard, so a
-/// table named `sqliteNotes` would be mistaken for SQLite's own.
-fn holds_objects(connection: &Connection) -> Result<bool, GapStoreError> {
-    connection
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(GapStoreError::database(Operation::Prepare))
-}
-
-fn user_version(connection: &Connection, operation: Operation) -> Result<i64, GapStoreError> {
-    connection
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(GapStoreError::database(operation))
 }
 
 fn find(connection: &Connection, kind: GapKind, key: &str) -> Result<Option<GapId>, GapStoreError> {

@@ -3,6 +3,7 @@
 use std::fmt;
 
 use thiserror::Error;
+use versioned_sqlite::{OpenError, Step};
 
 use crate::wiki::PrepareError;
 
@@ -115,5 +116,23 @@ pub enum StoreError {
 impl StoreError {
     pub(super) const fn database(operation: Operation) -> impl FnOnce(rusqlite::Error) -> Self {
         move |source| Self::Database { operation, source }
+    }
+
+    /// Puts a failure to open the file in this store's terms.
+    pub(super) fn opening(error: OpenError) -> Self {
+        match error {
+            OpenError::Database { step, source } => Self::Database {
+                operation: match step {
+                    Step::Open => Operation::Open,
+                    Step::Configure => Operation::Configure,
+                    Step::Prepare => Operation::Migrate,
+                    Step::Check => Operation::Read,
+                },
+                source,
+            },
+            OpenError::Newer { found, supported } => Self::UnsupportedSchema { found, supported },
+            OpenError::NotCurrent { found, required } => Self::NotCurrentSchema { found, required },
+            OpenError::MissingTable => Self::Corrupt { what: "schema" },
+        }
     }
 }

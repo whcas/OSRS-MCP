@@ -53,8 +53,9 @@ use std::ops::Range;
 use std::path::Path;
 
 use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Savepoint, Transaction, TransactionBehavior, params,
+    Connection, OptionalExtension, Savepoint, Transaction, TransactionBehavior, params,
 };
+use versioned_sqlite::{CurrentFile, open_or_create, open_read_only};
 
 use super::{
     ChunkKind, ExportedHash, ImportedPage, Loss, PageId, PageTitle, PrepareLimits, PreparedPage,
@@ -93,12 +94,9 @@ impl Store {
     /// Fails if the file cannot be opened, was written by a newer version of
     /// this program, or cannot be migrated.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        let mut connection =
-            Connection::open(path).map_err(StoreError::database(Operation::Open))?;
-        connection
-            .pragma_update(None, "foreign_keys", true)
-            .map_err(StoreError::database(Operation::Configure))?;
-        schema::migrate(&mut connection)?;
+        let current = CurrentFile::AcceptAndRewriteVersion;
+        let connection =
+            open_or_create(path, &schema::MIGRATIONS, current).map_err(StoreError::opening)?;
         Ok(Self { connection })
     }
 
@@ -115,9 +113,8 @@ impl Store {
     /// version (see [`StoreError::NotCurrentSchema`]), was written by a newer
     /// version of this program, or lacks the store's tables.
     pub fn open_existing(path: &Path) -> Result<Self, StoreError> {
-        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(StoreError::database(Operation::Open))?;
-        schema::validate(&connection)?;
+        let connection = open_read_only(path, schema::LATEST, &schema::REQUIRED_TABLES)
+            .map_err(StoreError::opening)?;
         Ok(Self { connection })
     }
 

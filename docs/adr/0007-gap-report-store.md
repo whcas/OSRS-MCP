@@ -81,9 +81,8 @@ earlier agents wrote.
   left out, which no rule can detect. The file is personal data: ignored
   runtime data, never committed, never quoted in errors or logs, and printed
   only after control characters are replaced.
-- The store duplicates a few lines of schema bootstrap that
-  `wiki::request_store` also has. They are small and the two schemas version
-  independently, so sharing them was not worth coupling the files' formats.
+- The store opens its file by the same rules as the other stores (ADR-0012), but
+  shares no file or schema with them.
 
 ## Verification and revisit criteria
 

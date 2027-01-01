@@ -1,5 +1,10 @@
 [workspace]
-members = ["crates/mcp-tool-contract", "crates/osrs-types", "crates/profit"]
+members = [
+    "crates/mcp-tool-contract",
+    "crates/osrs-types",
+    "crates/profit",
+    "crates/versioned-sqlite",
+]
 default-members = ["."]
 resolver = "3"
 
@@ -11,8 +16,12 @@ publish = false
 
 [workspace.dependencies]
 rmcp = { version = "3.11", default-features = false }
+# `bundled` compiles SQLite, with FTS5, into the binary so that databases do not
+# depend on the system library (ADR-0004).
+rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tempfile = { version = "3", default-features = false }
 thiserror = "2"
 tokio = "1"
 
@@ -46,9 +55,8 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # Official Rust MCP SDK. Default features are disabled so that only the server
 # side, the tool macros and the stdio transport are compiled; see ADR-0001.
 rmcp = { workspace = true, features = ["server", "macros", "transport-io"] }
-# Local Wiki corpus store (ADR-0004). `bundled` compiles SQLite, with FTS5, into
-# the binary so the database does not depend on the system library.
-rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
+# The local stores (ADR-0004, ADR-0006, ADR-0007, ADR-0009).
+rusqlite.workspace = true
 serde.workspace = true
 # `raw_value` only adds the `RawValue` type: the market client reads average
 # prices from their exact text, and the RuneLite parser reads `stats` in file
@@ -59,13 +67,15 @@ serde_json = { workspace = true, features = ["raw_value"] }
 # locked version is already pulled in by rmcp.
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt"] }
+# Opens the files of the versioned stores (ADR-0012).
+versioned-sqlite = { path = "crates/versioned-sqlite" }
 
 [dev-dependencies]
 # Client side of the SDK, used only to drive the server from tests.
 rmcp = { workspace = true, features = ["client", "server", "macros"] }
 # Throwaway directories for the Git hook, local export reader and Wiki store
 # tests; no optional features needed.
-tempfile = { version = "3", default-features = false }
+tempfile.workspace = true
 # `net` is for the loopback HTTP server in the market client's unit tests.
 tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "sync", "time"] }
 
