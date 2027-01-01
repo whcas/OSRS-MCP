@@ -23,6 +23,14 @@ the shared [market source](src/mcp/market_data.rs). The
 rejects a duplicate name before insertion. All other tools still use rmcp macro
 routers on the server type. Data ownership is unchanged.
 
+`OsrsMcpServer::new` takes every local source as one
+[`ServerSources`](src/mcp/sources.rs) value, and nothing adds, removes or
+replaces a route afterwards. Which tools that write are offered, and which kinds
+`report_gap` accepts, is decided once in
+[`availability`](src/mcp/availability.rs). Their macro routes are then inserted
+with the same duplicate-name check as the endpoints. `serve_stdio` builds the
+sources from the environment.
+
 In later stages the composition root will construct configured endpoints; the
 server will own registration and dispatch; endpoint families will depend on the
 contract and relevant domain/data libraries, not the server. These are target
