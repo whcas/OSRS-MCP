@@ -18,9 +18,8 @@
 
 use mcp_tool_contract::{McpTool, NoArgs, RegistrationError, ToolFailure, ToolMetadata};
 use rmcp::{
-    model::{CallToolResult, ContentBlock, ErrorData, JsonObject, ToolAnnotations},
+    model::{ErrorData, JsonObject, ToolAnnotations},
     schemars::JsonSchema,
-    serde_json,
 };
 use serde::{Deserialize, Serialize};
 
@@ -673,23 +672,6 @@ pub(super) async fn blocking<T: Send + 'static>(
         .map_err(|_| ErrorData::internal_error("the Wiki read task failed", None))
 }
 
-/// Serialises the outcome of a tool that writes the Wiki queue as the contract
-/// does for the read tools: a failure is an error result whose text is the
-/// failure as JSON, with no structured content.
-pub(super) fn into_wiki_result<T: Serialize>(
-    outcome: Result<T, WikiFailure>,
-) -> Result<CallToolResult, ErrorData> {
-    let internal = |_| ErrorData::internal_error("the result could not be serialised", None);
-    match outcome {
-        Ok(output) => serde_json::to_value(output)
-            .map(CallToolResult::structured)
-            .map_err(internal),
-        Err(failure) => serde_json::to_string(&failure)
-            .map(|text| CallToolResult::error(vec![ContentBlock::text(text)]))
-            .map_err(internal),
-    }
-}
-
 pub(super) fn source_output(source: &SourceId) -> WikiSourceOutput {
     WikiSourceOutput {
         site_name: bounded_name_to(source.site_name(), MAX_SOURCE_CHARS).0,
@@ -840,6 +822,8 @@ pub(super) fn revision_url(base_url: &str, revision: u64) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use rmcp::serde_json;
+
     use super::*;
     use crate::wiki::{PageId, RevisionId, RevisionTimestamp, StoredChunk};
 

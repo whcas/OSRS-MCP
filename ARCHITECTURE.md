@@ -13,8 +13,8 @@ plan; ordinary work still targets `main`.
 depends on the public rmcp SDK and serialization types, not on application code,
 domain services or persistence. Its tests use the SDK client.
 
-Tool registration is mixed while the migration is in progress. Fourteen tools are
-endpoint types that implement the contract and do not depend on the server:
+All 17 tools are endpoint types that implement the contract and do not depend on
+the server:
 
 - `calculate_profit` ([`src/mcp/profit.rs`](src/mcp/profit.rs)), which has no
   dependencies.
@@ -38,18 +38,29 @@ endpoint types that implement the contract and do not depend on the server:
   ([`wiki_requests.rs`](src/mcp/wiki_requests.rs)). `wiki_search` and
   `wiki_page` are also told at construction whether their `report_gap` hint
   applies.
+- The write tools, registered only when a source can take the write:
+  `request_wiki_pages`
+  ([`wiki_request_pages.rs`](src/mcp/wiki_request_pages.rs)), which holds the
+  Wiki source, and `report_gap` ([`gap_report.rs`](src/mcp/gap_report.rs)),
+  which holds the gap report and Wiki sources, the report kinds available and
+  the tool names it accepts.
+- `server_info` ([`src/mcp/info.rs`](src/mcp/info.rs)), which holds only the
+  names of the registered write tools.
 
-The [MCP server](src/mcp/mod.rs) constructs each endpoint, turns it into a route
-and rejects a duplicate name before insertion. All other tools still use rmcp
-macro routers on the server type. Data ownership is unchanged.
+There is one registration path. The [MCP server](src/mcp/mod.rs) constructs each
+endpoint, turns it into a route and rejects a duplicate name before insertion.
+The SDK router it inserts into is the only registry. Data ownership is
+unchanged.
 
 `OsrsMcpServer::new` takes every local source as one
 [`ServerSources`](src/mcp/sources.rs) value, and nothing adds, removes or
 replaces a route afterwards. Which tools that write are offered, and which kinds
 `report_gap` accepts, is decided once in
-[`availability`](src/mcp/availability.rs). Their macro routes are then inserted
-with the same duplicate-name check as the endpoints. `serve_stdio` builds the
-sources from the environment.
+[`availability`](src/mcp/availability.rs). No registry is passed to an endpoint.
+`report_gap` and `server_info` are registered last and given plain facts read
+from the router: `report_gap` the names of the tools registered so far, plus its
+own and `server_info`'s, and `server_info` the registered write tools.
+`serve_stdio` builds the sources from the environment.
 
 In later stages the composition root will construct configured endpoints; the
 server will own registration and dispatch; endpoint families will depend on the

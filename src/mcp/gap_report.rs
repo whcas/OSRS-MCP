@@ -1,6 +1,10 @@
 //! Local `report_gap` writes are available for the destinations configured on
 //! this server. The report file uses the same operations as `osrs-mcp gaps`.
 //!
+//! [`ReportGap`] implements the shared [`McpTool`] contract. It is given the
+//! kinds that have a destination, which it alone publishes, and the tool names
+//! it may accept.
+//!
 //! A report is a short note kept in a local file: nothing is sent anywhere and
 //! no issue is filed. It may be about a missing capability or a Wiki retrieval
 //! problem. A page that is simply not imported is not a gap report but a
@@ -11,33 +15,36 @@
 //!
 //! The text is chosen by the client, so it is bounded and checked before it is
 //! stored, and never echoed back. Tool names must be tools this server lists.
+//!
+//! The two hints that point the Wiki tools at `report_gap` are here too.
+
+use std::collections::BTreeSet;
 
 use jiff::Timestamp;
+use mcp_tool_contract::{McpTool, RegistrationError, ToolFailure, ToolMetadata};
 use rmcp::{
-    handler::server::{router::tool::ToolRouter, tool::schema_for_output, wrapper::Parameters},
-    model::{CallToolResult, ContentBlock, ErrorData, JsonObject},
+    model::{ErrorData, JsonObject, ToolAnnotations},
     schemars::JsonSchema,
-    serde_json, tool, tool_router,
+    serde_json,
 };
 use serde::{Deserialize, Serialize};
 
-use super::OsrsMcpServer;
 use super::availability::ReportKinds;
 use super::export_output::bounded_name_to;
 use super::wiki::{
     MAX_SITE_CHARS, MAX_TITLE_CHARS, WikiFailure, WikiFailureStatus, WikiSearch, WikiSourceOutput,
-    into_wiki_result, source_output,
+    source_output,
 };
 use super::wiki_page::found_page;
 use super::wiki_request_pages::{blocking as add_to_queue, queue_unavailable};
 use crate::gaps::commands::{self, GapCommandError, ReportRequest};
 use crate::gaps::{
-    GapField, GapReport, GapStoreError, GapText, MAX_TEXT_CHARS, MAX_TOOLS, MissingCapability,
-    RetrievalProblem,
+    GapField, GapReport, GapReportSource, GapStoreError, GapText, MAX_TEXT_CHARS, MAX_TOOLS,
+    MissingCapability, RetrievalProblem,
 };
 use crate::wiki::commands::{self as wiki_commands, PageRequest};
 use crate::wiki::queue_commands::{Motive, QueueChange};
-use crate::wiki::{Resolution, queue::RequestTitle};
+use crate::wiki::{LocalWikiSource, Resolution, queue::RequestTitle};
 
 /// The tool's name, as listed to clients and by `server_info`.
 pub(super) const TOOL_NAME: &str = "report_gap";
@@ -73,15 +80,16 @@ fn report_description(kinds: ReportKinds) -> String {
 }
 
 /// Removes from the input schema the kinds that `kinds` has no destination for.
-fn publish_only(kinds: ReportKinds, schema: &mut JsonObject) {
-    let Some(published) = schema
+/// Fails unless the schema lists each kind as a named constant, so a change in
+/// how it is generated cannot publish a disabled kind.
+fn publish_only(kinds: ReportKinds, schema: &mut JsonObject) -> Result<(), RegistrationError> {
+    let published = schema
         .get_mut("$defs")
         .and_then(|defs| defs.get_mut("GapKindInput"))
         .and_then(|kind| kind.get_mut("oneOf"))
         .and_then(serde_json::Value::as_array_mut)
-    else {
-        return;
-    };
+        .filter(|published| published.iter().all(|kind| kind["const"].is_string()))
+        .ok_or(RegistrationError::InvalidInputSchema)?;
     published.retain(|kind| {
         if kind["const"] == "missing_page" {
             kinds.missing_pages()
@@ -89,6 +97,7 @@ fn publish_only(kinds: ReportKinds, schema: &mut JsonObject) {
             kinds.reports()
         }
     });
+    Ok(())
 }
 
 /// What kind of gap is being reported.
@@ -111,7 +120,7 @@ pub enum GapKindInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
-struct ReportGapInput {
+pub(super) struct ReportGapInput {
     /// The kind of report to record at an available destination.
     kind: GapKindInput,
     /// `missing_capability`: what you were trying to do. `missing_page`: why the
@@ -218,24 +227,71 @@ impl GapFailure {
     }
 }
 
-#[tool_router(router = gap_report_router, vis = "pub(super)")]
-impl OsrsMcpServer {
-    /// Records a gap in a local file.
-    #[tool(
-        name = "report_gap",
-        annotations(
-            title = "Report a gap",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = false,
-            open_world_hint = false
-        ),
-        output_schema = schema_for_output::<GapReported>()
-    )]
-    async fn report_gap(
+/// The typed `report_gap` failure of the report file, or of the Wiki for a
+/// missing page. Each is sent as it is.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub(super) enum ReportGapFailure {
+    Reports(GapFailure),
+    Wiki(WikiFailure),
+}
+
+const fn reports_failed(failure: GapFailure) -> ToolFailure<ReportGapFailure> {
+    ToolFailure::Payload(ReportGapFailure::Reports(failure))
+}
+
+const fn wiki_failed(failure: WikiFailure) -> ToolFailure<ReportGapFailure> {
+    ToolFailure::Payload(ReportGapFailure::Wiki(failure))
+}
+
+/// A protocol error for arguments that decode but break a rule.
+fn invalid_values(message: String) -> ToolFailure<ReportGapFailure> {
+    ToolFailure::Protocol(ErrorData::invalid_params(message, None))
+}
+
+/// A protocol error for a blocking task that did not finish.
+fn task_failed(message: &'static str) -> ToolFailure<ReportGapFailure> {
+    ToolFailure::Protocol(ErrorData::internal_error(message, None))
+}
+
+/// The `report_gap` endpoint.
+#[derive(Debug)]
+pub(super) struct ReportGap {
+    /// The kinds with a destination, which alone are described and published.
+    pub(super) kinds: ReportKinds,
+    /// The names a missing-capability report may list.
+    pub(super) tool_names: BTreeSet<String>,
+    pub(super) gaps: GapReportSource,
+    pub(super) wiki: LocalWikiSource,
+}
+
+impl McpTool for ReportGap {
+    type Request = ReportGapInput;
+    type Response = GapReported;
+    type Failure = ReportGapFailure;
+
+    fn metadata(&self) -> ToolMetadata {
+        ToolMetadata::new(
+            TOOL_NAME,
+            report_description(self.kinds),
+            ToolAnnotations::with_title("Report a gap")
+                .read_only(false)
+                .destructive(false)
+                .idempotent(false)
+                .open_world(false),
+        )
+    }
+
+    fn refine_input_schema(&self, schema: &mut JsonObject) -> Result<(), RegistrationError> {
+        publish_only(self.kinds, schema)
+    }
+
+    // A kind that is not published can still be sent. It is refused because its
+    // source has no destination for it.
+    async fn execute(
         &self,
-        Parameters(input): Parameters<ReportGapInput>,
-    ) -> Result<CallToolResult, ErrorData> {
+        input: Self::Request,
+    ) -> Result<Self::Response, ToolFailure<Self::Failure>> {
         match input.kind {
             GapKindInput::MissingPage => self.request_missing_page(input).await,
             kind => self.record_gap(kind, input).await,
@@ -243,54 +299,37 @@ impl OsrsMcpServer {
     }
 }
 
-impl OsrsMcpServer {
-    /// The `report_gap` router, describing and publishing only `kinds`.
-    pub(super) fn gap_report_router_for(kinds: ReportKinds) -> ToolRouter<Self> {
-        let mut router = Self::gap_report_router();
-        if let Some(route) = router.map.get_mut(TOOL_NAME) {
-            route.attr.description = Some(report_description(kinds).into());
-            publish_only(
-                kinds,
-                std::sync::Arc::make_mut(&mut route.attr.input_schema),
-            );
-        }
-        router
-    }
-
+impl ReportGap {
     /// Counts a missing-capability or retrieval-problem report in the report
     /// file.
     async fn record_gap(
         &self,
         kind: GapKindInput,
         input: ReportGapInput,
-    ) -> Result<CallToolResult, ErrorData> {
-        let report = self
-            .gap_report(input)
-            .map_err(|message| ErrorData::invalid_params(message, None))?;
-        let Some(reports) = self.gap_source.writable_reports() else {
-            return into_result(Err(GapFailure::not_configured()));
-        };
+    ) -> Result<GapReported, ToolFailure<ReportGapFailure>> {
+        let report = self.gap_report(input).map_err(invalid_values)?;
+        let reports = self
+            .gaps
+            .writable_reports()
+            .ok_or_else(|| reports_failed(GapFailure::not_configured()))?;
         let request = ReportRequest {
             reports: reports.to_path_buf(),
             report,
             at: Timestamp::now(),
         };
-        let outcome = tokio::task::spawn_blocking(move || commands::report(&request))
+        let recorded = tokio::task::spawn_blocking(move || commands::report(&request))
             .await
-            .map_err(|_| ErrorData::internal_error("the report write task failed", None))?;
-        into_result(
-            outcome
-                .map_err(|error| failure(&error))
-                .map(|recorded| GapReported {
-                    status: GapOk::Ok,
-                    kind,
-                    is_new: Some(recorded.is_new),
-                    times_reported: Some(recorded.count.get()),
-                    requested_page: None,
-                    source: None,
-                    next_steps: NEXT_STEPS.to_owned(),
-                }),
-        )
+            .map_err(|_| task_failed("the report write task failed"))?
+            .map_err(|error| reports_failed(failure(&error)))?;
+        Ok(GapReported {
+            status: GapOk::Ok,
+            kind,
+            is_new: Some(recorded.is_new),
+            times_reported: Some(recorded.count.get()),
+            requested_page: None,
+            source: None,
+            next_steps: NEXT_STEPS.to_owned(),
+        })
     }
 
     /// Requests a page the Wiki tools say is not imported, after confirming
@@ -298,51 +337,56 @@ impl OsrsMcpServer {
     async fn request_missing_page(
         &self,
         input: ReportGapInput,
-    ) -> Result<CallToolResult, ErrorData> {
-        let ask = Self::missing_page_ask(input)
-            .map_err(|message| ErrorData::invalid_params(message, None))?;
-        if !self.wiki_source.queue_writes().allows_requests() {
-            return into_wiki_result::<GapReported>(Err(WikiFailure::new(
+    ) -> Result<GapReported, ToolFailure<ReportGapFailure>> {
+        let ask = missing_page_ask(input).map_err(invalid_values)?;
+        if !self.wiki.queue_writes().allows_requests() {
+            return Err(wiki_failed(WikiFailure::new(
                 WikiFailureStatus::QueueWritesDisabled,
                 "Wiki queue writes are disabled, so a missing page cannot be \
                  recorded. Nothing was recorded. Carry on answering without it.",
             )));
         }
-        let Some(corpus) = self.wiki_source.corpus(ask.site.clone()) else {
-            return into_wiki_result::<GapReported>(Err(WikiFailure::not_configured()));
-        };
+        let corpus = self
+            .wiki
+            .corpus(ask.site.clone())
+            .ok_or_else(|| wiki_failed(WikiFailure::not_configured()))?;
         let lookup = PageRequest {
             corpus,
             title: ask.title.as_str().to_owned(),
         };
         let found = tokio::task::spawn_blocking(move || wiki_commands::page(&lookup))
             .await
-            .map_err(|_| ErrorData::internal_error("the page lookup task failed", None))?;
-        let report = match found {
-            Ok(report) => report,
-            Err(error) => {
-                return into_wiki_result::<GapReported>(Err(WikiFailure::from(&error)));
-            }
-        };
-        let title = match missing_title(&report.resolution, &ask.title) {
-            Ok(title) => title,
-            Err(failure) => return into_wiki_result::<GapReported>(Err(failure)),
-        };
+            .map_err(|_| task_failed("the page lookup task failed"))?
+            .map_err(|error| wiki_failed(WikiFailure::from(&error)))?;
+        let title = missing_title(&found.resolution, &ask.title).map_err(wiki_failed)?;
         let motive = Motive {
             reason: queue_reason(&ask.reason),
             priority: None,
         };
-        let Some(request) = self.wiki_source.add_request(ask.site, vec![title], motive) else {
-            return into_wiki_result::<GapReported>(Err(queue_unavailable()));
-        };
-        let outcome = add_to_queue(request).await?;
-        into_wiki_result(outcome.map(|change| missing_page_output(&change)))
+        let request = self
+            .wiki
+            .add_request(ask.site, vec![title], motive)
+            .ok_or_else(|| wiki_failed(queue_unavailable()))?;
+        let outcome = add_to_queue(request).await.map_err(ToolFailure::Protocol)?;
+        outcome
+            .map(|change| missing_page_output(&change))
+            .map_err(wiki_failed)
     }
 
-    /// The page request the arguments describe, or fixed text saying which
-    /// rule they break. The text never quotes an argument.
-    fn missing_page_ask(input: ReportGapInput) -> Result<MissingPageAsk, String> {
+    /// The report the arguments describe, or fixed text saying which rule they
+    /// break. The text never quotes an argument.
+    fn gap_report(&self, input: ReportGapInput) -> Result<GapReport, String> {
         check_raw_lengths(&input)?;
+        match input.kind {
+            GapKindInput::MissingCapability => self.missing_capability(input),
+            GapKindInput::RetrievalProblem => retrieval_problem(input),
+            GapKindInput::MissingPage => {
+                Err("a missing_page request is not a gap report".to_owned())
+            }
+        }
+    }
+
+    fn missing_capability(&self, input: ReportGapInput) -> Result<GapReport, String> {
         let ReportGapInput {
             task,
             tools,
@@ -353,28 +397,25 @@ impl OsrsMcpServer {
             site,
             ..
         } = input;
-        if tools.is_some() || needed.is_some() || query.is_some() || section.is_some() {
+        if query.is_some() || page.is_some() || section.is_some() || site.is_some() {
             return Err(
-                "a missing_page report takes page, task and site, not tools, needed, query or \
-                 section"
+                "a missing_capability report takes task, needed and tools, not query, page, \
+                 section or site"
                     .to_owned(),
             );
         }
-        if site
-            .as_deref()
-            .is_some_and(|site| site.chars().count() > MAX_SITE_CHARS)
-        {
-            return Err(format!("site must be at most {MAX_SITE_CHARS} characters"));
+        let task = task.ok_or("a missing_capability report needs a task")?;
+        let needed = needed.ok_or("a missing_capability report needs needed")?;
+        let tools = tools.unwrap_or_default();
+        if tools.len() > MAX_TOOLS {
+            return Err(format!("at most {MAX_TOOLS} tools may be listed"));
         }
-        let page = page.ok_or("a missing_page report needs a page")?;
-        let task = task.ok_or("a missing_page report needs a task: why the page is wanted")?;
-        let title = RequestTitle::from_redirect_target(&page).map_err(|error| error.to_string())?;
-        let reason = GapText::parse(GapField::Task, &task).map_err(|error| error.to_string())?;
-        Ok(MissingPageAsk {
-            title,
-            reason: reason.as_str().to_owned(),
-            site,
-        })
+        if tools.iter().any(|tool| !self.tool_names.contains(tool)) {
+            return Err("tools must name tools this server lists".to_owned());
+        }
+        MissingCapability::new(&task, tools.iter().map(String::as_str), &needed)
+            .map(GapReport::MissingCapability)
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -415,6 +456,44 @@ struct MissingPageAsk {
     title: RequestTitle,
     reason: String,
     site: Option<String>,
+}
+
+/// The page request the arguments describe, or fixed text saying which
+/// rule they break. The text never quotes an argument.
+fn missing_page_ask(input: ReportGapInput) -> Result<MissingPageAsk, String> {
+    check_raw_lengths(&input)?;
+    let ReportGapInput {
+        task,
+        tools,
+        needed,
+        query,
+        page,
+        section,
+        site,
+        ..
+    } = input;
+    if tools.is_some() || needed.is_some() || query.is_some() || section.is_some() {
+        return Err(
+            "a missing_page report takes page, task and site, not tools, needed, query or \
+             section"
+                .to_owned(),
+        );
+    }
+    if site
+        .as_deref()
+        .is_some_and(|site| site.chars().count() > MAX_SITE_CHARS)
+    {
+        return Err(format!("site must be at most {MAX_SITE_CHARS} characters"));
+    }
+    let page = page.ok_or("a missing_page report needs a page")?;
+    let task = task.ok_or("a missing_page report needs a task: why the page is wanted")?;
+    let title = RequestTitle::from_redirect_target(&page).map_err(|error| error.to_string())?;
+    let reason = GapText::parse(GapField::Task, &task).map_err(|error| error.to_string())?;
+    Ok(MissingPageAsk {
+        title,
+        reason: reason.as_str().to_owned(),
+        site,
+    })
 }
 
 /// The title to request, or why none should be.
@@ -479,57 +558,6 @@ fn missing_page_output(change: &QueueChange) -> GapReported {
         requested_page: Some(requested),
         source: Some(source_output(&change.source)),
         next_steps: PAGE_NEXT_STEPS.to_owned(),
-    }
-}
-
-impl OsrsMcpServer {
-    /// The report the arguments describe, or fixed text saying which rule they
-    /// break. The text never quotes an argument.
-    fn gap_report(&self, input: ReportGapInput) -> Result<GapReport, String> {
-        check_raw_lengths(&input)?;
-        match input.kind {
-            GapKindInput::MissingCapability => self.missing_capability(input),
-            GapKindInput::RetrievalProblem => retrieval_problem(input),
-            GapKindInput::MissingPage => {
-                Err("a missing_page request is not a gap report".to_owned())
-            }
-        }
-    }
-
-    fn missing_capability(&self, input: ReportGapInput) -> Result<GapReport, String> {
-        let ReportGapInput {
-            task,
-            tools,
-            needed,
-            query,
-            page,
-            section,
-            site,
-            ..
-        } = input;
-        if query.is_some() || page.is_some() || section.is_some() || site.is_some() {
-            return Err(
-                "a missing_capability report takes task, needed and tools, not query, page, \
-                 section or site"
-                    .to_owned(),
-            );
-        }
-        let task = task.ok_or("a missing_capability report needs a task")?;
-        let needed = needed.ok_or("a missing_capability report needs needed")?;
-        let tools = tools.unwrap_or_default();
-        if tools.len() > MAX_TOOLS {
-            return Err(format!("at most {MAX_TOOLS} tools may be listed"));
-        }
-        if tools.iter().any(|tool| !self.lists_tool(tool)) {
-            return Err("tools must name tools this server lists".to_owned());
-        }
-        MissingCapability::new(&task, tools.iter().map(String::as_str), &needed)
-            .map(GapReport::MissingCapability)
-            .map_err(|error| error.to_string())
-    }
-
-    fn lists_tool(&self, name: &str) -> bool {
-        self.tool_router.has_route(name)
     }
 }
 
@@ -600,20 +628,6 @@ fn failure(error: &GapCommandError) -> GapFailure {
     }
 }
 
-/// Serialises the outcome: a failure is an error result whose text is the
-/// failure as JSON, with no structured content.
-fn into_result(outcome: Result<GapReported, GapFailure>) -> Result<CallToolResult, ErrorData> {
-    let internal = |_| ErrorData::internal_error("the result could not be serialised", None);
-    match outcome {
-        Ok(output) => serde_json::to_value(output)
-            .map(CallToolResult::structured)
-            .map_err(internal),
-        Err(failure) => serde_json::to_string(&failure)
-            .map(|text| CallToolResult::error(vec![ContentBlock::text(text)]))
-            .map_err(internal),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -636,6 +650,22 @@ mod tests {
 
     fn title(text: &str) -> RequestTitle {
         RequestTitle::parse(text).unwrap()
+    }
+
+    #[test]
+    fn a_schema_that_does_not_list_the_kinds_as_constants_cannot_be_narrowed() {
+        for schema in [
+            serde_json::json!({}),
+            serde_json::json!({ "$defs": { "GapKindInput": { "enum": ["missing_page"] } } }),
+            serde_json::json!({ "$defs": { "GapKindInput": { "oneOf": [{ "type": "string" }] } } }),
+        ] {
+            let mut schema = schema.as_object().unwrap().clone();
+            assert_eq!(
+                publish_only(ReportKinds::Queue, &mut schema),
+                Err(RegistrationError::InvalidInputSchema),
+                "{schema:?}"
+            );
+        }
     }
 
     #[test]

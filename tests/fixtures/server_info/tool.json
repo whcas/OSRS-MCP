@@ -1,0 +1,70 @@
+{
+  "name": "server_info",
+  "description": "Report this server's name, version, build commit and dirty state, whether it is read-only, any tools that write local data, and MCP capabilities. Deterministic; uses no external data.",
+  "inputSchema": {
+    "properties": {},
+    "type": "object"
+  },
+  "outputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "capabilities": {
+        "description": "MCP capability groups this server provides, such as `tools`.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "commit": {
+        "description": "Full Git commit captured at build time, or null if unavailable.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "dirty": {
+        "description": "Staged or unstaged tracked changes at build time, or null if unknown.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "name": {
+        "description": "Server package name.",
+        "type": "string"
+      },
+      "read_only": {
+        "description": "True when no tool changes local data: `write_tools` is empty. The server\nnever modifies game state either way.",
+        "type": "boolean"
+      },
+      "version": {
+        "description": "Server package version (semantic version).",
+        "type": "string"
+      },
+      "write_tools": {
+        "description": "Tools that change local data, sorted; empty unless the person enabled\none. Each is annotated as not read-only in tool discovery.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "name",
+      "version",
+      "commit",
+      "dirty",
+      "read_only",
+      "write_tools",
+      "capabilities"
+    ],
+    "type": "object"
+  },
+  "annotations": {
+    "title": "Server information",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  }
+}

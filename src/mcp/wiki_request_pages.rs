@@ -1,31 +1,31 @@
 //! The `request_wiki_pages` tool: add Wiki page titles to the local
 //! request queue.
 //!
-//! Registered when the Wiki source can add requests. It uses
-//! [`queue_commands::add`], the operation behind `osrs-mcp wiki queue add`, so
-//! titles, reasons, priorities and repeated requests follow the queue's rules
-//! and the two cannot drift. Here a request becomes a bounded call and an
-//! error becomes a fixed, safe status.
+//! [`RequestWikiPages`] implements the shared [`McpTool`] contract, depends only
+//! on the Wiki source and is registered when that source can add requests. It
+//! uses [`queue_commands::add`], the operation behind `osrs-mcp wiki queue add`,
+//! so titles, reasons, priorities and repeated requests follow the queue's rules
+//! and the two cannot drift. Here a request becomes a bounded call and an error
+//! becomes a fixed, safe status.
 //!
 //! A request is a note for a person: nothing is exported, imported or fetched,
 //! no site is contacted, and neither the Wiki database nor any request already
 //! on file is deleted. A repeated title merges its reason and keeps the highest
 //! priority; a dismissed request is reopened.
 
+use mcp_tool_contract::{McpTool, ToolFailure, ToolMetadata};
 use rmcp::{
-    handler::server::{tool::schema_for_output, wrapper::Parameters},
-    model::{CallToolResult, ErrorData},
+    model::{ErrorData, ToolAnnotations},
     schemars::JsonSchema,
-    tool, tool_router,
 };
 use serde::{Deserialize, Serialize};
 
-use super::OsrsMcpServer;
 use super::export_output::bounded_name_to;
 use super::wiki::{
     MAX_SITE_CHARS, MAX_TITLE_CHARS, WikiFailure, WikiFailureStatus, WikiOk, WikiSourceOutput,
-    into_wiki_result, source_output,
+    source_output,
 };
+use crate::wiki::LocalWikiSource;
 use crate::wiki::queue::QueueError;
 use crate::wiki::queue_commands::{self, AddRequest, Motive, QueueChange, QueueCommandError};
 use crate::wiki::request_store::RequestStoreError;
@@ -50,7 +50,7 @@ Special:Export on the Wiki, imports the XML with `osrs-mcp wiki import`, then ru
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
-struct RequestWikiPagesInput {
+pub(super) struct RequestWikiPagesInput {
     /// The page titles to request, 1 to 25. Spaces and underscores are the
     /// same, and a title repeated in this or an earlier call is one request.
     /// Each at most 255 bytes; titles containing `#`, brackets, `|`, `%`, `\`
@@ -86,38 +86,46 @@ pub struct WikiPagesRequested {
     pub next_steps: String,
 }
 
-#[tool_router(router = wiki_request_pages_router, vis = "pub(super)")]
-impl OsrsMcpServer {
-    /// Adds pages to the local request queue.
-    #[tool(
-        name = "request_wiki_pages",
-        description = "WRITES the local Wiki request queue. Records up to 25 page titles \
-                       as requests with a one-line reason and an optional priority, so a person \
-                       can export them by hand. It adds or merges requests (a repeated title \
-                       keeps all its reasons and its highest priority; a dismissed request is \
-                       reopened) and never deletes a request, a page or the Wiki database. It \
-                       exports, fetches and imports nothing and contacts no site: `wiki_requests` \
-                       then lists what is waiting. Titles with #, brackets, |, % or backslashes \
-                       are refused. Needs OSRS_MCP_WIKI_DB and OSRS_MCP_WIKI_QUEUE, and creates \
-                       the queue file if it does not exist.",
-        annotations(
-            title = "Request Wiki pages",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        ),
-        output_schema = schema_for_output::<WikiPagesRequested>()
-    )]
-    async fn request_wiki_pages(
+/// The `request_wiki_pages` endpoint.
+#[derive(Debug)]
+pub(super) struct RequestWikiPages {
+    pub(super) wiki: LocalWikiSource,
+}
+
+impl McpTool for RequestWikiPages {
+    type Request = RequestWikiPagesInput;
+    type Response = WikiPagesRequested;
+    type Failure = WikiFailure;
+
+    fn metadata(&self) -> ToolMetadata {
+        ToolMetadata::new(
+            TOOL_NAME,
+            "WRITES the local Wiki request queue. Records up to 25 page titles \
+             as requests with a one-line reason and an optional priority, so a person \
+             can export them by hand. It adds or merges requests (a repeated title \
+             keeps all its reasons and its highest priority; a dismissed request is \
+             reopened) and never deletes a request, a page or the Wiki database. It \
+             exports, fetches and imports nothing and contacts no site: `wiki_requests` \
+             then lists what is waiting. Titles with #, brackets, |, % or backslashes \
+             are refused. Needs OSRS_MCP_WIKI_DB and OSRS_MCP_WIKI_QUEUE, and creates \
+             the queue file if it does not exist.",
+            ToolAnnotations::with_title("Request Wiki pages")
+                .read_only(false)
+                .destructive(false)
+                .idempotent(true)
+                .open_world(false),
+        )
+    }
+
+    async fn execute(
         &self,
-        Parameters(input): Parameters<RequestWikiPagesInput>,
-    ) -> Result<CallToolResult, ErrorData> {
+        input: Self::Request,
+    ) -> Result<Self::Response, ToolFailure<Self::Failure>> {
         input
             .validate()
-            .map_err(|message| ErrorData::invalid_params(message, None))?;
-        if self.wiki_source.corpus(None).is_none() {
-            return into_wiki_result::<WikiPagesRequested>(Err(WikiFailure::not_configured()));
+            .map_err(|message| ToolFailure::Protocol(ErrorData::invalid_params(message, None)))?;
+        if self.wiki.corpus(None).is_none() {
+            return Err(ToolFailure::Payload(WikiFailure::not_configured()));
         }
         let RequestWikiPagesInput {
             titles,
@@ -126,11 +134,14 @@ impl OsrsMcpServer {
             site,
         } = input;
         let motive = Motive { reason, priority };
-        let Some(request) = self.wiki_source.add_request(site, titles, motive) else {
-            return into_wiki_result::<WikiPagesRequested>(Err(queue_unavailable()));
-        };
-        let outcome = blocking(request).await?;
-        into_wiki_result(outcome.map(|change| requested_output(&change)))
+        let request = self
+            .wiki
+            .add_request(site, titles, motive)
+            .ok_or_else(|| ToolFailure::Payload(queue_unavailable()))?;
+        let outcome = blocking(request).await.map_err(ToolFailure::Protocol)?;
+        outcome
+            .map(|change| requested_output(&change))
+            .map_err(ToolFailure::Payload)
     }
 }
 

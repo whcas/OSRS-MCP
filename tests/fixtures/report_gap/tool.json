@@ -1,0 +1,206 @@
+{
+  "name": "report_gap",
+  "description": "`report_gap` WRITES locally. Use only after falling back to another source, at most once per task for each gap. A search with no hits is not evidence of a gap. Keep each field to one short line without names, account details, item holdings, quoted chat or tool output. Nothing is sent anywhere or filed as an issue. Always keep answering the person. Record `missing_capability` (task, needed, optional tools) for something no tool could do, or `retrieval_problem` (query, page, optional section) when an imported page held the answer but search missed it. Repeats increment a count in the local report file. Use `missing_page` (page, task, optional site) after `wiki_page` says an exact title is not imported. It re-checks the title and adds a confirmed miss to the local Wiki request queue like `request_wiki_pages`, without writing a report.",
+  "inputSchema": {
+    "$defs": {
+      "GapKindInput": {
+        "description": "What kind of gap is being reported.",
+        "oneOf": [
+          {
+            "const": "missing_capability",
+            "description": "A task the tools could not finish. Give `task`, `needed` and,\noptionally, `tools`.",
+            "type": "string"
+          },
+          {
+            "const": "retrieval_problem",
+            "description": "A search that missed an imported page's answer. Give `query`, `page`\nand, optionally, `section`.",
+            "type": "string"
+          },
+          {
+            "const": "missing_page",
+            "description": "A page `wiki_page` says is not imported. Give `page`, `task` (why the\npage is wanted) and, optionally, `site`. Needs queue writes enabled.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "kind": {
+        "$ref": "#/$defs/GapKindInput",
+        "description": "The kind of report to record at an available destination."
+      },
+      "needed": {
+        "description": "`missing_capability` only. What was still needed, in one short line of at\nmost 200 characters. The same wording for the same gap is counted once.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "page": {
+        "description": "`retrieval_problem`: the title of the imported page that held the answer.\n`missing_page`: the title `wiki_page` said is not imported. As\n`wiki_page` takes it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "query": {
+        "description": "`retrieval_problem` only. The search that failed to surface the answer,\nat most 200 characters.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "section": {
+        "description": "`retrieval_problem` only. The section that held the answer, at most 200\ncharacters, if known.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "site": {
+        "description": "`missing_page` only. The site name of the source, as `wiki_status` lists\nit. Only needed when the database holds more than one source.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "task": {
+        "description": "`missing_capability`: what you were trying to do. `missing_page`: why the\npage is wanted. One short line of at most 200 characters; no names,\naccount details, item holdings or quoted chat.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "tools": {
+        "description": "`missing_capability` only. Names of this server's tools that could supply\npart of the task, at most 8. May be empty or absent.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "kind"
+    ],
+    "type": "object"
+  },
+  "outputSchema": {
+    "$defs": {
+      "GapKindInput": {
+        "description": "What kind of gap is being reported.",
+        "oneOf": [
+          {
+            "const": "missing_capability",
+            "description": "A task the tools could not finish. Give `task`, `needed` and,\noptionally, `tools`.",
+            "type": "string"
+          },
+          {
+            "const": "retrieval_problem",
+            "description": "A search that missed an imported page's answer. Give `query`, `page`\nand, optionally, `section`.",
+            "type": "string"
+          },
+          {
+            "const": "missing_page",
+            "description": "A page `wiki_page` says is not imported. Give `page`, `task` (why the\npage is wanted) and, optionally, `site`. Needs queue writes enabled.",
+            "type": "string"
+          }
+        ]
+      },
+      "GapOk": {
+        "description": "Always `ok`.",
+        "oneOf": [
+          {
+            "const": "ok",
+            "description": "The call succeeded.",
+            "type": "string"
+          }
+        ]
+      },
+      "WikiSourceOutput": {
+        "description": "The source a result came from, as the export header declared it.",
+        "properties": {
+          "base_url": {
+            "description": "The base URL in the export header. Untrusted and unverified, cut to\n300 characters.",
+            "type": "string"
+          },
+          "site_name": {
+            "description": "The site name in the export header. Untrusted, cut to 300 characters.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "site_name",
+          "base_url"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "is_new": {
+        "description": "`missing_capability` and `retrieval_problem` only: true if no one had\nreported this gap before.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "kind": {
+        "$ref": "#/$defs/GapKindInput",
+        "description": "The kind of gap recorded."
+      },
+      "next_steps": {
+        "description": "What happens next, and what this tool did not do.",
+        "type": "string"
+      },
+      "requested_page": {
+        "description": "`missing_page` only: the page now requested in the local queue, as the\nqueue spells it. For a redirect whose target is missing, the target.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "source": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/WikiSourceOutput"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "`missing_page` only: the source whose queue was changed."
+      },
+      "status": {
+        "$ref": "#/$defs/GapOk",
+        "description": "Always `ok`."
+      },
+      "times_reported": {
+        "description": "`missing_capability` and `retrieval_problem` only: how many times this\ngap has been reported, this call included.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "status",
+      "kind",
+      "next_steps"
+    ],
+    "type": "object"
+  },
+  "annotations": {
+    "title": "Report a gap",
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false
+  }
+}

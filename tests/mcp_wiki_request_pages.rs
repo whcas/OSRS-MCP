@@ -4,8 +4,9 @@
 //! No real Wiki content, network or local data is involved.
 //!
 //! They cover discovery with the setting off and on, the truth of the
-//! annotations and `server_info`, invalid input, repeated requests, and that no
-//! read-only tool changes the queue.
+//! annotations and `server_info`, refusals by the queue's rules, repeated
+//! requests, and that no read-only tool changes the queue. Exact results,
+//! protocol errors and accepted arguments are in `mcp_write_tools`.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -64,7 +65,7 @@ fn import_export(directory: &Path, database: &Path, site: &str, base: &str) {
 /// A temporary directory with a one-source database and the path where a queue
 /// would be. The queue does not exist yet.
 struct Fixture {
-    directory: TempDir,
+    _directory: TempDir,
     database: PathBuf,
     queue: PathBuf,
 }
@@ -81,7 +82,7 @@ impl Fixture {
         );
         let queue = directory.path().join("queue.sqlite");
         Self {
-            directory,
+            _directory: directory,
             database,
             queue,
         }
@@ -414,79 +415,7 @@ async fn a_request_never_changes_the_wiki_database() {
     assert_eq!(fs::read(&fixture.database).unwrap(), before);
 }
 
-// ---- configuration ----
-
-#[tokio::test]
-async fn a_missing_database_or_an_unknown_site_is_reported_and_nothing_is_created() {
-    let fixture = Fixture::new();
-    let missing = fixture.directory.path().join("absent.sqlite");
-    let source = LocalWikiSource::new(missing)
-        .with_queue(fixture.queue.clone())
-        .with_queue_writes(QueueWriteSetting::On);
-    let (client, server) = connect(source).await;
-    let result = call(&client, TOOL, request(&json!(["Bank"]), "needed")).await;
-    assert_eq!(failure(&result)["status"], "database_missing");
-    shut_down(client, server).await;
-
-    let (client, server) = connect(fixture.enabled()).await;
-    let mut arguments = request(&json!(["Bank"]), "needed");
-    arguments["site"] = json!("No such wiki");
-    let result = call(&client, TOOL, arguments).await;
-    assert_eq!(failure(&result)["status"], "unknown_site");
-    shut_down(client, server).await;
-    assert!(!fixture.queue.exists());
-}
-
 // ---- invalid input ----
-
-#[tokio::test]
-async fn arguments_outside_the_bounds_are_refused_before_anything_is_read_or_written() {
-    let fixture = Fixture::new();
-    let (client, server) = connect(fixture.enabled()).await;
-    let too_many: Vec<String> = (0..26).map(|index| format!("Page {index}")).collect();
-    let cases = [
-        json!({"titles": [], "reason": "needed"}),
-        json!({"titles": too_many, "reason": "needed"}),
-        json!({"titles": ["x".repeat(256)], "reason": "needed"}),
-        json!({"titles": ["Bank"], "reason": "x".repeat(513)}),
-        json!({"titles": ["Bank"], "reason": "needed", "site": "x".repeat(201)}),
-    ];
-    for case in &cases {
-        let error = refused(&client, TOOL, case).await;
-        assert!(
-            matches!(&error, rmcp::ServiceError::McpError(data) if data.code.0 == -32602),
-            "{error:?}"
-        );
-    }
-    assert!(!fixture.queue.exists(), "nothing was written");
-    shut_down(client, server).await;
-}
-
-#[tokio::test]
-async fn malformed_arguments_are_errors_that_write_nothing() {
-    let fixture = Fixture::new();
-    let (client, server) = connect(fixture.enabled()).await;
-    let cases = [
-        json!({"reason": "needed"}),
-        json!({"titles": ["Bank"]}),
-        json!({"titles": "Bank", "reason": "needed"}),
-        json!({"titles": ["Bank"], "reason": "needed", "priority": 256}),
-        json!({"titles": ["Bank"], "reason": "needed", "priority": -1}),
-        json!({"titles": ["Bank"], "reason": "needed", "dismiss": true}),
-    ];
-    for case in cases {
-        let outcome = client
-            .call_tool(CallToolRequestParams::new(TOOL).with_arguments(arguments(&case)))
-            .await;
-        let rejected = match outcome {
-            Err(_) => true,
-            Ok(result) => result.is_error == Some(true) && result.structured_content.is_none(),
-        };
-        assert!(rejected, "should be refused: {case}");
-    }
-    assert!(!fixture.queue.exists(), "nothing was written");
-    shut_down(client, server).await;
-}
 
 #[tokio::test]
 async fn titles_the_queue_refuses_are_a_fixed_failure_that_records_nothing() {

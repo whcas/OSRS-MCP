@@ -1,17 +1,25 @@
 //! The `server_info` tool: static facts about this server.
+//!
+//! [`ServerInfo`] implements the shared [`McpTool`] contract. It is told which
+//! write tools are registered and holds nothing else.
 
 use std::collections::BTreeMap;
+use std::future::ready;
 
+use mcp_tool_contract::{McpTool, NoArgs, RegistrationError, ToolFailure, ToolMetadata};
 use rmcp::{
-    Json,
-    model::{ErrorData, ServerCapabilities},
+    model::{ErrorData, JsonObject, ServerCapabilities, ToolAnnotations},
     schemars::JsonSchema,
-    serde_json, tool, tool_router,
+    serde_json,
 };
 use serde::Serialize;
 
-use super::{OsrsMcpServer, server_capabilities};
+use super::export_output::omit_schema_dialect;
+use super::server_capabilities;
 use crate::build_info;
+
+/// The tool's name, which `report_gap` accepts alongside the others.
+pub(super) const TOOL_NAME: &str = "server_info";
 
 /// Structured result of the `server_info` tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -35,27 +43,47 @@ pub struct ServerInfoOutput {
     pub capabilities: Vec<String>,
 }
 
-#[tool_router(router = info_router, vis = "pub(super)")]
-impl OsrsMcpServer {
-    /// Reports this server's name, version, read-only guarantee and capabilities.
-    #[tool(
-        name = "server_info",
-        description = "Report this server's name, version, build commit and dirty state, \
-                       whether it is read-only, any tools \
-                       that write local data, and MCP capabilities. Deterministic; uses no \
-                       external data.",
-        annotations(
-            title = "Server information",
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
+/// The `server_info` endpoint.
+#[derive(Debug)]
+pub(super) struct ServerInfo {
+    /// The registered tools that change local data, sorted.
+    pub(super) write_tools: Vec<String>,
+}
+
+impl McpTool for ServerInfo {
+    type Request = NoArgs;
+    type Response = ServerInfoOutput;
+    type Failure = ();
+
+    fn metadata(&self) -> ToolMetadata {
+        ToolMetadata::new(
+            TOOL_NAME,
+            "Report this server's name, version, build commit and dirty state, \
+             whether it is read-only, any tools \
+             that write local data, and MCP capabilities. Deterministic; uses no \
+             external data.",
+            ToolAnnotations::with_title("Server information")
+                .read_only(true)
+                .destructive(false)
+                .idempotent(true)
+                .open_world(false),
         )
-    )]
-    fn server_info(&self) -> Result<Json<ServerInfoOutput>, ErrorData> {
-        server_info_output(self.write_tools())
-            .map(Json)
-            .map_err(|error| ErrorData::internal_error(error.to_string(), None))
+    }
+
+    fn refine_input_schema(&self, schema: &mut JsonObject) -> Result<(), RegistrationError> {
+        omit_schema_dialect(schema);
+        Ok(())
+    }
+
+    fn execute(
+        &self,
+        _: Self::Request,
+    ) -> impl Future<Output = Result<Self::Response, ToolFailure<Self::Failure>>> + Send {
+        ready(
+            server_info_output(self.write_tools.clone()).map_err(|error| {
+                ToolFailure::Protocol(ErrorData::internal_error(error.to_string(), None))
+            }),
+        )
     }
 }
 

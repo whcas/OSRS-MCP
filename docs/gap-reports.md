@@ -101,7 +101,10 @@ answering the person whether the call succeeds or fails. The server cannot see a
 task, so "once per gap" is the agent's part: the server counts every call that
 reaches it. A report the rules refuse is a protocol error naming the rule, and
 nothing is written; if no file is configured, or the file is not one this server
-can write, the call fails with a fixed status and nothing is written.
+can write, the call fails with a fixed status and nothing is written. Arguments
+that do not match the schema, such as an unknown field or kind or a value of the
+wrong type, are a tool error with the fixed text
+`failed to deserialize parameters`, and nothing is written.
 
 ## What a report holds
 

@@ -1,0 +1,118 @@
+{
+  "name": "request_wiki_pages",
+  "description": "WRITES the local Wiki request queue. Records up to 25 page titles as requests with a one-line reason and an optional priority, so a person can export them by hand. It adds or merges requests (a repeated title keeps all its reasons and its highest priority; a dismissed request is reopened) and never deletes a request, a page or the Wiki database. It exports, fetches and imports nothing and contacts no site: `wiki_requests` then lists what is waiting. Titles with #, brackets, |, % or backslashes are refused. Needs OSRS_MCP_WIKI_DB and OSRS_MCP_WIKI_QUEUE, and creates the queue file if it does not exist.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "priority": {
+        "description": "How urgent the request is, 0 to 255; higher is exported first. Absent\nis 0. A request keeps the highest priority it was given.",
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "reason": {
+        "description": "Why the pages are wanted: one non-empty line of at most 512 bytes,\nkept with each request.",
+        "type": "string"
+      },
+      "site": {
+        "description": "The site name of the source the queue is for, as `wiki_status` lists\nit. Only needed when the database holds more than one source.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "titles": {
+        "description": "The page titles to request, 1 to 25. Spaces and underscores are the\nsame, and a title repeated in this or an earlier call is one request.\nEach at most 255 bytes; titles containing `#`, brackets, `|`, `%`, `\\`\nor control characters are refused.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "titles",
+      "reason"
+    ],
+    "type": "object"
+  },
+  "outputSchema": {
+    "$defs": {
+      "WikiOk": {
+        "description": "Always `ok`; failures are error results instead.",
+        "oneOf": [
+          {
+            "const": "ok",
+            "description": "The call succeeded.",
+            "type": "string"
+          }
+        ]
+      },
+      "WikiSourceOutput": {
+        "description": "The source a result came from, as the export header declared it.",
+        "properties": {
+          "base_url": {
+            "description": "The base URL in the export header. Untrusted and unverified, cut to\n300 characters.",
+            "type": "string"
+          },
+          "site_name": {
+            "description": "The site name in the export header. Untrusted, cut to 300 characters.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "site_name",
+          "base_url"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "next_steps": {
+        "description": "What happens next, and what this tool did not do.",
+        "type": "string"
+      },
+      "requested": {
+        "description": "The titles now requested, as the queue spells them (underscores as\nspaces, first letter capitalised) and without repeats, in the order\ngiven. A title that was already requested is listed too: its reason is\nmerged and its priority is the higher of the two.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "requested_count": {
+        "description": "How many titles are in `requested`.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "source": {
+        "$ref": "#/$defs/WikiSourceOutput",
+        "description": "The source whose queue was changed."
+      },
+      "status": {
+        "$ref": "#/$defs/WikiOk",
+        "description": "Always `ok`."
+      }
+    },
+    "required": [
+      "status",
+      "source",
+      "requested",
+      "requested_count",
+      "next_steps"
+    ],
+    "type": "object"
+  },
+  "annotations": {
+    "title": "Request Wiki pages",
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  }
+}
