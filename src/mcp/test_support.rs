@@ -219,10 +219,14 @@ pub(super) async fn assert_calls(
 
 /// Asserts that each of `cases` is a tool error with one text block and no
 /// structured content, made without a market request. The text is not pinned.
-pub(super) async fn assert_malformed(tool: &'static str, cases: &[Option<Value>]) {
+/// `market` must answer requests, so that one is counted rather than panicking.
+pub(super) async fn assert_malformed(
+    market: &Arc<FakeMarket>,
+    tool: &'static str,
+    cases: &[Option<Value>],
+) {
     for version in VERSIONS {
-        let market = Arc::new(FakeMarket::default());
-        let client = connect_on(&market, &version).await;
+        let client = connect_on(market, &version).await;
         for arguments in cases {
             let result = wire_result(&client, tool, arguments.as_ref()).await;
             let context = format!("{version:?} {arguments:?}: {result}");

@@ -660,6 +660,7 @@ mod tests {
     #[tokio::test]
     async fn malformed_arguments_are_rejected_without_a_request() {
         assert_malformed(
+            &FakeMarket::with_mapping(Ok(sample_mapping())),
             "item_search",
             &[
                 Some(json!({ "name": "ab", "extra": 1 })),

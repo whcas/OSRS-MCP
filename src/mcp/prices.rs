@@ -610,6 +610,7 @@ mod tests {
     #[tokio::test]
     async fn malformed_arguments_are_rejected_without_a_request() {
         assert_malformed(
+            &FakeMarket::with_latest(Ok(latest_with(None))),
             "item_prices",
             &[
                 None,
