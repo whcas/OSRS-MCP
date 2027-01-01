@@ -2,7 +2,7 @@
 
 - Status: Accepted (design agreed in #205)
 - Date: 2027-01-01
-- Related issues or PRs: #200, #205, ADR-0001, ADR-0010
+- Related issues or PRs: #200, #205, #208, ADR-0001, ADR-0010, ADR-0012 (argument diagnostics)
 
 ## Context
 
@@ -23,12 +23,13 @@ instance and returns a native SDK route, sharing the instance with Arc and
 erasing its type only at the SDK boundary. The server owns route registration,
 unique names and dispatch; composition decides availability and dependencies.
 
-Use `ToolRoute::new_dyn` and the SDK's JSON object parsing and structured
-response conversion inside the adapter. The SDK's raw deserialization and
-serialization error messages can contain untrusted input or internal details,
-so the adapter returns a fixed, client-safe diagnostic while preserving its
-wire category. Endpoint-authored failure messages retain their explicit wire
-classification. The SDK router recognises its own decoding errors by a message
+Use `ToolRoute::new_dyn` and the SDK's structured response conversion inside the
+adapter. The SDK's raw deserialization and serialization error messages can
+contain untrusted input or internal details, so the adapter returns its own
+client-safe text while preserving their wire category: a fixed message for
+serialization, and the guidance proposed in
+[ADR-0012](0012-explain-rejected-arguments.md) for arguments. Endpoint-authored
+failure messages retain their explicit wire classification. The SDK router recognises its own decoding errors by a message
 prefix and converts them to tool errors after the route returns, so the adapter
 prepends text to an explicit invalid-params error that collides with it. The
 alternatives were to lose the classification or to reimplement SDK dispatch.

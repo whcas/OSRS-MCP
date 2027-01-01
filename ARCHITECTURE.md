@@ -8,13 +8,15 @@ plan; ordinary work still targets `main`.
 | --- | --- | --- |
 | `osrs-mcp` (repository root) | Existing CLI, application composition, MCP server and tool families, domain/data-access implementations | [Library](src/lib.rs), [MCP server](src/mcp/mod.rs), [application tests](tests/) |
 | `mcp-tool-contract` | Typed MCP endpoint interface and common route adaptation | [README](crates/mcp-tool-contract/README.md), [public API](crates/mcp-tool-contract/src/lib.rs), [contract tests](crates/mcp-tool-contract/tests/contracts.rs) |
+| `serde-diagnostics` | Where and why a JSON value does not fit a Serde type, without its content | [README](crates/serde-diagnostics/README.md), [public API](crates/serde-diagnostics/src/lib.rs), [contract tests](crates/serde-diagnostics/tests/contracts.rs) |
 
-Neither workspace crate depends on the other yet. The first tool adoption will
-add a dependency from the application to the independent contract; never the
-reverse. The contract depends on the public rmcp SDK and serialization types,
-not on application code, domain services or persistence. Its tests use the SDK
-client. The existing application, its tools and its data ownership remain
-unchanged.
+`mcp-tool-contract` depends on `serde-diagnostics`, which is a leaf: it knows
+nothing of MCP, schemas or OSRS. The application depends on neither yet. The first
+tool adoption will add a dependency from the application to the independent
+contract; never the reverse. The contract otherwise depends on the public rmcp SDK
+and serialization types, not on application code, domain services or persistence.
+Its tests use the SDK client. The existing application, its tools and its data
+ownership remain unchanged.
 
 In later stages the composition root will construct configured endpoints; the
 server will own registration and dispatch; endpoint families will depend on the
@@ -25,6 +27,8 @@ responsibilities, not current crate boundaries.
   conformance suites.
 - [ADR-0011](docs/adr/0011-typed-mcp-tool-contract.md): typed instance-based
   endpoint contract.
+- [ADR-0012](docs/adr/0012-explain-rejected-arguments.md) (proposed): explaining
+  rejected arguments.
 
 Run `scripts/check.sh` and `scripts/check.sh audit` from the root to verify the
 workspace. The default Cargo member remains `osrs-mcp` for existing developer
