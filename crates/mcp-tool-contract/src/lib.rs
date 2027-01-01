@@ -15,7 +15,7 @@ use rmcp::{
         schema_for_output,
     },
     model::{
-        CallToolResponse, CallToolResult, ContentBlock, ErrorData, JsonObject, Tool,
+        CallToolResponse, CallToolResult, ContentBlock, ErrorCode, ErrorData, JsonObject, Tool,
         ToolAnnotations,
     },
     schemars::{JsonSchema, Schema, SchemaGenerator},
@@ -143,6 +143,10 @@ pub enum ToolFailure<E> {
     /// It is not structured success content and does not use the success schema.
     Payload(E),
     /// An explicitly classified MCP/JSON-RPC error, not a tool result.
+    ///
+    /// Passed through unchanged, except that an invalid-params message starting
+    /// with the SDK-reserved `failed to deserialize parameters:` is prefixed with
+    /// `invalid parameters: `. The SDK would otherwise make it a tool error.
     Protocol(ErrorData),
 }
 
@@ -234,6 +238,23 @@ fn serialization_error() -> ErrorData {
     ErrorData::internal_error("the result could not be serialised", None)
 }
 
+/// Prefix by which the pinned SDK router recognises its own argument-decoding
+/// errors, which it converts to tool errors. The SDK does not export it.
+const SDK_DECODING_ERROR_PREFIX: &str = "failed to deserialize parameters:";
+
+/// Keeps an explicit protocol error from matching the SDK's conversion rule.
+///
+/// The router applies that rule to everything a route returns, so the adapter
+/// can only avoid it by changing how the message starts.
+fn preserve_protocol_error(mut error: ErrorData) -> ErrorData {
+    if error.code == ErrorCode::INVALID_PARAMS
+        && error.message.starts_with(SDK_DECODING_ERROR_PREFIX)
+    {
+        error.message = format!("invalid parameters: {}", error.message).into();
+    }
+    error
+}
+
 fn encode<R, E>(outcome: Result<R, ToolFailure<E>>) -> Result<CallToolResponse, ErrorData>
 where
     R: Serialize + JsonSchema + 'static,
@@ -247,6 +268,6 @@ where
         Err(ToolFailure::Payload(payload)) => serde_json::to_string(&payload)
             .map(|text| text_error(text).into())
             .map_err(|_| serialization_error()),
-        Err(ToolFailure::Protocol(error)) => Err(error),
+        Err(ToolFailure::Protocol(error)) => Err(preserve_protocol_error(error)),
     }
 }

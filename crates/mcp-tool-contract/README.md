@@ -39,8 +39,11 @@ The independent boundary for a concrete MCP endpoint. See
   preserves the explicitly classified SDK error. Serialization failure becomes
   a fixed internal error. The endpoint must construct client-safe failures;
   don't copy raw inputs, private paths or internal diagnostics into them.
-  Avoid the SDK-reserved deserialization-error prefix for explicit protocol
-  errors. There is no automatic retry or side effect in registration.
+  The pinned SDK router converts any invalid-params error whose message starts
+  with `failed to deserialize parameters:` into a tool error. To keep an explicit
+  `Protocol` failure a protocol error, the adapter prefixes such a message with
+  `invalid parameters: `; its code and data, and all other protocol errors, are
+  unchanged. There is no automatic retry or side effect in registration.
 - Output shape, units, bounds, source provenance, semantic failure precedence,
   and actual IO/write permissions belong to the tool and underlying domain.
   The contract has no OSRS, storage, configuration, transport or application

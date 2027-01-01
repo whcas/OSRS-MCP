@@ -86,6 +86,35 @@ async fn connect(server: Harness) -> (Client, JoinHandle<()>) {
     (().serve(client_io).await.unwrap(), running)
 }
 
+// Each version uses its own real SDK lifecycle and result conversion.
+#[expect(
+    clippy::unwrap_used,
+    reason = "fixture client must negotiate the requested version"
+)]
+async fn connect_with_version(
+    server: Harness,
+    version: &ProtocolVersion,
+) -> (Client, JoinHandle<()>) {
+    let (client_io, server_io) = tokio::io::duplex(16 * 1024);
+    let running = start(server, server_io);
+    let lifecycle = if *version == ProtocolVersion::V_2026_07_28 {
+        ClientLifecycleMode::Discover {
+            preferred_versions: vec![version.clone()],
+        }
+    } else {
+        ClientLifecycleMode::Initialize
+    };
+    let client = tokio::time::timeout(
+        Duration::from_secs(5),
+        ().serve_with_lifecycle(client_io, lifecycle),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(client.peer_info().unwrap().protocol_version, *version);
+    (client, running)
+}
+
 #[expect(
     clippy::unwrap_used,
     reason = "fixture shutdown must finish within its deadline"
@@ -341,6 +370,29 @@ impl McpTool for BadInput {
 
     fn execute(&self, request: u32) -> impl Future<Output = Result<u32, ToolFailure<()>>> + Send {
         ready(Ok(request))
+    }
+}
+
+// Always fails with the configured protocol error.
+struct Rejecting {
+    error: ErrorData,
+}
+
+impl McpTool for Rejecting {
+    type Request = NoArgs;
+    type Response = u32;
+    type Failure = ();
+
+    fn metadata(&self) -> ToolMetadata {
+        ToolMetadata::new(
+            "rejecting",
+            "Synthetic protocol failure",
+            annotations("Rejecting", true),
+        )
+    }
+
+    fn execute(&self, _: NoArgs) -> impl Future<Output = Result<u32, ToolFailure<()>>> + Send {
+        ready(Err(ToolFailure::Protocol(self.error.clone())))
     }
 }
 
@@ -788,23 +840,7 @@ async fn conformance_check_detects_an_intentionally_wrong_implementation() {
 #[tokio::test]
 async fn sdk_preserves_legacy_text_fallback_and_current_structured_scalar() {
     for version in [ProtocolVersion::V_2025_11_25, ProtocolVersion::V_2026_07_28] {
-        let (client_io, server_io) = tokio::io::duplex(16 * 1024);
-        let running = start(fixture(Some(false)).server, server_io);
-        let lifecycle = if version == ProtocolVersion::V_2026_07_28 {
-            ClientLifecycleMode::Discover {
-                preferred_versions: vec![version.clone()],
-            }
-        } else {
-            ClientLifecycleMode::Initialize
-        };
-        let client = tokio::time::timeout(
-            Duration::from_secs(5),
-            ().serve_with_lifecycle(client_io, lifecycle),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(client.peer_info().unwrap().protocol_version, version);
+        let (client, running) = connect_with_version(fixture(Some(false)).server, &version).await;
 
         let result = call(&client, "status", None).await.unwrap();
         assert_ne!(result.is_error, Some(true));
@@ -823,5 +859,59 @@ async fn sdk_preserves_legacy_text_fallback_and_current_structured_scalar() {
         .unwrap_err();
         assert_protocol_error(&error, ErrorCode::INVALID_PARAMS);
         finish(client, running).await;
+    }
+}
+
+#[expect(
+    clippy::panic,
+    reason = "assertion helper reports a lost protocol classification"
+)]
+async fn received_protocol_error(error: ErrorData, version: &ProtocolVersion) -> ErrorData {
+    let mut server = Harness::new();
+    server.add(Rejecting { error });
+    let (client, running) = connect_with_version(server, version).await;
+    let outcome = call(&client, "rejecting", None).await;
+    finish(client, running).await;
+    match outcome {
+        Err(ServiceError::McpError(received)) => received,
+        other => panic!("not a protocol error: {other:?}"),
+    }
+}
+
+// The pinned SDK router turns invalid-params errors with its own argument
+// decoding prefix into tool errors, whichever layer raised them.
+#[tokio::test]
+async fn protocol_failures_with_the_sdk_reserved_prefix_stay_protocol_errors() {
+    for version in [ProtocolVersion::V_2025_11_25, ProtocolVersion::V_2026_07_28] {
+        for data in [None, Some(json!({"field": "amount"}))] {
+            let error = ErrorData::invalid_params(
+                "failed to deserialize parameters: reserved",
+                data.clone(),
+            );
+            assert_eq!(
+                received_protocol_error(error, &version).await,
+                ErrorData::invalid_params(
+                    "invalid parameters: failed to deserialize parameters: reserved",
+                    data,
+                )
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn other_protocol_failures_reach_the_client_unchanged() {
+    for version in [ProtocolVersion::V_2025_11_25, ProtocolVersion::V_2026_07_28] {
+        for error in [
+            ErrorData::invalid_params("number is reserved", Some(json!({"number": 1}))),
+            ErrorData::invalid_params("failed to deserialize parameters", None),
+            ErrorData::invalid_params("note: failed to deserialize parameters: x", None),
+            ErrorData::internal_error("failed to deserialize parameters: x", None),
+        ] {
+            assert_eq!(
+                received_protocol_error(error.clone(), &version).await,
+                error
+            );
+        }
     }
 }

@@ -28,7 +28,11 @@ response conversion inside the adapter. The SDK's raw deserialization and
 serialization error messages can contain untrusted input or internal details,
 so the adapter returns a fixed, client-safe diagnostic while preserving its
 wire category. Endpoint-authored failure messages retain their explicit wire
-classification. The adapter does not implement a competing protocol or
+classification. The SDK router recognises its own decoding errors by a message
+prefix and converts them to tool errors after the route returns, so the adapter
+prepends text to an explicit invalid-params error that collides with it. The
+alternatives were to lose the classification or to reimplement SDK dispatch.
+The adapter does not implement a competing protocol or
 negotiate versions itself. The public contract directly uses the SDK model
 types where useful. SDK schema generation checks the input root type before
 refinement; the adapter checks it again afterwards, together with the JSON shape
