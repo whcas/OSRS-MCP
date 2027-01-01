@@ -1023,6 +1023,15 @@ mod tests {
         assert_eq!(output.sources[0].oldest_revision_saved_at, None);
     }
 
+    #[tokio::test]
+    async fn a_read_task_that_fails_is_an_internal_error() {
+        let outcome = blocking(|| -> Result<(), CommandError> { panic!("synthetic") }).await;
+        assert_eq!(
+            outcome.unwrap_err(),
+            ErrorData::internal_error("the Wiki read task failed", None)
+        );
+    }
+
     #[test]
     fn command_errors_map_to_fixed_messages_that_quote_nothing() {
         let statuses = [

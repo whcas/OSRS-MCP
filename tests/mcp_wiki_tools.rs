@@ -5,6 +5,12 @@
 
 #[path = "mcp_wiki_tools/fairy_ring.rs"]
 mod fairy_ring;
+#[path = "common/protocol_error.rs"]
+mod protocol_error;
+#[path = "common/wire.rs"]
+mod wire;
+#[path = "mcp_wiki_tools/wire_behaviour.rs"]
+mod wire_behaviour;
 
 use std::fmt::Write as _;
 use std::fs;
