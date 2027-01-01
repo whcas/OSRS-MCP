@@ -264,7 +264,6 @@ async fn invalid_values_are_protocol_errors_that_write_nothing() {
     ];
 
     let stores = Stores::new();
-    stores.seed();
     let missing_database = LocalWikiSource::new(stores.path("absent.sqlite"));
     for version in VERSIONS {
         // The values are checked before the database is looked for.
@@ -308,7 +307,6 @@ async fn malformed_arguments_are_one_text_tool_error_that_writes_nothing() {
         Some(json!({ "titles": ["Bank"], "reason": "needed", "dismiss": true })),
     ];
     let stores = Stores::new();
-    stores.seed();
     for version in VERSIONS {
         let (client, server) = connect(stores.sources(Config::Both), &version).await;
         let before = stores.snapshot();

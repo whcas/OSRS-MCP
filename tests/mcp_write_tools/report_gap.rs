@@ -15,7 +15,7 @@ use osrs_mcp::mcp::ServerSources;
 use osrs_mcp::wiki::LocalWikiSource;
 use serde_json::{Value, json};
 
-use crate::fixture::{Config, Stores, connect, shut_down};
+use crate::fixture::{Config, REPORTING, Stores, connect, shut_down};
 use crate::protocol_error::protocol_error;
 use crate::wire::{self, VERSIONS, negotiated, tool_error, wire_result};
 
@@ -345,7 +345,6 @@ fn already_imported() -> Value {
 #[tokio::test]
 async fn missing_page_lookup_failures_keep_their_text_and_queue_nothing() {
     let stores = Stores::new();
-    stores.seed();
     let unresolvable = failure(
         "redirect_unresolvable",
         "The redirects loop or are longer than this server follows.",
@@ -598,6 +597,10 @@ fn bad_titles_and_sections() -> Vec<(Value, &'static str)> {
             with(missing_page("Bank"), "task", long),
             "the task is longer than 200 characters",
         ),
+        (
+            with(missing_page("Bank"), "task", json!("a\u{1b}b")),
+            "the task holds a control character",
+        ),
         // The page is checked before the task.
         (
             with(missing_page("a|b"), "task", json!("")),
@@ -611,7 +614,6 @@ fn bad_titles_and_sections() -> Vec<(Value, &'static str)> {
 async fn invalid_values_are_protocol_errors_that_write_nothing() {
     let cases = invalid_values();
     let stores = Stores::new();
-    stores.seed();
     for version in VERSIONS {
         for sources in [
             stores.sources(Config::ReportFile),
@@ -652,9 +654,8 @@ async fn malformed_arguments_are_one_text_tool_error_that_writes_nothing() {
         Some(with(missing_page("Bank"), "page", json!(["Bank"]))),
     ];
     let stores = Stores::new();
-    stores.seed();
     for version in VERSIONS {
-        for config in [Config::Queue, Config::Both] {
+        for config in REPORTING {
             let (client, server) = connect(stores.sources(config), &version).await;
             let before = stores.snapshot();
             wire::assert_malformed(&client, TOOL, &cases).await;
