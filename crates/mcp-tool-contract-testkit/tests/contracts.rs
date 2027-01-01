@@ -264,6 +264,15 @@ fn a_test_server_refuses_an_endpoint_the_contract_rejects() {
 
 // ---- connections ----
 
+// Consumers loop over `VERSIONS`, so a missing lifecycle would go unnoticed.
+#[test]
+fn both_supported_lifecycles_are_listed() {
+    assert_eq!(
+        VERSIONS.each_ref().map(ProtocolVersion::as_str),
+        ["2025-11-25", "2026-07-28"]
+    );
+}
+
 #[tokio::test]
 async fn each_lifecycle_is_negotiated_and_remembered() {
     for version in VERSIONS {
@@ -296,6 +305,14 @@ async fn closing_reports_a_server_that_did_not_end_cleanly() {
     let message = problem(client.close().await);
     assert!(message.contains("2026-07-28"), "{message}");
     assert!(message.contains("server"), "{message}");
+}
+
+#[tokio::test]
+async fn closing_reports_a_server_task_that_was_ended() {
+    let client = connect(server_with(GREET), &VERSIONS[0]).await.unwrap();
+    client.server_abort_handle().abort();
+    let message = problem(client.close().await);
+    assert!(message.contains("the server task failed"), "{message}");
 }
 
 #[tokio::test]
@@ -351,6 +368,35 @@ async fn a_different_result_is_rejected() {
             assert!(message.contains(part), "no {part:?} in: {message}");
         }
     }
+}
+
+#[tokio::test]
+async fn every_part_of_a_result_is_compared() {
+    let returned = |text: &str, structured: Value, is_error: bool| {
+        let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
+        result.structured_content = Some(structured);
+        result.is_error = Some(is_error);
+        Canned::returning(result)
+    };
+    let greeting = || json!({ "greeting": "Hello Ada" });
+    let expected = success(HELLO).unwrap();
+    let version = &VERSIONS[0];
+
+    for wrong in [
+        returned("other text", greeting(), false),
+        returned(HELLO, json!({ "greeting": "other" }), false),
+        returned(HELLO, greeting(), true),
+    ] {
+        let client = connect(wrong, version).await.unwrap();
+        let message = problem(check_result(&client, "canned", None, &expected).await);
+        assert_names(&message, "canned", version, "the result differs");
+    }
+
+    let right = returned(HELLO, greeting(), false);
+    let client = connect(right, version).await.unwrap();
+    check_result(&client, "canned", None, &expected)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -455,9 +501,17 @@ async fn a_different_missing_or_unreadable_discovery_entry_is_rejected() {
     for version in VERSIONS {
         let client = connect(server_with(GREET), &version).await.unwrap();
 
-        let changed = GREET_ENTRY.replace("Greets someone", "Greets anyone");
-        let message = problem(check_discovery_entry(&client, "greet", &changed).await);
-        assert_names(&message, "greet", &version, "discovery entry differs");
+        for (part, other) in [
+            ("Greets someone", "Greets anyone"),
+            (r#""required": ["name"]"#, r#""required": []"#),
+            (r#""required": ["greeting"]"#, r#""required": []"#),
+            (r#""readOnlyHint": true"#, r#""readOnlyHint": false"#),
+        ] {
+            let changed = GREET_ENTRY.replace(part, other);
+            assert_ne!(changed, GREET_ENTRY, "{part}");
+            let message = problem(check_discovery_entry(&client, "greet", &changed).await);
+            assert_names(&message, "greet", &version, "discovery entry differs");
+        }
 
         let message = problem(check_discovery_entry(&client, "absent", GREET_ENTRY).await);
         assert_names(&message, "absent", &version, "not listed");
@@ -496,6 +550,16 @@ async fn an_endpoint_that_accepts_malformed_arguments_is_rejected() {
         );
         assert!(message.contains("surprise"), "{message}");
     }
+}
+
+#[tokio::test]
+async fn every_malformed_case_is_checked() {
+    let cases = [Some(json!({ "name": 1 })), Some(name("Ada"))];
+    let version = &VERSIONS[0];
+    let client = connect(server_with(GREET), version).await.unwrap();
+    let message = problem(check_malformed(&client, "greet", &cases).await);
+    assert_names(&message, "greet", version, "not rejected as a tool error");
+    assert!(message.contains("Ada"), "{message}");
 }
 
 #[tokio::test]
