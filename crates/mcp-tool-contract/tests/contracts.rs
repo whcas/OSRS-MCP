@@ -110,6 +110,7 @@ fn annotations(title: &str, reads: bool) -> ToolAnnotations {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
 struct ScaleRequest {
     #[serde(rename = "amount")]
@@ -120,6 +121,7 @@ struct ScaleRequest {
 }
 
 #[derive(Serialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
 struct ScaleResponse {
     total: u64,
     label: Option<String>,
@@ -161,6 +163,7 @@ impl McpTool for Scale {
 }
 
 #[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
 enum Kind {
     Note,
@@ -168,6 +171,7 @@ enum Kind {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
 struct RecordRequest {
     kind: Kind,
@@ -175,6 +179,7 @@ struct RecordRequest {
 }
 
 #[derive(Serialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
 struct RecordResponse {
     written: u32,
 }
@@ -267,6 +272,7 @@ impl McpTool for Status {
 }
 
 #[derive(JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
 struct BrokenResponse {}
 
 impl Serialize for BrokenResponse {
