@@ -5,13 +5,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use mcp_tool_contract::{McpTool, NoArgs, RegistrationError, ToolFailure, ToolMetadata, into_route};
+use mcp_tool_contract::{
+    McpTool, NoArgs, RegistrationError, ToolFailure, ToolMetadata, into_route,
+};
 use rmcp::{
     ServerHandler, ServiceError, ServiceExt,
     handler::server::router::tool::{ToolRoute, ToolRouter},
     model::{
-        CallToolRequestParams, CallToolResult, ErrorCode, ErrorData, JsonObject, ServerCapabilities,
-        ServerConfig, Tool, ToolAnnotations,
+        CallToolRequestParams, CallToolResult, ErrorCode, ErrorData, JsonObject,
+        ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
     },
     schemars::JsonSchema,
     service::{RoleClient, RunningService},
@@ -135,7 +137,11 @@ impl McpTool for Scale {
     type Failure = ();
 
     fn metadata(&self) -> ToolMetadata {
-        ToolMetadata::new(self.name, "Add a configured offset", annotations("Scale", true))
+        ToolMetadata::new(
+            self.name,
+            "Add a configured offset",
+            annotations("Scale", true),
+        )
     }
 
     fn execute(
@@ -145,9 +151,7 @@ impl McpTool for Scale {
         self.calls.fetch_add(1, Ordering::SeqCst);
         ready(if (1..=10).contains(&request.value) {
             Ok(ScaleResponse {
-                total: u64::from(request.value)
-                    + u64::from(request.bonus)
-                    + u64::from(self.offset),
+                total: u64::from(request.value) + u64::from(request.bonus) + u64::from(self.offset),
                 label: None,
             })
         } else {
@@ -281,8 +285,16 @@ impl McpTool for Broken {
     type Failure = BrokenResponse;
 
     fn metadata(&self) -> ToolMetadata {
-        let name = if self.payload { "broken_failure" } else { "broken_success" };
-        ToolMetadata::new(name, "Synthetic encoding failure", annotations("Broken", true))
+        let name = if self.payload {
+            "broken_failure"
+        } else {
+            "broken_success"
+        };
+        ToolMetadata::new(
+            name,
+            "Synthetic encoding failure",
+            annotations("Broken", true),
+        )
     }
 
     fn execute(
@@ -305,13 +317,14 @@ impl McpTool for BadInput {
     type Failure = ();
 
     fn metadata(&self) -> ToolMetadata {
-        ToolMetadata::new("bad_input", "Invalid input schema", annotations("Bad", true))
+        ToolMetadata::new(
+            "bad_input",
+            "Invalid input schema",
+            annotations("Bad", true),
+        )
     }
 
-    fn execute(
-        &self,
-        request: u32,
-    ) -> impl Future<Output = Result<u32, ToolFailure<()>>> + Send {
+    fn execute(&self, request: u32) -> impl Future<Output = Result<u32, ToolFailure<()>>> + Send {
         ready(Ok(request))
     }
 }
@@ -324,7 +337,11 @@ impl McpTool for BadRefinement {
     type Failure = ();
 
     fn metadata(&self) -> ToolMetadata {
-        ToolMetadata::new("bad_refinement", "Invalid refinement", annotations("Bad", true))
+        ToolMetadata::new(
+            "bad_refinement",
+            "Invalid refinement",
+            annotations("Bad", true),
+        )
     }
 
     fn refine_input_schema(&self, schema: &mut JsonObject) -> Result<(), RegistrationError> {
@@ -332,10 +349,7 @@ impl McpTool for BadRefinement {
         Ok(())
     }
 
-    fn execute(
-        &self,
-        _: NoArgs,
-    ) -> impl Future<Output = Result<u32, ToolFailure<()>>> + Send {
+    fn execute(&self, _: NoArgs) -> impl Future<Output = Result<u32, ToolFailure<()>>> + Send {
         ready(Ok(0))
     }
 }
@@ -362,7 +376,11 @@ fn fixture(record: Option<bool>) -> Fixture {
             writes: Arc::clone(&writes),
         });
     }
-    Fixture { server, calls, writes }
+    Fixture {
+        server,
+        calls,
+        writes,
+    }
 }
 
 fn text(result: &CallToolResult) -> &str {
@@ -414,7 +432,11 @@ fn check_metadata(tool: &Tool, description: &str, expected: &ToolAnnotations) {
 #[tokio::test]
 async fn discovery_and_conformance_cover_the_configured_registry() {
     for reports in [None, Some(false), Some(true)] {
-        let Fixture { server, calls, writes } = fixture(reports);
+        let Fixture {
+            server,
+            calls,
+            writes,
+        } = fixture(reports);
         let (client, running) = connect(server).await;
         let tools = client.list_all_tools().await.unwrap();
         let names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
@@ -425,7 +447,11 @@ async fn discovery_and_conformance_cover_the_configured_registry() {
         };
         assert_eq!(names, covered);
         let scale = find_tool(&tools, "scale");
-        check_metadata(scale, "Add a configured offset", &annotations("Scale", true));
+        check_metadata(
+            scale,
+            "Add a configured offset",
+            &annotations("Scale", true),
+        );
         let properties = &scale.input_schema["properties"];
         assert_eq!(properties["amount"]["minimum"], 1);
         assert_eq!(properties["amount"]["maximum"], 10);
@@ -446,9 +472,15 @@ async fn discovery_and_conformance_cover_the_configured_registry() {
             };
             check_metadata(record, description, &annotations("Record", false));
             if !reports {
-                assert_eq!(record.input_schema["properties"]["kind"]["enum"], json!(["note"]));
+                assert_eq!(
+                    record.input_schema["properties"]["kind"]["enum"],
+                    json!(["note"])
+                );
             } else {
-                assert_ne!(record.input_schema["properties"]["kind"]["enum"], json!(["note"]));
+                assert_ne!(
+                    record.input_schema["properties"]["kind"]["enum"],
+                    json!(["note"])
+                );
             }
         }
         let status = find_tool(&tools, "status");
@@ -457,18 +489,30 @@ async fn discovery_and_conformance_cover_the_configured_registry() {
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert_eq!(writes.load(Ordering::SeqCst), 0);
 
-        let result = call(&client, "scale", Some(json!({"amount": 3}))).await.unwrap();
+        let result = call(&client, "scale", Some(json!({"amount": 3})))
+            .await
+            .unwrap();
         check_success(&result, &json!({"total": 13, "label": null})).unwrap();
         if reports.is_some() {
-            let result = call(&client, "record", Some(json!({"kind": "note", "number": 3})))
-                .await
-                .unwrap();
+            let result = call(
+                &client,
+                "record",
+                Some(json!({"kind": "note", "number": 3})),
+            )
+            .await
+            .unwrap();
             check_success(&result, &json!({"written": 3})).unwrap();
             assert_eq!(writes.load(Ordering::SeqCst), 1);
         } else {
-            assert!(call(&client, "record", Some(json!({"kind": "note", "number": 3})))
+            assert!(
+                call(
+                    &client,
+                    "record",
+                    Some(json!({"kind": "note", "number": 3}))
+                )
                 .await
-                .is_err());
+                .is_err()
+            );
         }
         for args in [None, Some(json!({}))] {
             let result = call(&client, "status", args).await.unwrap();
@@ -481,14 +525,30 @@ async fn discovery_and_conformance_cover_the_configured_registry() {
 
 #[tokio::test]
 async fn typed_calls_are_isolated_and_can_run_concurrently() {
-    let Fixture { server, calls, writes } = fixture(Some(true));
+    let Fixture {
+        server,
+        calls,
+        writes,
+    } = fixture(Some(true));
     let (client, running) = connect(server).await;
     for amount in [1, 10] {
         let (scale, record) = tokio::join!(
-            call(&client, "scale", Some(json!({"amount": amount, "bonus": 2}))),
-            call(&client, "record", Some(json!({"kind": "report", "number": 4}))),
+            call(
+                &client,
+                "scale",
+                Some(json!({"amount": amount, "bonus": 2}))
+            ),
+            call(
+                &client,
+                "record",
+                Some(json!({"kind": "report", "number": 4}))
+            ),
         );
-        check_success(&scale.unwrap(), &json!({"total": amount + 12, "label": null})).unwrap();
+        check_success(
+            &scale.unwrap(),
+            &json!({"total": amount + 12, "label": null}),
+        )
+        .unwrap();
         check_success(&record.unwrap(), &json!({"written": 4})).unwrap();
     }
     assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -500,7 +560,11 @@ async fn typed_calls_are_isolated_and_can_run_concurrently() {
 
 #[tokio::test]
 async fn structural_rejections_never_invoke_the_endpoint() {
-    let Fixture { server, calls, writes } = fixture(Some(false));
+    let Fixture {
+        server,
+        calls,
+        writes,
+    } = fixture(Some(false));
     let (client, running) = connect(server).await;
     for args in [
         None,
@@ -530,21 +594,37 @@ async fn semantic_failures_keep_their_wire_categories_without_writes() {
     let Fixture { server, writes, .. } = fixture(Some(false));
     let (client, running) = connect(server).await;
     for amount in [0, 11] {
-        let result = call(&client, "scale", Some(json!({"amount": amount}))).await.unwrap();
+        let result = call(&client, "scale", Some(json!({"amount": amount})))
+            .await
+            .unwrap();
         assert_tool_error(&result);
         assert_eq!(text(&result), "amount must be between 1 and 10");
     }
     for (kind, number, status) in [("report", 3, "unavailable"), ("note", 0, "invalid_number")] {
-        let result = call(&client, "record", Some(json!({"kind": kind, "number": number})))
-            .await
-            .unwrap();
+        let result = call(
+            &client,
+            "record",
+            Some(json!({"kind": kind, "number": number})),
+        )
+        .await
+        .unwrap();
         assert_tool_error(&result);
-        assert_eq!(serde_json::from_str::<Value>(text(&result)).unwrap(), json!({"status": status}));
+        assert_eq!(
+            serde_json::from_str::<Value>(text(&result)).unwrap(),
+            json!({"status": status})
+        );
     }
-    for (number, code) in [(1, ErrorCode::INVALID_PARAMS), (2, ErrorCode::INTERNAL_ERROR)] {
-        let error = call(&client, "record", Some(json!({"kind": "note", "number": number})))
-            .await
-            .unwrap_err();
+    for (number, code) in [
+        (1, ErrorCode::INVALID_PARAMS),
+        (2, ErrorCode::INTERNAL_ERROR),
+    ] {
+        let error = call(
+            &client,
+            "record",
+            Some(json!({"kind": "note", "number": number})),
+        )
+        .await
+        .unwrap_err();
         assert_protocol_error(&error, code);
     }
     assert_eq!(writes.load(Ordering::SeqCst), 0);
@@ -558,14 +638,19 @@ async fn encoding_failures_are_safe_internal_protocol_errors() {
     server.add(Broken { payload: true });
     let (client, running) = connect(server).await;
     for name in ["broken_failure", "broken_success"] {
-        assert_protocol_error(&call(&client, name, None).await.unwrap_err(), ErrorCode::INTERNAL_ERROR);
+        assert_protocol_error(
+            &call(&client, name, None).await.unwrap_err(),
+            ErrorCode::INTERNAL_ERROR,
+        );
     }
     finish(client, running).await;
 }
 
 #[tokio::test]
 async fn invalid_route_construction_and_duplicate_names_do_not_replace_a_tool() {
-    let Fixture { mut server, calls, .. } = fixture(None);
+    let Fixture {
+        mut server, calls, ..
+    } = fixture(None);
     for name in ["", "bad name", "bad/name"] {
         let route = into_route::<Harness, _>(Scale {
             name,
@@ -574,22 +659,34 @@ async fn invalid_route_construction_and_duplicate_names_do_not_replace_a_tool() 
         });
         assert!(matches!(route, Err(RegistrationError::InvalidName)));
     }
-    assert!(matches!(into_route::<Harness, _>(BadInput), Err(RegistrationError::InvalidInputSchema)));
-    assert!(matches!(into_route::<Harness, _>(BadRefinement), Err(RegistrationError::InvalidInputSchema)));
+    assert!(matches!(
+        into_route::<Harness, _>(BadInput),
+        Err(RegistrationError::InvalidInputSchema)
+    ));
+    assert!(matches!(
+        into_route::<Harness, _>(BadRefinement),
+        Err(RegistrationError::InvalidInputSchema)
+    ));
     assert_eq!(
-        server.register(into_route(Scale {
-            name: "scale",
-            offset: 99,
-            calls: Arc::clone(&calls),
-        }).unwrap()),
+        server.register(
+            into_route(Scale {
+                name: "scale",
+                offset: 99,
+                calls: Arc::clone(&calls),
+            })
+            .unwrap()
+        ),
         Err("duplicate tool name")
     );
     let (client, running) = connect(server).await;
     assert_eq!(client.list_all_tools().await.unwrap().len(), 2);
     check_success(
-        &call(&client, "scale", Some(json!({"amount": 1}))).await.unwrap(),
+        &call(&client, "scale", Some(json!({"amount": 1})))
+            .await
+            .unwrap(),
         &json!({"total": 11, "label": null}),
-    ).unwrap();
+    )
+    .unwrap();
     finish(client, running).await;
 }
 
@@ -602,7 +699,9 @@ async fn conformance_check_detects_an_intentionally_wrong_implementation() {
         calls: Arc::new(AtomicUsize::new(0)),
     });
     let (client, running) = connect(server).await;
-    let result = call(&client, "scale", Some(json!({"amount": 1}))).await.unwrap();
+    let result = call(&client, "scale", Some(json!({"amount": 1})))
+        .await
+        .unwrap();
     assert_eq!(
         check_success(&result, &json!({"total": 11, "label": null})),
         Err("structured result differs from contract")
@@ -629,12 +728,18 @@ async fn sdk_preserves_legacy_text_fallback_and_current_structured_scalar() {
                 "arguments":{"kind":"note","number":1}}}),
         ];
         for message in messages {
-            write.write_all(format!("{message}\n").as_bytes()).await.unwrap();
+            write
+                .write_all(format!("{message}\n").as_bytes())
+                .await
+                .unwrap();
             if message.get("id").is_none() {
                 continue;
             }
             let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
-                .await.unwrap().unwrap().unwrap();
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
             let response: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(response["id"], message["id"]);
             match message["id"].as_u64().unwrap() {
@@ -654,6 +759,8 @@ async fn sdk_preserves_legacy_text_fallback_and_current_structured_scalar() {
         drop(write);
         drop(lines);
         tokio::time::timeout(Duration::from_secs(5), running)
-            .await.unwrap().unwrap();
+            .await
+            .unwrap()
+            .unwrap();
     }
 }

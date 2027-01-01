@@ -13,7 +13,10 @@ use rmcp::{
         IntoCallToolResult, ToolCallContext, ToolRoute, parse_json_object, schema_for_input,
         schema_for_output,
     },
-    model::{CallToolResponse, CallToolResult, ContentBlock, ErrorData, JsonObject, Tool, ToolAnnotations},
+    model::{
+        CallToolResponse, CallToolResult, ContentBlock, ErrorData, JsonObject, Tool,
+        ToolAnnotations,
+    },
     schemars::{JsonSchema, Schema, SchemaGenerator},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -92,17 +95,28 @@ impl ToolMetadata {
         description: impl Into<Cow<'static, str>>,
         annotations: ToolAnnotations,
     ) -> Self {
-        Self { name, description: description.into(), annotations }
+        Self {
+            name,
+            description: description.into(),
+            annotations,
+        }
     }
 
     fn validate(&self) -> Result<(), RegistrationError> {
         if !(1..=128).contains(&self.name.len())
-            || !self.name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+            || !self
+                .name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
         {
             return Err(RegistrationError::InvalidName);
         }
         if self.description.trim().is_empty()
-            || self.annotations.title.as_deref().is_none_or(|title| title.trim().is_empty())
+            || self
+                .annotations
+                .title
+                .as_deref()
+                .is_none_or(|title| title.trim().is_empty())
             || self.annotations.read_only_hint.is_none()
             || self.annotations.destructive_hint.is_none()
             || self.annotations.idempotent_hint.is_none()
@@ -155,13 +169,13 @@ pub enum RegistrationError {
 /// Returns a registration error for invalid metadata or input schema.
 pub fn into_route<S, T>(tool: T) -> Result<ToolRoute<S>, RegistrationError>
 where
-    S: Send + 'static,
+    S: Send + Sync + 'static,
     T: McpTool,
 {
     let metadata = tool.metadata();
     metadata.validate()?;
-    let mut input = schema_for_input::<T::Request>()
-        .map_err(|_| RegistrationError::InvalidInputSchema)?;
+    let mut input =
+        schema_for_input::<T::Request>().map_err(|_| RegistrationError::InvalidInputSchema)?;
     tool.refine_input_schema(Arc::make_mut(&mut input))?;
     if input.get("type").and_then(serde_json::Value::as_str) != Some("object") {
         return Err(RegistrationError::InvalidInputSchema);
@@ -171,18 +185,21 @@ where
         .with_annotations(metadata.annotations)
         .with_raw_output_schema(schema_for_output::<T::Response>());
     let tool = Arc::new(tool);
-    Ok(ToolRoute::new_dyn(definition, move |context: ToolCallContext<'_, S>| {
-        let tool = Arc::clone(&tool);
-        let arguments = context.arguments.unwrap_or_default();
-        Box::pin(async move {
-            let Ok(request) = parse_json_object::<T::Request>(arguments) else {
-                // The SDK classifies deserialization failures as tool errors.
-                // Its raw Serde diagnostic may contain caller-provided values.
-                return Ok(text_error("failed to deserialize parameters").into());
-            };
-            encode(tool.execute(request).await)
-        })
-    }))
+    Ok(ToolRoute::new_dyn(
+        definition,
+        move |context: ToolCallContext<'_, S>| {
+            let tool = Arc::clone(&tool);
+            let arguments = context.arguments.unwrap_or_default();
+            Box::pin(async move {
+                let Ok(request) = parse_json_object::<T::Request>(arguments) else {
+                    // The SDK classifies deserialization failures as tool errors.
+                    // Its raw Serde diagnostic may contain caller-provided values.
+                    return Ok(text_error("failed to deserialize parameters").into());
+                };
+                encode(tool.execute(request).await)
+            })
+        },
+    ))
 }
 
 fn text_error(message: impl Into<String>) -> CallToolResult {
