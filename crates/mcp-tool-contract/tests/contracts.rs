@@ -9,10 +9,10 @@ use mcp_tool_contract::{
     McpTool, NoArgs, RegistrationError, ToolFailure, ToolMetadata, into_route,
 };
 use rmcp::{
-    ServerHandler, ServiceError, ServiceExt,
+    ClientLifecycleMode, ClientServiceExt, ServerHandler, ServiceError, ServiceExt,
     handler::server::router::tool::{ToolRoute, ToolRouter},
     model::{
-        CallToolRequestParams, CallToolResult, ErrorCode, ErrorData, JsonObject,
+        CallToolRequestParams, CallToolResult, ErrorCode, ErrorData, JsonObject, ProtocolVersion,
         ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
     },
     schemars::JsonSchema,
@@ -21,7 +21,6 @@ use rmcp::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::task::JoinHandle;
 
 type Client = RunningService<RoleClient, ()>;
@@ -733,58 +732,44 @@ async fn conformance_check_detects_an_intentionally_wrong_implementation() {
     finish(client, running).await;
 }
 
-// Raw client only for protocol negotiation: the server, route and SDK
-// processing are the same as in the typed client tests above.
+// Both real SDK lifecycle modes exercise protocol-specific result conversion.
 #[tokio::test]
 async fn sdk_preserves_legacy_text_fallback_and_current_structured_scalar() {
-    for version in ["2025-11-25", "2026-07-28"] {
-        let (io, server_io) = tokio::io::duplex(16 * 1024);
+    for version in [ProtocolVersion::V_2025_11_25, ProtocolVersion::V_2026_07_28] {
+        let (client_io, server_io) = tokio::io::duplex(16 * 1024);
         let running = start(fixture(Some(false)).server, server_io);
-        let (read, mut write) = tokio::io::split(io);
-        let mut lines = BufReader::new(read).lines();
-        let messages = [
-            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-                "protocolVersion":version,"capabilities":{},
-                "clientInfo":{"name":"contract-test","version":"0.1.0"}}}),
-            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"status"}}),
-            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"record",
-                "arguments":{"kind":"note","number":1}}}),
-        ];
-        for message in messages {
-            write
-                .write_all(format!("{message}\n").as_bytes())
-                .await
-                .unwrap();
-            if message.get("id").is_none() {
-                continue;
+        let lifecycle = if version == ProtocolVersion::V_2026_07_28 {
+            ClientLifecycleMode::Discover {
+                preferred_versions: vec![version.clone()],
             }
-            let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            let response: Value = serde_json::from_str(&line).unwrap();
-            assert_eq!(response["id"], message["id"]);
-            match message["id"].as_u64().unwrap() {
-                1 => assert_eq!(response["result"]["protocolVersion"], version),
-                2 => {
-                    assert_eq!(response["result"]["content"][0]["text"], "7");
-                    if version == "2025-11-25" {
-                        assert!(response["result"].get("structuredContent").is_none());
-                    } else {
-                        assert_eq!(response["result"]["structuredContent"], 7);
-                    }
-                }
-                3 => assert_eq!(response["error"]["code"], -32602),
-                _ => panic!("unexpected response"),
-            }
+        } else {
+            ClientLifecycleMode::Initialize
+        };
+        let client = tokio::time::timeout(
+            Duration::from_secs(5),
+            ().serve_with_lifecycle(client_io, lifecycle),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(client.peer_info().unwrap().protocol_version, version);
+
+        let result = call(&client, "status", None).await.unwrap();
+        assert_ne!(result.is_error, Some(true));
+        assert_eq!(text(&result), "7");
+        if version == ProtocolVersion::V_2026_07_28 {
+            assert_eq!(result.structured_content, Some(json!(7)));
+        } else {
+            assert!(result.structured_content.is_none());
         }
-        drop(write);
-        drop(lines);
-        tokio::time::timeout(Duration::from_secs(5), running)
-            .await
-            .unwrap()
-            .unwrap();
+        let error = call(
+            &client,
+            "record",
+            Some(json!({"kind": "note", "number": 1})),
+        )
+        .await
+        .unwrap_err();
+        assert_protocol_error(&error, ErrorCode::INVALID_PARAMS);
+        finish(client, running).await;
     }
 }
