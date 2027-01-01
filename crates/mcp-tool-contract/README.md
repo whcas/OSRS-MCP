@@ -29,8 +29,9 @@ The independent boundary for a concrete MCP endpoint. See
   instance until the last route/call reference is dropped. Calls may overlap.
   The server owns the router and checked insertion, not the endpoint.
 - Decode once before execution; structural rejection is a safe tool-error
-  result and never invokes execute. Missing/invalid data is not silently
-  repaired. The endpoint validates domain semantics before any effects.
+  result and never invokes execute. Its text gives
+  [client-safe guidance](#argument-diagnostics) where that can be established.
+  Missing/invalid data is not silently repaired. The endpoint validates domain semantics before any effects.
 - `Ok(response)` becomes a structured SDK result with the matching success
   schema and JSON text fallback. The pinned SDK negotiates representation
   differences for older peers; those on the legacy lifecycle get non-object
@@ -49,6 +50,58 @@ The independent boundary for a concrete MCP endpoint. See
   and actual IO/write permissions belong to the tool and underlying domain.
   The contract has no OSRS, storage, configuration, transport or application
   dependency. It uses native SDK model types instead of mirroring them.
+
+## Argument diagnostics
+
+A structural rejection is one text block with `is_error = true` and no
+structured content. The text is `failed to deserialize parameters`, followed by
+`: ` and guidance when the adapter can establish some:
+
+| Rejected call | Before #208 | Now, after `failed to deserialize parameters` |
+| --- | --- | --- |
+| `scale({})` | fixed text only | ``: missing required field `amount` `` |
+| `scale({"amount": "secret"})` | fixed text only | ``: `amount` must be a non-negative integer no greater than 4294967295`` |
+| `record({"kind": "secret", ...})`, both destinations | fixed text only | ``: `kind` must be one of: `note`, `report` `` |
+| the same call with reports disabled | fixed text only | ``: `kind` must be one of: `note` `` |
+| `scale({"amount": 1, "secret": 2})` | fixed text only | `: unrecognised field` |
+| a custom deserializer's own error | fixed text only | nothing (unchanged) |
+
+These are the synthetic tools of the contract tests; no production tool uses the
+adapter yet. Nested locations look like ``in `lines[1]` ``. Only the first
+rejection is reported, in Serde's order. The wording is for people and models,
+not a stable machine interface; code should rely on `is_error`.
+
+**Trust boundary.** A message contains only fixed text, numeric limits of the
+requested integer type, array positions, and field names and choices copied from
+the input schema that this configured instance publishes. Values, unknown or map
+keys, Serde messages and Rust type names never appear, and nothing is logged. A
+choice is listed only if the schema publishes it *and* the request type accepts
+it. So an endpoint must remove a disabled choice in `refine_input_schema`. Field
+names and choices in a published schema are treated as public.
+
+**Less specific guidance.** The adapter does not guess:
+
+- The fixed text alone: custom deserializer messages (including `try_from`),
+  untagged enums, duplicate fields given through an alias, and failures whose
+  location has no published name.
+- ``invalid value in `x` `` without a reason: limits beyond the integer type
+  (such as zero for `NonZeroU64`), wrong lengths, enums that also accept objects,
+  and values inside an internally tagged variant or flattened field, which Serde
+  buffers and no longer locates.
+- A location stops before the first map key or unpublished name: ``a value in
+  `by_name` must be ...``.
+- Choices are omitted when any applicable schema keyword that the adapter does
+  not interpret (such as `not`, `if` or `pattern`) might narrow them, or a
+  reference is not to the root or a `$defs` entry.
+
+**Limits.** At most 8 location steps and 256 bytes, 128 bytes per field name, and
+20 choices within 512 bytes. A longer location is cut at a step; a longer choice
+list is omitted, never truncated. A message is therefore under 1 KiB. One schema
+lookup visits at most 1,024 schema objects, nested at most 64 deep, and at most
+nine lookups follow a rejection.
+
+Accepted calls and their results are unchanged. One side effect is that a custom
+`Deserialize` implementation that formats the decoder's error sees fixed text.
 
 ## Usage
 
@@ -69,6 +122,12 @@ scripts/check.sh
 The synthetic service checks heterogeneous routes, configuration-dependent
 discovery and validation, concurrent dispatch, malformed inputs, all failure
 categories, registration failure and legacy/current negotiated results.
+[Argument diagnostics](tests/contracts/argument_diagnostics.rs) are part of the
+same target: `scalar_argument_errors_are_actionable_and_correctable` and
+`invalid_choices_list_only_what_the_configured_instance_publishes` cover the
+table above on both SDK lifecycles,
+`refined_schemas_never_reveal_what_they_remove` covers disclosure, and
+`decoding_accepts_and_produces_exactly_what_serde_json_does` covers compatibility.
 Shared assertions operate on public SDK calls. Each endpoint supplies a
 `ConformanceCase`; `check_registry` records a tool as covered only after its
 metadata and schema checks and at least one successful call, and fails if

@@ -32,6 +32,10 @@ use serde_json::Value;
 /// implementation may be invoked concurrently; errors must be safe to expose.
 pub trait McpTool: Send + Sync + 'static {
     /// Object-shaped arguments, with the endpoint's Serde and schema policy.
+    ///
+    /// Field names and string choices in its schema are public: the adapter may
+    /// quote them to a caller whose arguments do not decode. Messages from a
+    /// custom `Deserialize` implementation are never shown.
     type Request: DeserializeOwned + JsonSchema + Send + 'static;
     /// Successful structured result; its schema describes serialization.
     type Response: Serialize + JsonSchema + Send + 'static;
@@ -43,7 +47,8 @@ pub trait McpTool: Send + Sync + 'static {
 
     /// Optionally narrows the generated input schema for configured capabilities.
     ///
-    /// The endpoint must enforce the same restrictions during execution. This
+    /// The endpoint must enforce the same restrictions during execution. Remove
+    /// unavailable choices here: argument guidance lists only published ones. This
     /// hook must only refine the schema, not introduce a separate wire shape.
     /// The adapter checks only the JSON shape of the root object keywords listed
     /// on [`into_route`]; the endpoint's contract tests must verify that its
@@ -173,6 +178,12 @@ pub enum RegistrationError {
 /// exposing the server or raw request context to the implementation. It neither
 /// inserts the route nor performs I/O. The server is responsible for rejecting
 /// duplicate names before insertion and selecting configured routes.
+///
+/// Arguments that do not decode become a tool error without calling the tool.
+/// Its text starts with `failed to deserialize parameters` and, where they can be
+/// established, adds the reason and location. It is under 1 KiB and contains only
+/// fixed text, integer limits, array positions, and names and choices from the
+/// refined input schema, never supplied values or keys or Serde messages.
 ///
 /// The refined input schema must have root `type: "object"` and, where present,
 /// well-formed root `properties`, `$defs`, `required` and `additionalProperties`.
