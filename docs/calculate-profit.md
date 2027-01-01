@@ -2,8 +2,9 @@
 
 A deterministic, read-only calculator for a proposed trade or processing recipe. It makes no network
 request and uses no market data: you supply the prices, the quantity and the fee
-policy, and it returns the arithmetic using the same evaluator as the rest of the
-crate (`profit::evaluate`). It is not a forecast.
+policy, and it returns the arithmetic using `profit::evaluate`. It is not a
+forecast. The endpoint is the [`profit-tools`](../crates/profit-tools/README.md)
+crate.
 
 ## Input
 

@@ -11,10 +11,12 @@ plan; ordinary work still targets `main`.
 | `mcp-tool-contract-testkit` | Shared checks for contract endpoints through a real SDK client. A development dependency only | [README](crates/mcp-tool-contract-testkit/README.md), [public API](crates/mcp-tool-contract-testkit/src/lib.rs), [contract tests](crates/mcp-tool-contract-testkit/tests/contracts.rs) |
 | `osrs-types` | Shared value types: money, quantities, item identifiers and times. Pure data, no I/O | [README](crates/osrs-types/README.md), [public API](crates/osrs-types/src/lib.rs), [contract tests](crates/osrs-types/tests/contracts.rs) |
 | `profit` | Deterministic profit arithmetic for trades and recipes. Pure, takes plain values | [README](crates/profit/README.md), [public API](crates/profit/src/lib.rs), [contract tests](crates/profit/tests/contracts.rs) |
+| `profit-tools` | The `calculate_profit` MCP endpoint: request and response shapes, metadata, integer limits and error text | [README](crates/profit-tools/README.md), [public API](crates/profit-tools/src/lib.rs), [contract tests](crates/profit-tools/tests/contracts.rs) |
 | `versioned-sqlite` | Safely opening, checking and migrating a versioned SQLite file | [README](crates/versioned-sqlite/README.md), [public API](crates/versioned-sqlite/src/lib.rs), [contract tests](crates/versioned-sqlite/tests/contracts.rs) |
 
-`osrs-mcp` depends on `mcp-tool-contract`, `profit` and `osrs-types`. No
-library depends on `osrs-mcp`. `profit` depends on `osrs-types`, and
+`osrs-mcp` depends on `mcp-tool-contract`, `profit-tools` and `osrs-types`. No
+library depends on `osrs-mcp`. `profit-tools` depends on the contract, `profit`,
+`osrs-types`, rmcp, serde and `thiserror`. `profit` depends on `osrs-types`, and
 `osrs-types` depends only on `thiserror`. The contract depends on the public rmcp
 SDK and serialization types, not on application code, domain services or
 persistence, and its tests use the SDK client.
@@ -24,14 +26,14 @@ database, request queue and gap reports open their files through it. Each keeps
 its own file, schema, migrations and errors. Usage metrics do not use it.
 
 `mcp-tool-contract-testkit` depends on the contract and rmcp. Only test targets
-use it: `osrs-mcp` has it as a dev-dependency. It depends on no endpoint or
-application, and the contract does not depend on it.
+use it: `osrs-mcp` and `profit-tools` have it as a dev-dependency. It depends on
+no endpoint or application, and the contract does not depend on it.
 
 All 17 tools are endpoint types that implement the contract and do not depend on
 the server:
 
-- `calculate_profit` ([`src/mcp/profit.rs`](src/mcp/profit.rs)), which depends
-  only on the `profit` and `osrs-types` crates.
+- `calculate_profit` ([`profit-tools`](crates/profit-tools/src/lib.rs)), the
+  one endpoint in its own crate. The others are in `osrs-mcp`.
 - `item_search` ([`src/mcp/market.rs`](src/mcp/market.rs)) and `item_prices`
   ([`src/mcp/prices.rs`](src/mcp/prices.rs)), which depend only on the shared
   [market source](src/mcp/market_data.rs).
