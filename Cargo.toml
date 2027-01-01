@@ -63,7 +63,7 @@ rmcp = { workspace = true, features = ["client", "server", "macros"] }
 # tests; no optional features needed.
 tempfile = { version = "3", default-features = false }
 # `net` is for the loopback HTTP server in the market client's unit tests.
-tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "time"] }
+tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "sync", "time"] }
 
 # Lint baseline: see "Lints" in README.md. CI runs Clippy with `-D warnings`,
 # so every `warn` below fails the build. Group levels use priority -1 so the
