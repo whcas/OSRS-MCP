@@ -78,7 +78,7 @@ impl MarketData for FakeMarket {
 /// Connects a real SDK client to a server reading from `market`.
 pub(super) async fn connect(market: &Arc<FakeMarket>) -> RunningService<RoleClient, ()> {
     let (client_io, server_io) = tokio::io::duplex(16 * 1024);
-    let server = OsrsMcpServer::with_market(market.clone());
+    let server = OsrsMcpServer::with_market(market.clone()).expect("server should be configured");
     tokio::spawn(async move {
         if let Ok(running) = server.serve(server_io).await {
             let _ = running.waiting().await;

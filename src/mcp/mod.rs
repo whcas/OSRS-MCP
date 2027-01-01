@@ -7,11 +7,16 @@
 //! a gap report or requests a missing page in that queue.
 //! The stdio service separately records local usage metrics by default.
 //!
-//! Each tool family lives in its own submodule with its own router, and
-//! [`OsrsMcpServer::new`] combines them. Adding a family is one module plus one
-//! `+` in `new`, which keeps unrelated tool changes from conflicting. A tool
-//! that writes is not in that list: [`OsrsMcpServer::with_wiki_source`] and
-//! [`OsrsMcpServer::with_gap_source`] add theirs only when the source allows it.
+//! Each tool family lives in its own submodule, and [`OsrsMcpServer::new`]
+//! assembles the server. Registration is mixed while tools move to the shared
+//! [`mcp_tool_contract`]:
+//!
+//! - `calculate_profit` implements `McpTool`, and its route is inserted with a
+//!   check for duplicate names.
+//! - Every other family has its own `rmcp` macro router, combined with `+`. A
+//!   tool that writes is not in that list: [`OsrsMcpServer::with_wiki_source`]
+//!   and [`OsrsMcpServer::with_gap_source`] add theirs only when the source
+//!   allows it.
 
 mod character;
 mod combat_achievements;
@@ -36,9 +41,10 @@ mod wiki_requests;
 
 use std::sync::Arc;
 
+use mcp_tool_contract::{RegistrationError, into_route};
 use rmcp::{
     ServerHandler, ServiceExt,
-    handler::server::router::tool::ToolRouter,
+    handler::server::router::tool::{ToolRoute, ToolRouter},
     model::{Implementation, ServerCapabilities, ServerConfig},
     service::ServerInitializeError,
     tool_handler,
@@ -51,6 +57,7 @@ use crate::market::{ClientConfig, ConfigError, HardcoreClient};
 use crate::runelite::{DataSyncSource, LocalExportSource};
 use crate::wiki::LocalWikiSource;
 use market_data::MarketData;
+use profit::CalculateProfit;
 
 pub use character::{CharacterSummary, SkillOutput, SummaryStatus, WarningOutput};
 pub use combat_achievements::{
@@ -102,6 +109,33 @@ const QUEUE_WRITE_INSTRUCTIONS: &str = " `request_wiki_pages` is enabled: it add
 local queue and nothing else. It exports, fetches and imports nothing, and a person still \
 exports the pages by hand. Use it only for pages the person wants.";
 
+/// Why an [`OsrsMcpServer`] could not be constructed.
+#[derive(Debug, thiserror::Error)]
+pub enum ConstructionError {
+    /// The market client could not be built.
+    #[error("the market client could not be built")]
+    Market(#[from] ConfigError),
+    /// A tool's metadata or input schema was rejected.
+    #[error("a tool could not be registered")]
+    InvalidTool(#[from] RegistrationError),
+    /// A tool with this name was already registered.
+    #[error("MCP tool `{0}` is already registered")]
+    DuplicateTool(String),
+}
+
+/// Inserts `route`, unless its name is taken: the SDK's `add_route` would
+/// silently replace the existing route.
+fn insert_route<S>(router: &mut ToolRouter<S>, route: ToolRoute<S>) -> Result<(), ConstructionError>
+where
+    S: Send + Sync + 'static,
+{
+    if router.map.contains_key(route.name()) {
+        return Err(ConstructionError::DuplicateTool(route.name().to_owned()));
+    }
+    router.add_route(route);
+    Ok(())
+}
+
 /// The OSRS MCP server.
 #[derive(Debug, Clone)]
 pub struct OsrsMcpServer {
@@ -121,35 +155,37 @@ impl OsrsMcpServer {
     ///
     /// # Errors
     ///
-    /// Returns [`ConfigError`] if the market client cannot be built.
-    pub fn new() -> Result<Self, ConfigError> {
+    /// Returns [`ConstructionError`] if the market client cannot be built or a
+    /// tool cannot be registered.
+    pub fn new() -> Result<Self, ConstructionError> {
         let client = HardcoreClient::new(ClientConfig::default())?;
-        Ok(Self::with_market(Arc::new(client)))
+        Self::with_market(Arc::new(client))
     }
 
     /// Creates a server that reads market data from `market`. The production
     /// path is [`new`](Self::new); this exists so the market source can be
     /// injected at the service boundary.
-    fn with_market(market: Arc<dyn MarketData>) -> Self {
-        Self {
-            tool_router: Self::info_router()
-                + Self::character_router()
-                + Self::containers_router()
-                + Self::quests_router()
-                + Self::combat_achievements_router()
-                + Self::diaries_router()
-                + Self::market_router()
-                + Self::prices_router()
-                + Self::profit_router()
-                + Self::wiki_router()
-                + Self::wiki_page_router()
-                + Self::wiki_requests_router(),
+    fn with_market(market: Arc<dyn MarketData>) -> Result<Self, ConstructionError> {
+        let mut tool_router = Self::info_router()
+            + Self::character_router()
+            + Self::containers_router()
+            + Self::quests_router()
+            + Self::combat_achievements_router()
+            + Self::diaries_router()
+            + Self::market_router()
+            + Self::prices_router()
+            + Self::wiki_router()
+            + Self::wiki_page_router()
+            + Self::wiki_requests_router();
+        insert_route(&mut tool_router, into_route(CalculateProfit)?)?;
+        Ok(Self {
+            tool_router,
             market,
             export_source: LocalExportSource::unconfigured(),
             data_sync_source: DataSyncSource::unconfigured(),
             wiki_source: LocalWikiSource::unconfigured(),
             gap_source: GapReportSource::unconfigured(),
-        }
+        })
     }
 
     /// Sets where account tools read the local `RuneLite` export from.
@@ -326,6 +362,39 @@ mod tests {
             .with_gap_source(GapReportSource::unconfigured().with_writes(GapReportSetting::Off))
             .with_wiki_source(wiki);
         assert!(!server.tool_router.has_route(gap_report::TOOL_NAME));
+    }
+
+    #[test]
+    fn inserting_a_taken_name_is_rejected_and_keeps_the_existing_route() {
+        let mut router = ToolRouter::<OsrsMcpServer>::new();
+        let mut original = into_route(CalculateProfit).unwrap();
+        original.attr.description = Some("the original".into());
+        insert_route(&mut router, original).unwrap();
+
+        let error = insert_route(&mut router, into_route(CalculateProfit).unwrap()).unwrap_err();
+
+        assert!(
+            matches!(&error, ConstructionError::DuplicateTool(name) if name == "calculate_profit"),
+            "{error:?}"
+        );
+        let kept = router.get("calculate_profit").unwrap();
+        assert_eq!(kept.description.as_deref(), Some("the original"));
+        assert_eq!(router.list_all().len(), 1);
+    }
+
+    #[test]
+    fn construction_errors_keep_their_cause() {
+        let market = ConstructionError::from(ConfigError::HttpClient);
+        let tool = ConstructionError::from(RegistrationError::InvalidInputSchema);
+
+        assert_eq!(
+            market.source().unwrap().to_string(),
+            ConfigError::HttpClient.to_string()
+        );
+        assert_eq!(
+            tool.source().unwrap().to_string(),
+            RegistrationError::InvalidInputSchema.to_string()
+        );
     }
 
     #[test]
