@@ -918,16 +918,18 @@ async fn leniently_decoded_arguments_stay_accepted() {
     }
 }
 
-// Only the shape of these errors is pinned, not their text.
+// Only the shape of these errors is pinned, not their text. A typed failure has
+// the same shape, so the database is readable and the page exists: arguments
+// that were accepted would succeed.
 #[tokio::test]
 async fn malformed_arguments_are_rejected_as_one_text_tool_error() {
     let query = |field: &str, value: Value| {
-        let mut arguments = json!({ "query": "a" });
+        let mut arguments = json!({ "query": "guide" });
         arguments[field] = value;
         Some(arguments)
     };
     let title = |field: &str, value: Value| {
-        let mut arguments = json!({ "title": "a" });
+        let mut arguments = json!({ "title": "Guide" });
         arguments[field] = value;
         Some(arguments)
     };
@@ -965,13 +967,21 @@ async fn malformed_arguments_are_rejected_as_one_text_tool_error() {
         Some(json!({ "site": 1 })),
     ];
 
+    let (directory, database) = guide_database();
+    let queue = directory.path().join("queue.sqlite");
+    request_queue(&database, &queue);
+    let wiki = configured(&database).with_queue(queue);
+
     for version in VERSIONS {
-        let (client, server) = serve(
-            LocalWikiSource::unconfigured(),
-            GapReportSource::unconfigured(),
-            &version,
-        )
-        .await;
+        let (client, server) = serve(wiki.clone(), GapReportSource::unconfigured(), &version).await;
+        for (tool, arguments) in [
+            ("wiki_search", json!({ "query": "guide" })),
+            ("wiki_page", json!({ "title": "Guide" })),
+            ("wiki_requests", json!({})),
+        ] {
+            let result = call(&client, tool, &arguments).await;
+            assert_eq!(result["isError"], false, "{tool} {result}");
+        }
         wire::assert_malformed(&client, "wiki_search", &search).await;
         wire::assert_malformed(&client, "wiki_page", &page).await;
         wire::assert_malformed(&client, "wiki_requests", &requests).await;
