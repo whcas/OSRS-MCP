@@ -161,12 +161,12 @@ impl Stores {
         }
     }
 
-    fn queue_target(&self) -> QueueTarget {
+    fn queue_target(&self, site: Option<&str>) -> QueueTarget {
         QueueTarget {
             queue: self.queue(),
             corpus: Corpus {
                 database: self.database(),
-                site: None,
+                site: site.map(str::to_owned),
             },
         }
     }
@@ -174,7 +174,7 @@ impl Stores {
     /// Adds to the queue as the command line would.
     pub(crate) fn request(&self, titles: &[&str], reason: &str) {
         queue_commands::add(&AddRequest {
-            target: self.queue_target(),
+            target: self.queue_target(None),
             titles: titles.iter().map(|title| (*title).to_owned()).collect(),
             motive: Motive {
                 reason: reason.to_owned(),
@@ -202,13 +202,18 @@ impl Stores {
         self.report("seeded");
     }
 
-    /// The queued titles and their reasons.
+    /// The queued titles and their reasons, where there is one Wiki source.
     pub(crate) fn queued(&self) -> Vec<(String, Vec<String>)> {
+        self.queued_for(None)
+    }
+
+    /// As [`Self::queued`], for the source named `site`.
+    pub(crate) fn queued_for(&self, site: Option<&str>) -> Vec<(String, Vec<String>)> {
         if !self.queue().exists() {
             return Vec::new();
         }
         let request = ReadRequest {
-            target: self.queue_target(),
+            target: self.queue_target(site),
         };
         queue_commands::list(&request, true)
             .expect("queue readable")

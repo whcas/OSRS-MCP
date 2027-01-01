@@ -40,10 +40,16 @@ fn recorded(kind: &str, is_new: bool, times: u64) -> Value {
 }
 
 fn queued(title: &str) -> Value {
+    queued_for("Example Wiki", "https://wiki.example/w/Main_Page", title)
+}
+
+fn queued_for(site: &str, base: &str, title: &str) -> Value {
     wire::success(&format!(
-        r#"{{"kind":"missing_page","next_steps":{},"requested_page":{},"source":{{"base_url":"https://wiki.example/w/Main_Page","site_name":"Example Wiki"}},"status":"ok"}}"#,
+        r#"{{"kind":"missing_page","next_steps":{},"requested_page":{},"source":{{"base_url":{},"site_name":{}}},"status":"ok"}}"#,
         json!(PAGE_NEXT_STEPS),
         json!(title),
+        json!(base),
+        json!(site),
     ))
 }
 
@@ -149,6 +155,50 @@ async fn missing_pages_are_queued_and_no_report_is_written() {
             ]
         );
         assert!(!stores.reports().exists());
+        shut_down(client, server).await;
+    }
+}
+
+// Two sources need `site` to choose between them, so a lookup or a request
+// that ignored it would fail or reach the wrong one.
+#[tokio::test]
+async fn a_missing_page_is_looked_up_and_queued_at_the_named_site() {
+    const SITES: [(&str, &str, &str); 2] = [
+        (
+            "Example Wiki",
+            "https://wiki.example/w/Main_Page",
+            "Fairy rings",
+        ),
+        (
+            "Other Wiki",
+            "https://other.example/w/Main_Page",
+            "Spirit trees",
+        ),
+    ];
+    for version in VERSIONS {
+        let stores = Stores::empty();
+        for (site, base, _) in SITES {
+            stores.import_site(site, base);
+        }
+        let (client, server) = connect(stores.sources(Config::Queue), &version).await;
+        for (site, base, title) in SITES {
+            let mut arguments = missing_page(title);
+            arguments["site"] = json!(site);
+            assert_eq!(
+                wire_result(&client, TOOL, Some(&arguments)).await,
+                negotiated(queued_for(site, base, title), &version),
+                "{version:?} {site}"
+            );
+        }
+
+        let reason = vec!["reported by an agent: a task".to_owned()];
+        for (site, _, title) in SITES {
+            assert_eq!(
+                stores.queued_for(Some(site)),
+                [(title.to_owned(), reason.clone())],
+                "{site}"
+            );
+        }
         shut_down(client, server).await;
     }
 }
