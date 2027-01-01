@@ -59,7 +59,7 @@ structured content. The text is `failed to deserialize parameters`, followed by
 
 | Rejected call | Before #208 | Now, after `failed to deserialize parameters` |
 | --- | --- | --- |
-| `scale({})` | fixed text only | ``: missing required field `amount` `` |
+| `scale({})` | fixed text only | ``: missing required field `amount` somewhere within the request `` |
 | `scale({"amount": "secret"})` | fixed text only | ``: `amount` must be a non-negative integer`` |
 | `record({"kind": "secret", ...})`, both destinations | fixed text only | ``: `kind` must be one of: `note`, `report` `` |
 | the same call with reports disabled | fixed text only | ``: `kind` must be one of: `note` `` |
@@ -91,9 +91,9 @@ names and choices in a published schema are treated as public.
   (such as zero for `NonZeroU64`), wrong lengths, enums that also accept objects,
   and values inside an internally tagged variant or flattened field, which Serde
   buffers and no longer locates.
-- Missing fields reported through buffered objects are described as missing
-  somewhere within the enclosing object. The adapter cannot reliably identify
-  the parent when nested objects share a field name.
+- Missing fields use the nearest verified enclosing scope. Even an ordinary
+  struct visitor can buffer tagged content, so the scope may be an ancestor
+  of the actual parent. An unnamed map entry alone gives no usable location.
 - Wrong integer types get type guidance. Numeric range errors can include the
   Rust integer bounds. The published schema may impose a tighter range.
 - A location stops before the first map key or unpublished name: ``a value in

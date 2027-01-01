@@ -30,14 +30,21 @@ pub(super) fn describe(rejection: &Rejection, schema: &JsonObject) -> String {
 
 fn explain(reason: Reason, steps: &[&Step], schema: &JsonObject) -> Option<String> {
     let location = Location::find(steps, schema);
+    if !steps.is_empty() && location.path.is_empty() {
+        return None;
+    }
     let specific = match reason {
         Reason::Opaque => return None,
         Reason::Unsuitable => None,
         Reason::UnknownField => Some(format!("unrecognised field{}", location.suffix())),
-        Reason::MissingField(field) => published_field(field, steps, schema)
-            .map(|field| format!("missing required field `{field}`{}", location.suffix())),
-        Reason::BufferedMissingField(field) => published_field(field, steps, schema).map(|field| {
-            let scope = location.subject().unwrap_or_else(|| "the request".into());
+        // Even deserialize_struct can buffer tagged content. The observed
+        // path identifies an enclosing scope, not necessarily the parent.
+        Reason::MissingField(field) => published_field(field, steps, schema).map(|field| {
+            let scope = if location.path.is_empty() {
+                "the request".to_owned()
+            } else {
+                format!("`{}`", location.path)
+            };
             format!("missing required field `{field}` somewhere within {scope}")
         }),
         Reason::Shape(Shape::Unsigned { .. }) => location

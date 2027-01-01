@@ -20,7 +20,7 @@ use serde_json::Value;
 
 use super::MAX_NAME_BYTES;
 
-/// Decodes one argument object exactly as `serde_json::from_value` would.
+/// Uses the JSON value decoder with a fixed error display for custom visitors.
 pub(super) fn decode<T: DeserializeOwned>(arguments: JsonObject) -> Result<T, Rejection> {
     T::deserialize(Tracked {
         inner: Value::Object(arguments),
@@ -49,7 +49,6 @@ pub(super) enum Reason {
     /// None of these variants was supplied.
     Variant(&'static [&'static str]),
     MissingField(&'static str),
-    BufferedMissingField(&'static str),
     OutOfRange(Shape),
     UnknownField,
 }
@@ -64,6 +63,24 @@ pub(super) enum Shape {
     Text,
     Array,
     Object,
+}
+
+impl Shape {
+    fn outside_integer_range(self, value: f64) -> bool {
+        if value.fract() != 0.0 {
+            return false;
+        }
+        match self {
+            Self::Unsigned { max } => {
+                value < 0.0 || value >= 2_f64.powi(max.count_ones().cast_signed())
+            }
+            Self::Signed { max, .. } => {
+                let limit = 2_f64.powi(max.count_ones().cast_signed());
+                !(-limit..limit).contains(&value)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// One step from a value to a value inside it.
@@ -88,17 +105,6 @@ impl Rejection {
 
     fn inside(mut self, step: Step) -> Self {
         self.path.push(step);
-        self
-    }
-
-    /// Tagged and flattened visitors can report a nested field after buffering
-    /// the object. Only a path observed during decoding identifies its parent.
-    const fn at_struct(mut self) -> Self {
-        if self.path.is_empty()
-            && let Reason::BufferedMissingField(field) = self.reason
-        {
-            self.reason = Reason::MissingField(field);
-        }
         self
     }
 
@@ -154,7 +160,7 @@ impl de::Error for Rejection {
     }
 
     fn missing_field(field: &'static str) -> Self {
-        Self::new(Reason::BufferedMissingField(field))
+        Self::new(Reason::MissingField(field))
     }
 
     fn duplicate_field(_: &'static str) -> Self {
@@ -257,23 +263,10 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Tracked<'_, D> {
         deserialize_tuple(len: usize) => Reason::Shape(Shape::Array);
         deserialize_tuple_struct(name: &'static str, len: usize) => Reason::Shape(Shape::Array);
         deserialize_map() => Reason::Shape(Shape::Object);
+        deserialize_struct(name: &'static str, fields: &'static [&'static str])
+            => Reason::Shape(Shape::Object);
         deserialize_enum(name: &'static str, variants: &'static [&'static str])
             => Reason::Variant(variants);
-    }
-
-    fn deserialize_struct<V: Visitor<'de>>(
-        self,
-        name: &'static str,
-        fields: &'static [&'static str],
-        visitor: V,
-    ) -> Result<V::Value, Rejection> {
-        drive(
-            visitor,
-            Reason::Shape(Shape::Object),
-            self.key,
-            Rejection::at_struct,
-            |visitor| self.inner.deserialize_struct(name, fields, visitor),
-        )
     }
 
     fn is_human_readable(&self) -> bool {
@@ -412,7 +405,14 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for TrackedVisitor<'_, V> {
                         Reason::Shape(Shape::Unsigned { .. } | Shape::Signed { .. })
                     )
                 {
-                    rejection.reason = refusal;
+                    // JSON integers beyond i64/u64 arrive as floats. All supported
+                    // integer widths have an exact power-of-two upper cutoff.
+                    rejection.reason = match refusal {
+                        Reason::Shape(shape) if shape.outside_integer_range(value) => {
+                            Reason::OutOfRange(shape)
+                        }
+                        _ => refusal,
+                    };
                 }
                 rejection
             })

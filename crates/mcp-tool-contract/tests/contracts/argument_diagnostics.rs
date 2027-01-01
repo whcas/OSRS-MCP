@@ -98,7 +98,7 @@ async fn scalar_argument_errors_are_actionable_and_correctable() {
     for version in VERSIONS {
         let Fixture { server, calls, .. } = fixture(None);
         let (client, running) = connect_with_version(server, &version).await;
-        let missing = guidance("missing required field `amount`");
+        let missing = guidance("missing required field `amount` somewhere within the request");
         let number = guidance("`amount` must be a non-negative integer");
         let range = guidance("`amount` must be a non-negative integer no greater than 4294967295");
         for (arguments, expected) in [
@@ -264,7 +264,7 @@ async fn nested_failures_name_published_fields_and_positions() {
     check::<NestedRequest>(vec![
         (
             json!({"lines": [{"unitPrice": 1}, {}]}),
-            guidance("missing required field `unitPrice` in `lines[1]`"),
+            guidance("missing required field `unitPrice` somewhere within `lines[1]`"),
         ),
         (
             json!({"lines": [{"unitPrice": SENTINEL}]}),
@@ -288,7 +288,7 @@ async fn nested_failures_name_published_fields_and_positions() {
         ),
         (
             json!({"child": {"child": {"lines": [{}]}}}),
-            guidance("missing required field `unitPrice` in `child.child.lines[0]`"),
+            guidance("missing required field `unitPrice` somewhere within `child.child.lines[0]`"),
         ),
     ])
     .await;
@@ -299,7 +299,7 @@ async fn dynamic_map_keys_are_never_named() {
     check::<NestedRequest>(vec![
         (
             json!({"by_name": {SENTINEL: {}}}),
-            guidance("missing required field `unitPrice` in `by_name`"),
+            guidance("missing required field `unitPrice` somewhere within `by_name`"),
         ),
         // A caller's key that looks like a published field is still a map key.
         (
@@ -353,11 +353,15 @@ async fn enum_representations_are_explained_only_as_far_as_they_are_located() {
         ),
         (
             json!({"mode": {"only": {}}}),
-            guidance("missing required field `unitPrice` in `mode.only`"),
+            guidance("missing required field `unitPrice` somewhere within `mode.only`"),
         ),
         (
             json!({"mode": "detailed"}),
             guidance("invalid value in `mode`"),
+        ),
+        (
+            json!({"mode": {"detailed": {}}}),
+            guidance("missing required field `level` somewhere within `mode.detailed`"),
         ),
         // Strings are not the only permitted form, so a list would mislead.
         (
@@ -522,7 +526,7 @@ async fn locations_stop_at_eight_steps() {
             // Six children, `lines` and the index are exactly eight steps.
             nested_lines(6),
             guidance(&format!(
-                "missing required field `unitPrice` in `{}.lines[0]`",
+                "missing required field `unitPrice` somewhere within `{}.lines[0]`",
                 children(6)
             )),
         ),
@@ -853,4 +857,48 @@ async fn enclosing_object_constraints_suppress_unverified_choices() {
         )
         .await;
     }
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+struct AdjacentBody {
+    #[serde(rename = "type")]
+    item_type: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+enum Adjacent {
+    Item(AdjacentBody),
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+struct AdjacentRequest {
+    adj: Adjacent,
+}
+
+#[tokio::test]
+async fn buffered_content_does_not_blame_the_supplied_tag() {
+    check::<AdjacentRequest>(vec![(
+        json!({"adj": {"type": "item", "data": {}}}),
+        guidance("missing required field `type` somewhere within `adj`"),
+    )])
+    .await;
+}
+
+#[tokio::test]
+async fn missing_fields_below_an_unnamed_map_entry_use_the_fallback() {
+    check::<BTreeMap<String, Line>>(vec![(json!({SENTINEL: {}}), FALLBACK.to_owned())]).await;
+}
+
+#[tokio::test]
+async fn integers_too_large_for_json_integer_storage_get_range_guidance() {
+    check::<NestedRequest>(vec![
+        (json!({"lines": [{"unitPrice": 18_446_744_073_709_551_616.0}]}),
+         guidance("`lines[0].unitPrice` must be a non-negative integer no greater than 18446744073709551615")),
+        (json!({"mode": {"detailed": {"level": -9_223_372_036_854_775_809.0}}}),
+         guidance("`mode.detailed.level` must be an integer from -128 to 127")),
+    ]).await;
 }
