@@ -227,6 +227,44 @@ mod tests {
         server.await.unwrap().unwrap();
     }
 
+    #[tokio::test]
+    async fn profit_calls_are_recorded_under_their_name_and_outcome() {
+        let (sender, receiver) = mpsc::sync_channel(3);
+        let queue = Arc::new(sender);
+        let service = MeasuredServer {
+            server: OsrsMcpServer::new().unwrap(),
+            queue: Arc::downgrade(&queue),
+        };
+        let (client_io, server_io) = tokio::io::duplex(8192);
+        let server = tokio::spawn(super::super::serve(service, server_io));
+        let client = ().serve(client_io).await.unwrap();
+        let trade = serde_json::json!({ "buy_price_gp": 1, "sell_price_gp": 2, "quantity": 1 });
+
+        for (arguments, outcome) in [
+            (
+                serde_json::json!({ "trade": trade, "fees": { "kind": "none" } }),
+                Outcome::Success,
+            ),
+            // A semantic error and malformed arguments.
+            (
+                serde_json::json!({ "fees": { "kind": "none" } }),
+                Outcome::ToolError,
+            ),
+            (serde_json::json!({}), Outcome::ToolError),
+        ] {
+            let arguments = arguments.as_object().unwrap().clone();
+            client
+                .call_tool(CallToolRequestParams::new("calculate_profit").with_arguments(arguments))
+                .await
+                .unwrap();
+            let sample = receiver.try_recv().unwrap();
+            assert_eq!(sample.tool, "calculate_profit");
+            assert_eq!(sample.outcome, outcome);
+        }
+        client.cancel().await.unwrap();
+        server.await.unwrap().unwrap();
+    }
+
     #[test]
     fn protocol_error_has_no_result_size() {
         let failure = Err(ErrorData::invalid_params("private detail", None));

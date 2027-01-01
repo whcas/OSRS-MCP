@@ -1,9 +1,10 @@
 //! The `calculate_profit` tool: deterministic profit for a proposed trade or
 //! processing recipe.
 //!
-//! A thin adapter over [`crate::profit`]. It validates and converts the request,
-//! calls [`evaluate`], and converts the outcome, with no arithmetic of its own.
-//! It uses no network and no clock.
+//! A thin adapter over [`crate::profit`]. [`CalculateProfit`] implements the
+//! shared [`McpTool`] contract and needs no server or other dependency. It
+//! validates and converts the request, calls [`evaluate`], and converts the
+//! outcome, with no arithmetic of its own. It uses no network and no clock.
 //!
 //! # Integer range
 //!
@@ -12,11 +13,13 @@
 //! is outside ±([`MAX_EXACT_INTEGER`]). A domain-valid result that is not exactly
 //! representable is an error rather than a rounded number.
 
-use rmcp::{Json, handler::server::wrapper::Parameters, schemars::JsonSchema, tool, tool_router};
+use std::future::ready;
+
+use mcp_tool_contract::{McpTool, ToolFailure, ToolMetadata};
+use rmcp::{model::ToolAnnotations, schemars::JsonSchema};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use super::OsrsMcpServer;
 use crate::domain::{DomainError, Gp, Price, Quantity};
 use crate::profit::{
     FeePolicy, FeeRate, FeeRateError, Line, Outcome, ProfitError, Transaction, evaluate,
@@ -132,7 +135,7 @@ struct RecipeInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
-struct CalculateProfitInput {
+pub(super) struct CalculateProfitInput {
     /// A trade to evaluate, using prices you choose. Give exactly one of `trade`
     /// and `recipe`.
     trade: Option<TradeInput>,
@@ -146,7 +149,7 @@ struct CalculateProfitInput {
 /// Result of the `calculate_profit` tool. All amounts are whole GP.
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
-struct CalculateProfitOutput {
+pub(super) struct CalculateProfitOutput {
     /// Total paid: buy price times quantity.
     acquisition_cost_gp: i64,
     /// Total received before fees: sell price times quantity.
@@ -277,35 +280,41 @@ fn calculate(input: &CalculateProfitInput) -> Result<CalculateProfitOutput, Calc
     output(outcome, input.fees)
 }
 
-#[tool_router(router = profit_router, vis = "pub(super)")]
-impl OsrsMcpServer {
-    /// Evaluates a proposed trade with explicit prices and an explicit fee policy.
-    #[tool(
-        name = "calculate_profit",
-        description = "Deterministic profit for a proposed trade (buy and sell a quantity) or \
-                       processing recipe (input and output lines, each with a unit price and \
-                       quantity; give exactly one of trade and recipe) at prices you supply (whole GP) under an explicit fee policy (unknown, none, \
-                       or a percentage of each unit's sale price with an optional per-unit cap). \
-                       Returns acquisition cost, gross revenue and profit, fees, net profit and \
-                       ROI in basis points, with losses negative. No fee rule is assumed; \
-                       Hardcore Main Worlds were observed to charge none, so pass kind=none \
-                       only when you mean it. Uses no network and no market data. Observed \
-                       instant-buy and instant-sell prices are not guaranteed fills; this is \
-                       arithmetic, not a forecast.",
-        annotations(
-            title = "Calculate profit",
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
+/// The `calculate_profit` endpoint.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CalculateProfit;
+
+impl McpTool for CalculateProfit {
+    type Request = CalculateProfitInput;
+    type Response = CalculateProfitOutput;
+    type Failure = ();
+
+    fn metadata(&self) -> ToolMetadata {
+        ToolMetadata::new(
+            "calculate_profit",
+            "Deterministic profit for a proposed trade (buy and sell a quantity) or \
+             processing recipe (input and output lines, each with a unit price and \
+             quantity; give exactly one of trade and recipe) at prices you supply (whole GP) under an explicit fee policy (unknown, none, \
+             or a percentage of each unit's sale price with an optional per-unit cap). \
+             Returns acquisition cost, gross revenue and profit, fees, net profit and \
+             ROI in basis points, with losses negative. No fee rule is assumed; \
+             Hardcore Main Worlds were observed to charge none, so pass kind=none \
+             only when you mean it. Uses no network and no market data. Observed \
+             instant-buy and instant-sell prices are not guaranteed fills; this is \
+             arithmetic, not a forecast.",
+            ToolAnnotations::with_title("Calculate profit")
+                .read_only(true)
+                .destructive(false)
+                .idempotent(true)
+                .open_world(false),
         )
-    )]
-    fn calculate_profit(
-        Parameters(input): Parameters<CalculateProfitInput>,
-    ) -> Result<Json<CalculateProfitOutput>, String> {
-        calculate(&input)
-            .map(Json)
-            .map_err(|error| error.to_string())
+    }
+
+    fn execute(
+        &self,
+        request: Self::Request,
+    ) -> impl Future<Output = Result<Self::Response, ToolFailure<Self::Failure>>> + Send {
+        ready(calculate(&request).map_err(|error| ToolFailure::Text(error.to_string())))
     }
 }
 
@@ -319,6 +328,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::mcp::OsrsMcpServer;
 
     fn input(buy: u64, sell: u64, quantity: u64, fees: FeesInput) -> CalculateProfitInput {
         CalculateProfitInput {
@@ -742,6 +752,26 @@ mod tests {
 
         let structured = result.structured_content.expect("structured content");
         assert_eq!(structured["fees_gp"], 50);
+    }
+
+    #[tokio::test]
+    async fn malformed_arguments_get_fixed_text_that_echoes_nothing() {
+        let client = connect().await;
+
+        let result = call(
+            &client,
+            json!({ "fees": { "kind": "none" }, "private_field": "private value" }),
+        )
+        .await;
+        drop(client);
+
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            json!({
+                "content": [{ "type": "text", "text": "failed to deserialize parameters" }],
+                "isError": true
+            })
+        );
     }
 
     #[tokio::test]
