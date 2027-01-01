@@ -72,8 +72,8 @@ categories, registration failure and legacy/current negotiated results.
 Shared assertions operate on public SDK calls. Each endpoint supplies a
 `ConformanceCase`; `check_registry` records a tool as covered only after its
 metadata and schema checks and at least one successful call, and fails if
-discovery lists a tool that was not covered. The conformance helpers live in the
-local suite until actual cross-crate reuse warrants a dev-only testkit, expected
-with the first separate endpoint crate. Until then the application's own wire
-tests and exact tool lists cover its registered tools.
+discovery lists a tool that was not covered. These helpers stay local, because
+the contract must not depend on its own testkit. Endpoint crates and the
+application use [`mcp-tool-contract-testkit`](../mcp-tool-contract-testkit/README.md),
+which also checks that every tool the application lists was called.
 See [ADR-0010](../../docs/adr/0010-public-contract-tests.md).

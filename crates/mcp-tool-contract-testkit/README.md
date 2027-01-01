@@ -26,9 +26,9 @@ made through a real SDK client over memory. A development dependency only. See
   not a tool error.
 
 A guarantee that does not hold is a returned `Failure` naming it and, where they
-apply, the tool and the protocol version. The testkit returns errors rather than panicking, so that
-`unwrap` reports the calling test's line, no lint exception is needed for
-panics, and its own tests can assert on each failure.
+apply, the tool and the protocol version. The testkit returns errors rather than
+panicking, so that `unwrap` reports the calling test's line, no lint exception
+is needed for panics, and its own tests can assert on each failure.
 
 Data sources, fixtures, expected values, the rules of any tool and everything
 about the application stay with the consumer. The dependencies are
