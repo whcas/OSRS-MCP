@@ -399,3 +399,39 @@ fn configured_gap_file_accepts_reports_until_explicitly_disabled() {
         assert!(reports.is_file());
     }
 }
+
+#[test]
+fn account_directories_are_read_from_the_environment() {
+    let export = tempfile::tempdir().unwrap();
+    std::fs::write(
+        export.path().join("character.json"),
+        include_str!("fixtures/runelite_export/character.synthetic.json"),
+    )
+    .unwrap();
+    let data_sync = tempfile::tempdir().unwrap();
+    std::fs::write(
+        data_sync.path().join("progress.json"),
+        include_str!("fixtures/data_sync/progress.synthetic.json"),
+    )
+    .unwrap();
+    let mut server = ServerProcess::spawn(
+        Command::new(env!("CARGO_BIN_EXE_osrs-mcp"))
+            .env("OSRS_MCP_METRICS", "0")
+            .env("OSRS_MCP_RUNELITE_EXPORT_DIR", export.path())
+            .env("OSRS_MCP_DATA_SYNC_DIR", data_sync.path()),
+    );
+    server.send(&initialize_request());
+    assert_eq!(server.receive()["id"], 1);
+    server.send(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+
+    for (id, tool) in [(2, "character_summary"), (3, "combat_achievements")] {
+        server.send(&json!({
+            "jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":tool,"arguments":{}}
+        }));
+        let reply = server.receive();
+        assert_eq!(reply["result"]["isError"], false, "{tool}: {reply}");
+    }
+    let (status, remaining, _) = server.close_and_wait();
+    assert!(status.success() && remaining.is_empty());
+}
