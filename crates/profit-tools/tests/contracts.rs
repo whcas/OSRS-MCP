@@ -106,6 +106,17 @@ async fn successful_results_keep_their_structured_content_and_text() {
     }
 }
 
+fn input_range(field: &str) -> String {
+    format!("`{field}` must be at most 9007199254740991 so it is represented exactly")
+}
+
+fn result_range(field: &str) -> String {
+    format!(
+        "`{field}` is outside ±9007199254740991, so it cannot be returned exactly; \
+         use smaller prices or quantities"
+    )
+}
+
 #[tokio::test]
 async fn semantic_errors_keep_their_text_and_stay_tool_errors() {
     const TOO_LARGE: u64 = 1 << 53;
@@ -114,15 +125,6 @@ async fn semantic_errors_keep_their_text_and_stay_tool_errors() {
     let recipe = |inputs: Value, outputs: Value| json!({ "recipe": { "inputs": inputs, "outputs": outputs }, "fees": none() });
     let traded = |trade: Value| json!({ "trade": trade, "fees": none() });
     let lines = |count: usize| Value::from(vec![line(1, 1); count]);
-    let input_range = |field: &str| {
-        format!("`{field}` must be at most 9007199254740991 so it is represented exactly")
-    };
-    let result_range = |field: &str| {
-        format!(
-            "`{field}` is outside ±9007199254740991, so it cannot be returned exactly; \
-             use smaller prices or quantities"
-        )
-    };
 
     let cases = [
         (json!({ "fees": none() }), both_or_neither.to_owned()),
@@ -154,6 +156,10 @@ async fn semantic_errors_keep_their_text_and_stay_tool_errors() {
             input_range("unit_price_gp"),
         ),
         (
+            recipe(json!([line(1, TOO_LARGE)]), lines(1)),
+            input_range("quantity"),
+        ),
+        (
             json!({
                 "trade": trade(1, 2, 1),
                 "fees": {
@@ -183,6 +189,10 @@ async fn semantic_errors_keep_their_text_and_stay_tool_errors() {
         (
             traded(trade(LARGEST, LARGEST, LARGEST)),
             "amount overflows a signed 64-bit GP value".to_owned(),
+        ),
+        (
+            traded(trade(4_000_000_000_000_000, 0, 4)),
+            result_range("acquisition_cost_gp"),
         ),
         (
             traded(trade(0, 4_000_000_000_000_000, 4)),

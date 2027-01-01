@@ -7,6 +7,6 @@ and [contract tests](tests/contracts.rs) before changing anything here.
 - Keep this crate a leaf. Do not add I/O, clocks, runtime, serialisation,
   provenance, or any dependency other than `thiserror`.
 - Names, behaviour and error text are part of the contract. Changing them needs
-  maintainer agreement and a check of every consumer (`profit` and the
-  application).
+  maintainer agreement and a check of every consumer (`profit`, `profit-tools`
+  and the application).
 - Test through the public API in `tests/contracts.rs`.
