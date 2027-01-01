@@ -1,0 +1,319 @@
+{
+  "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "Calculate profit"
+  },
+  "description": "Deterministic profit for a proposed trade (buy and sell a quantity) or processing recipe (input and output lines, each with a unit price and quantity; give exactly one of trade and recipe) at prices you supply (whole GP) under an explicit fee policy (unknown, none, or a percentage of each unit's sale price with an optional per-unit cap). Returns acquisition cost, gross revenue and profit, fees, net profit and ROI in basis points, with losses negative. No fee rule is assumed; Hardcore Main Worlds were observed to charge none, so pass kind=none only when you mean it. Uses no network and no market data. Observed instant-buy and instant-sell prices are not guaranteed fills; this is arithmetic, not a forecast.",
+  "inputSchema": {
+    "$defs": {
+      "FeesInput": {
+        "description": "The fee rules to apply to the sale. There is no default.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "The fee rules are not known. Fees, net profit and ROI are returned as null.",
+            "properties": {
+              "kind": {
+                "const": "unknown",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Asserts that selling incurs no fee. Hardcore Main Worlds were observed to\ncharge none (maintainer, in game, 2026-11-26); nothing assumes it for you.",
+            "properties": {
+              "kind": {
+                "const": "none",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A percentage of each unit's sale price, rounded down per unit, optionally\ncapped per unit.",
+            "properties": {
+              "cap_per_unit_gp": {
+                "description": "Optional ceiling on the fee for one unit, in whole GP, applied after\nrounding down.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "percent_of_sale",
+                "type": "string"
+              },
+              "rate_basis_points": {
+                "description": "The rate in basis points, 0 to 10000 (100 bp = 1%, so 200 is 2%).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "rate_basis_points"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "LineInput": {
+        "additionalProperties": false,
+        "description": "One input or output line of a recipe.",
+        "properties": {
+          "quantity": {
+            "description": "Number of items in this line, at least 1.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unit_price_gp": {
+            "description": "Price per item, in whole GP. Zero is allowed and means a price of zero. An\nitem you already own still has an opportunity cost, so price it deliberately.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "unit_price_gp",
+          "quantity"
+        ],
+        "type": "object"
+      },
+      "RecipeInput": {
+        "additionalProperties": false,
+        "description": "A processing recipe: items consumed and items produced and sold.",
+        "properties": {
+          "inputs": {
+            "description": "Items consumed, 1 to 50 lines. Priced as acquired; no fee applies.",
+            "items": {
+              "$ref": "#/$defs/LineInput"
+            },
+            "type": "array"
+          },
+          "outputs": {
+            "description": "Items produced and sold, 1 to 50 lines. The fee policy applies to each.",
+            "items": {
+              "$ref": "#/$defs/LineInput"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "inputs",
+          "outputs"
+        ],
+        "type": "object"
+      },
+      "TradeInput": {
+        "additionalProperties": false,
+        "description": "The trade to evaluate: buy and later sell the same quantity.",
+        "properties": {
+          "buy_price_gp": {
+            "description": "Price paid per item, in whole GP. Zero is allowed and means a price of zero.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "quantity": {
+            "description": "Number of items bought and sold, at least 1.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sell_price_gp": {
+            "description": "Price received per item before fees, in whole GP. Zero is allowed.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "buy_price_gp",
+          "sell_price_gp",
+          "quantity"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "fees": {
+        "$ref": "#/$defs/FeesInput",
+        "description": "How fees on the sale are determined. Required: no fee rule is assumed."
+      },
+      "recipe": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/RecipeInput"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "A processing recipe to evaluate, using prices you choose. Give exactly one\nof `trade` and `recipe`."
+      },
+      "trade": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/TradeInput"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "A trade to evaluate, using prices you choose. Give exactly one of `trade`\nand `recipe`."
+      }
+    },
+    "required": [
+      "fees"
+    ],
+    "type": "object"
+  },
+  "name": "calculate_profit",
+  "outputSchema": {
+    "$defs": {
+      "FeesInput": {
+        "description": "The fee rules to apply to the sale. There is no default.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "The fee rules are not known. Fees, net profit and ROI are returned as null.",
+            "properties": {
+              "kind": {
+                "const": "unknown",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Asserts that selling incurs no fee. Hardcore Main Worlds were observed to\ncharge none (maintainer, in game, 2026-11-26); nothing assumes it for you.",
+            "properties": {
+              "kind": {
+                "const": "none",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A percentage of each unit's sale price, rounded down per unit, optionally\ncapped per unit.",
+            "properties": {
+              "cap_per_unit_gp": {
+                "description": "Optional ceiling on the fee for one unit, in whole GP, applied after\nrounding down.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "percent_of_sale",
+                "type": "string"
+              },
+              "rate_basis_points": {
+                "description": "The rate in basis points, 0 to 10000 (100 bp = 1%, so 200 is 2%).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "rate_basis_points",
+              "cap_per_unit_gp"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "acquisition_cost_gp": {
+        "description": "Total paid: buy price times quantity.",
+        "format": "int64",
+        "type": "integer"
+      },
+      "fees": {
+        "$ref": "#/$defs/FeesInput",
+        "description": "The fee policy that was applied, echoed back."
+      },
+      "fees_gp": {
+        "description": "Total fees, or null if the fee policy is unknown.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "gross_profit_gp": {
+        "description": "Gross revenue minus acquisition cost. Negative for a loss.",
+        "format": "int64",
+        "type": "integer"
+      },
+      "gross_revenue_gp": {
+        "description": "Total received before fees: sell price times quantity.",
+        "format": "int64",
+        "type": "integer"
+      },
+      "net_profit_gp": {
+        "description": "Gross profit minus fees, or null if the fee policy is unknown. Negative\nfor a loss.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "note": {
+        "description": "What this result does and does not mean.",
+        "type": "string"
+      },
+      "roi_basis_points": {
+        "description": "Net profit divided by acquisition cost, in basis points (100 bp = 1%),\ntruncated toward zero. Null if fees are unknown or the cost is zero.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "acquisition_cost_gp",
+      "gross_revenue_gp",
+      "gross_profit_gp",
+      "fees_gp",
+      "net_profit_gp",
+      "roi_basis_points",
+      "fees",
+      "note"
+    ],
+    "type": "object"
+  }
+}
