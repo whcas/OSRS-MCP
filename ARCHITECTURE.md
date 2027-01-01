@@ -13,12 +13,15 @@ plan; ordinary work still targets `main`.
 depends on the public rmcp SDK and serialization types, not on application code,
 domain services or persistence. Its tests use the SDK client.
 
-Tool registration is mixed while the migration is in progress.
-`calculate_profit` is an endpoint type in [`src/mcp/profit.rs`](src/mcp/profit.rs)
-that implements the contract and does not depend on the server. The
-[MCP server](src/mcp/mod.rs) constructs it, turns it into a route and rejects a
-duplicate name before insertion. All other tools still use rmcp macro routers on
-the server type. Data ownership is unchanged.
+Tool registration is mixed while the migration is in progress. Three tools are
+endpoint types that implement the contract and do not depend on the server:
+`calculate_profit` ([`src/mcp/profit.rs`](src/mcp/profit.rs)), `item_search`
+([`src/mcp/market.rs`](src/mcp/market.rs)) and `item_prices`
+([`src/mcp/prices.rs`](src/mcp/prices.rs)). The two market tools depend only on
+the shared [market source](src/mcp/market_data.rs). The
+[MCP server](src/mcp/mod.rs) constructs each endpoint, turns it into a route and
+rejects a duplicate name before insertion. All other tools still use rmcp macro
+routers on the server type. Data ownership is unchanged.
 
 In later stages the composition root will construct configured endpoints; the
 server will own registration and dispatch; endpoint families will depend on the
