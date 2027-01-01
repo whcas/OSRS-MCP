@@ -344,23 +344,27 @@ impl McpTool for BadInput {
     }
 }
 
-struct BadRefinement;
+// Overwrites one root keyword of an otherwise valid generated schema.
+struct Refined {
+    keyword: &'static str,
+    value: Value,
+}
 
-impl McpTool for BadRefinement {
+impl McpTool for Refined {
     type Request = NoArgs;
     type Response = u32;
     type Failure = ();
 
     fn metadata(&self) -> ToolMetadata {
         ToolMetadata::new(
-            "bad_refinement",
-            "Invalid refinement",
-            annotations("Bad", true),
+            "refined",
+            "Synthetic schema refinement",
+            annotations("Refined", true),
         )
     }
 
     fn refine_input_schema(&self, schema: &mut JsonObject) -> Result<(), RegistrationError> {
-        schema.insert("type".into(), json!("string"));
+        schema.insert(self.keyword.into(), self.value.clone());
         Ok(())
     }
 
@@ -691,10 +695,6 @@ async fn invalid_route_construction_and_duplicate_names_do_not_replace_a_tool() 
         into_route::<Harness, _>(BadInput),
         Err(RegistrationError::InvalidInputSchema)
     ));
-    assert!(matches!(
-        into_route::<Harness, _>(BadRefinement),
-        Err(RegistrationError::InvalidInputSchema)
-    ));
     assert_eq!(
         server.register(
             into_route(Scale {
@@ -716,6 +716,53 @@ async fn invalid_route_construction_and_duplicate_names_do_not_replace_a_tool() 
     )
     .unwrap();
     finish(client, running).await;
+}
+
+#[test]
+fn malformed_refined_schema_keywords_are_rejected_at_registration() {
+    for (keyword, value) in [
+        ("type", json!("string")),
+        ("type", json!(["object"])),
+        ("properties", json!(42)),
+        ("properties", json!(null)),
+        ("properties", json!({"field": 42})),
+        ("required", json!("field")),
+        ("required", json!([1])),
+        ("additionalProperties", json!(42)),
+        ("additionalProperties", json!(null)),
+        ("$defs", json!([])),
+        ("$defs", json!({"Field": "string"})),
+    ] {
+        let route = into_route::<Harness, _>(Refined {
+            keyword,
+            value: value.clone(),
+        });
+        assert!(
+            matches!(route, Err(RegistrationError::InvalidInputSchema)),
+            "accepted {keyword}: {value}"
+        );
+    }
+}
+
+#[test]
+fn well_formed_refined_schema_keywords_are_discovered_unchanged() {
+    for (keyword, value) in [
+        (
+            "properties",
+            json!({"any": true, "text": {"type": "string"}}),
+        ),
+        ("required", json!(["field"])),
+        ("additionalProperties", json!(false)),
+        ("additionalProperties", json!({"type": "string"})),
+        ("$defs", json!({"Field": {"type": "string"}})),
+    ] {
+        let route = into_route::<Harness, _>(Refined {
+            keyword,
+            value: value.clone(),
+        })
+        .unwrap();
+        assert_eq!(route.attr.input_schema.get(keyword), Some(&value));
+    }
 }
 
 #[tokio::test]

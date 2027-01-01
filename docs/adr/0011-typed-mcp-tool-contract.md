@@ -30,9 +30,12 @@ so the adapter returns a fixed, client-safe diagnostic while preserving its
 wire category. Endpoint-authored failure messages retain their explicit wire
 classification. The adapter does not implement a competing protocol or
 negotiate versions itself. The public contract directly uses the SDK model
-types where useful. SDK schema generation checks input root type; a configured
-refinement is required to maintain valid truthful schema semantics and be
-verified by endpoint tests. No general runtime JSON Schema validator is added.
+types where useful. SDK schema generation checks the input root type before
+refinement; the adapter checks it again afterwards, together with the JSON shape
+of the root keywords that describe an object's fields, using the SDK's schema
+type. A configured refinement must otherwise maintain valid, truthful schema
+semantics and be verified by endpoint tests. No general runtime JSON Schema
+validator is added.
 
 Stage 3 leaves existing production endpoints and router untouched. The root
 package is the default workspace member for existing commands; check scripts

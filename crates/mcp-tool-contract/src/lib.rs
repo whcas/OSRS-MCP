@@ -4,6 +4,7 @@
 //! and the composition root decides which configured instances to register.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -20,6 +21,7 @@ use rmcp::{
     schemars::{JsonSchema, Schema, SchemaGenerator},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 
 /// The typed interface implemented by a single MCP endpoint.
 ///
@@ -42,8 +44,9 @@ pub trait McpTool: Send + Sync + 'static {
     ///
     /// The endpoint must enforce the same restrictions during execution. This
     /// hook must only refine the schema, not introduce a separate wire shape.
-    /// The adapter checks the root object shape; the endpoint's contract tests
-    /// must verify that its refinement is valid and truthful.
+    /// The adapter checks only the JSON shape of the root object keywords listed
+    /// on [`into_route`]; the endpoint's contract tests must verify that its
+    /// refinement is otherwise valid and truthful.
     ///
     /// # Errors
     /// Return an error if the generated schema cannot be safely refined.
@@ -152,7 +155,8 @@ pub enum RegistrationError {
     /// Description, title or a behavioural hint was omitted or blank.
     #[error("incomplete MCP tool metadata")]
     IncompleteMetadata,
-    /// The generated/refined input schema is not a valid object-shaped schema.
+    /// The generated/refined input schema is not object-shaped, or a checked root
+    /// keyword is malformed.
     #[error("invalid MCP input schema")]
     InvalidInputSchema,
 }
@@ -164,6 +168,11 @@ pub enum RegistrationError {
 /// exposing the server or raw request context to the implementation. It neither
 /// inserts the route nor performs I/O. The server is responsible for rejecting
 /// duplicate names before insertion and selecting configured routes.
+///
+/// The refined input schema must have root `type: "object"` and, where present,
+/// well-formed root `properties`, `$defs`, `required` and `additionalProperties`.
+/// This is not JSON Schema validation: other keywords, the contents of nested
+/// schemas, references and the generated output schema are not checked.
 ///
 /// # Errors
 /// Returns a registration error for invalid metadata or input schema.
@@ -177,7 +186,7 @@ where
     let mut input =
         schema_for_input::<T::Request>().map_err(|_| RegistrationError::InvalidInputSchema)?;
     tool.refine_input_schema(Arc::make_mut(&mut input))?;
-    if input.get("type").and_then(serde_json::Value::as_str) != Some("object") {
+    if !is_object_schema(&input) {
         return Err(RegistrationError::InvalidInputSchema);
     }
 
@@ -200,6 +209,21 @@ where
             })
         },
     ))
+}
+
+/// Checks the shape of the root keywords that describe an object's fields.
+fn is_object_schema(schema: &JsonObject) -> bool {
+    schema.get("type").and_then(Value::as_str) == Some("object")
+        && keyword_has_shape::<BTreeMap<String, Schema>>(schema, "properties")
+        && keyword_has_shape::<BTreeMap<String, Schema>>(schema, "$defs")
+        && keyword_has_shape::<Vec<String>>(schema, "required")
+        && keyword_has_shape::<Schema>(schema, "additionalProperties")
+}
+
+fn keyword_has_shape<T: DeserializeOwned>(schema: &JsonObject, keyword: &str) -> bool {
+    schema
+        .get(keyword)
+        .is_none_or(|value| T::deserialize(value).is_ok())
 }
 
 fn text_error(message: impl Into<String>) -> CallToolResult {
