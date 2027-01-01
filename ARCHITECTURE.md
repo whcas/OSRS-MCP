@@ -8,10 +8,13 @@ plan; ordinary work still targets `main`.
 | --- | --- | --- |
 | `osrs-mcp` (repository root) | Existing CLI, application composition, MCP server and tool families, domain/data-access implementations | [Library](src/lib.rs), [MCP server](src/mcp/mod.rs), [application tests](tests/) |
 | `mcp-tool-contract` | Typed MCP endpoint interface and common route adaptation | [README](crates/mcp-tool-contract/README.md), [public API](crates/mcp-tool-contract/src/lib.rs), [contract tests](crates/mcp-tool-contract/tests/contracts.rs) |
+| `osrs-types` | Shared value types: money, quantities, item identifiers and times. Pure data, no I/O | [README](crates/osrs-types/README.md), [public API](crates/osrs-types/src/lib.rs), [contract tests](crates/osrs-types/tests/contracts.rs) |
 
-`osrs-mcp` depends on `mcp-tool-contract`, never the reverse. The contract
-depends on the public rmcp SDK and serialization types, not on application code,
-domain services or persistence. Its tests use the SDK client.
+`osrs-mcp` depends on `mcp-tool-contract` and `osrs-types`. Neither library
+depends on `osrs-mcp` or on the other. The contract depends on the public rmcp
+SDK and serialization types, not on application code, domain services or
+persistence, and its tests use the SDK client. `osrs-types` depends only on
+`thiserror`.
 
 All 17 tools are endpoint types that implement the contract and do not depend on
 the server:

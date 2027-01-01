@@ -2,6 +2,7 @@
 
 use osrs_types::{AveragePrice, DomainError, Gp, ItemId, Price, Quantity, UnixSeconds};
 
+#[expect(clippy::unwrap_used, reason = "fixture count is known to be positive")]
 fn qty(count: u64) -> Quantity {
     Quantity::new(count).unwrap()
 }
