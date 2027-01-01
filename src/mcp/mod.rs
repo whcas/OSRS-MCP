@@ -9,20 +9,20 @@
 //!
 //! Each tool family lives in its own submodule. [`OsrsMcpServer::new`] takes
 //! every local source as one [`ServerSources`] and builds the server once: no
-//! route is added, removed or replaced afterwards. Registration is mixed while
-//! tools move to the shared [`mcp_tool_contract`]:
+//! route is added, removed or replaced afterwards.
 //!
-//! - `calculate_profit`, `item_search`, `item_prices`, the seven account tools
-//!   and the four Wiki read tools implement `McpTool`, and their routes are
-//!   inserted with a check for duplicate names. The two market tools share one
-//!   market source. Each account tool holds only the export or Data Sync source
-//!   it reads, and each Wiki tool the Wiki source. `wiki_search` and `wiki_page`
-//!   are also told whether their `report_gap` hint applies.
-//! - `server_info` and the tools that write still have their own `rmcp` macro
-//!   routers.
+//! Every tool implements [`mcp_tool_contract::McpTool`] and is registered the
+//! same way: its endpoint is built with only the sources and facts it needs,
+//! turned into a route and inserted with a check for duplicate names. The two
+//! market tools share one market source.
+//!
 //! - A tool that writes is offered only if the sources allow it. That is
-//!   decided once, in `availability`, and its macro route is inserted with the
-//!   same duplicate check.
+//!   decided once, in `availability`. `wiki_search` and `wiki_page` are told
+//!   whether their `report_gap` hint applies.
+//! - `report_gap` and `server_info` are told about the other tools, so they are
+//!   registered last, in that order. `report_gap` is given the names registered
+//!   so far, its own and `server_info`'s; `server_info` is given the write
+//!   tools that are registered.
 
 mod availability;
 mod character;
@@ -47,6 +47,7 @@ mod wiki_page;
 mod wiki_request_pages;
 mod wiki_requests;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use mcp_tool_contract::{RegistrationError, into_route};
@@ -69,6 +70,8 @@ use character::CharacterSummaryTool;
 use combat_achievements::CombatAchievementsTool;
 use containers::{BankContentsTool, EquipmentContentsTool, InventoryContentsTool};
 use diaries::DiaryStatusTool;
+use gap_report::ReportGap;
+use info::ServerInfo;
 use market::ItemSearch;
 use market_data::MarketData;
 use prices::ItemPrices;
@@ -76,6 +79,7 @@ use profit::CalculateProfit;
 use quests::QuestStatusTool;
 use wiki::{WikiSearchEndpoint, WikiStatusEndpoint};
 use wiki_page::WikiPageEndpoint;
+use wiki_request_pages::RequestWikiPages;
 use wiki_requests::WikiRequestsEndpoint;
 
 pub use character::{CharacterSummary, SkillOutput, SummaryStatus, WarningOutput};
@@ -156,26 +160,10 @@ where
     Ok(())
 }
 
-/// [`insert_route`] for every route of a macro router.
-fn insert_routes<S>(
-    router: &mut ToolRouter<S>,
-    added: ToolRouter<S>,
-) -> Result<(), ConstructionError>
-where
-    S: Send + Sync + 'static,
-{
-    added
-        .map
-        .into_values()
-        .try_for_each(|route| insert_route(router, route))
-}
-
 /// The OSRS MCP server.
 #[derive(Debug, Clone)]
 pub struct OsrsMcpServer {
     tool_router: ToolRouter<Self>,
-    wiki_source: LocalWikiSource,
-    gap_source: GapReportSource,
 }
 
 impl OsrsMcpServer {
@@ -200,32 +188,25 @@ impl OsrsMcpServer {
         market: Arc<dyn MarketData>,
         sources: ServerSources,
     ) -> Result<Self, ConstructionError> {
-        let mut tool_router = Self::macro_read_routes();
-        Self::insert_endpoints(&mut tool_router, market)?;
         let write_tools = WriteTools::allowed_by(&sources);
-        Self::insert_wiki_read_tools(&mut tool_router, &sources.wiki, write_tools.report_gap)?;
-        Self::insert_write_tools(&mut tool_router, write_tools)?;
         let ServerSources {
             export,
             data_sync,
             wiki,
             gaps,
         } = sources;
+        let mut tool_router = ToolRouter::new();
+        Self::insert_endpoints(&mut tool_router, market)?;
         Self::insert_account_tools(&mut tool_router, export, data_sync)?;
-        Ok(Self {
-            tool_router,
-            wiki_source: wiki,
-            gap_source: gaps,
-        })
+        Self::insert_wiki_read_tools(&mut tool_router, &wiki, write_tools.report_gap)?;
+        // `report_gap` and `server_info` are told what is registered, so every
+        // other tool goes in before these two.
+        Self::insert_write_tools(&mut tool_router, write_tools, &wiki, &gaps)?;
+        Self::insert_server_info(&mut tool_router)?;
+        Ok(Self { tool_router })
     }
 
-    /// The macro routers of the tools that only read and have not moved to the
-    /// contract.
-    fn macro_read_routes() -> ToolRouter<Self> {
-        Self::info_router()
-    }
-
-    /// The tools that implement the contract.
+    /// `calculate_profit` and the market tools.
     fn insert_endpoints(
         router: &mut ToolRouter<Self>,
         market: Arc<dyn MarketData>,
@@ -299,26 +280,35 @@ impl OsrsMcpServer {
     fn insert_write_tools(
         router: &mut ToolRouter<Self>,
         allowed: WriteTools,
+        wiki: &LocalWikiSource,
+        gaps: &GapReportSource,
     ) -> Result<(), ConstructionError> {
         if allowed.request_wiki_pages {
-            insert_routes(router, Self::wiki_request_pages_router())?;
+            let request_pages = RequestWikiPages { wiki: wiki.clone() };
+            insert_route(router, into_route(request_pages)?)?;
         }
         if let Some(kinds) = allowed.report_gap {
-            insert_routes(router, Self::gap_report_router_for(kinds))?;
+            let report_gap = ReportGap {
+                kinds,
+                tool_names: reportable_tool_names(router),
+                gaps: gaps.clone(),
+                wiki: wiki.clone(),
+            };
+            insert_route(router, into_route(report_gap)?)?;
         }
         Ok(())
     }
 
-    /// Names of the registered tools that change local data, sorted. Read from
-    /// the router, so `server_info` reports what discovery lists.
-    fn write_tools(&self) -> Vec<String> {
-        let mut names: Vec<String> = [wiki_request_pages::TOOL_NAME, gap_report::TOOL_NAME]
+    /// `server_info`, told which registered tools change local data. It is
+    /// registered after them, so that it reports what discovery lists.
+    fn insert_server_info(router: &mut ToolRouter<Self>) -> Result<(), ConstructionError> {
+        let mut write_tools: Vec<String> = [wiki_request_pages::TOOL_NAME, gap_report::TOOL_NAME]
             .into_iter()
-            .filter(|name| self.tool_router.has_route(name))
+            .filter(|name| router.has_route(name))
             .map(str::to_owned)
             .collect();
-        names.sort();
-        names
+        write_tools.sort();
+        insert_route(router, into_route(ServerInfo { write_tools })?)
     }
 
     fn instructions(&self) -> String {
@@ -336,6 +326,20 @@ impl OsrsMcpServer {
         }
         instructions
     }
+}
+
+/// The names `report_gap` accepts: every tool registered before it, its own and
+/// `server_info`'s, which is registered after it.
+fn reportable_tool_names<S>(router: &ToolRouter<S>) -> BTreeSet<String>
+where
+    S: Send + Sync + 'static,
+{
+    router
+        .map
+        .keys()
+        .map(ToString::to_string)
+        .chain([gap_report::TOOL_NAME, info::TOOL_NAME].map(str::to_owned))
+        .collect()
 }
 
 /// The MCP capabilities this server advertises. This is the single source for
@@ -459,9 +463,17 @@ mod tests {
             (only_gap_reports, gap_report::TOOL_NAME),
         ] {
             let mut router = ToolRouter::new();
-            OsrsMcpServer::insert_write_tools(&mut router, allowed).unwrap();
+            let insert = |router: &mut ToolRouter<OsrsMcpServer>| {
+                OsrsMcpServer::insert_write_tools(
+                    router,
+                    allowed,
+                    &LocalWikiSource::unconfigured(),
+                    &GapReportSource::unconfigured(),
+                )
+            };
+            insert(&mut router).unwrap();
 
-            let error = OsrsMcpServer::insert_write_tools(&mut router, allowed).unwrap_err();
+            let error = insert(&mut router).unwrap_err();
 
             assert!(
                 matches!(&error, ConstructionError::DuplicateTool(name) if name == tool),
