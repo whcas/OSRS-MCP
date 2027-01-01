@@ -8,9 +8,9 @@ use crate::wiki::LocalWikiSource;
 ///
 /// By default no export directory, Data Sync directory, Wiki database, request
 /// queue or report file is configured, so the tools that read them say so and
-/// no tool that writes is offered. The write opt-outs are on by default:
-/// configuring the paths is enough to enable a write. Market data is not a
-/// local source; it always comes from the Hardcore prices API.
+/// no tool that writes is offered. Writes are allowed by default, so configuring
+/// the paths is enough to enable one. Market data is not a local source; it
+/// always comes from the Hardcore prices API.
 #[derive(Debug, Clone)]
 pub struct ServerSources {
     /// The Character Exporter directory the account tools read.
