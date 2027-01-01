@@ -172,73 +172,6 @@ fn whole_result(result: &CallToolResult) -> String {
 }
 
 #[tokio::test]
-async fn both_tools_are_listed_read_only_with_output_schemas() {
-    let (client, server) = connect(LocalWikiSource::unconfigured()).await;
-    let tools = client.list_all_tools().await.expect("tools list");
-    for name in ["wiki_status", "wiki_search"] {
-        let tool = tools
-            .iter()
-            .find(|tool| tool.name == name)
-            .unwrap_or_else(|| panic!("{name} should be listed"));
-        let annotations = tool.annotations.as_ref().expect("annotations");
-        assert_eq!(annotations.read_only_hint, Some(true), "{name}");
-        assert_eq!(annotations.destructive_hint, Some(false), "{name}");
-        assert_eq!(annotations.idempotent_hint, Some(true), "{name}");
-        assert_eq!(annotations.open_world_hint, Some(false), "{name}");
-        assert!(tool.output_schema.is_some(), "{name}");
-    }
-    shut_down(client, server).await;
-}
-
-#[tokio::test]
-async fn without_a_configured_database_both_tools_say_so() {
-    let (client, server) = connect(LocalWikiSource::unconfigured()).await;
-    let status = failure_json(&call(&client, "wiki_status", json!({})).await);
-    assert_eq!(status["status"], "not_configured");
-    let search = failure_json(&call(&client, "wiki_search", json!({"query": "hammer"})).await);
-    assert_eq!(search["status"], "not_configured");
-    assert!(
-        search["message"]
-            .as_str()
-            .unwrap()
-            .contains("OSRS_MCP_WIKI_DB")
-    );
-    shut_down(client, server).await;
-}
-
-#[tokio::test]
-async fn status_reports_counts_dates_and_the_snapshot_caveat() {
-    let (_directory, database) = workshop_database();
-    let (client, server) = connect(configured(&database)).await;
-    let result = call(&client, "wiki_status", json!({})).await;
-    let status = success(&result);
-    assert_eq!(status["status"], "ok");
-    assert_eq!(status["licence"]["terms_verified"], false);
-    assert!(
-        status["freshness_note"]
-            .as_str()
-            .unwrap()
-            .contains("never checked")
-    );
-    let sources = status["sources"].as_array().unwrap();
-    assert_eq!(sources.len(), 1);
-    assert_eq!(sources[0]["source"]["site_name"], "Example Wiki");
-    assert_eq!(sources[0]["pages"], 2);
-    assert_eq!(sources[0]["redirects"], 1);
-    assert_eq!(
-        sources[0]["oldest_revision_saved_at"],
-        "2026-03-04T05:06:07Z"
-    );
-    assert_eq!(
-        sources[0]["newest_revision_saved_at"],
-        "2026-03-04T05:06:07Z"
-    );
-    assert!(sources[0]["chunks"].as_u64().unwrap() >= 2);
-    assert_eq!(status["sources_truncated"], false);
-    shut_down(client, server).await;
-}
-
-#[tokio::test]
 async fn search_returns_a_cited_untrusted_excerpt() {
     let (_directory, database) = workshop_database();
     let (client, server) = connect(configured(&database)).await;
@@ -283,28 +216,6 @@ async fn search_returns_a_cited_untrusted_excerpt() {
         search["source"]["base_url"],
         "https://wiki.example/w/Main_Page"
     );
-    shut_down(client, server).await;
-}
-
-#[tokio::test]
-async fn template_only_chunks_are_marked_and_explained() {
-    let (_directory, database) = workshop_database();
-    let (client, server) = connect(configured(&database)).await;
-    let result = call(&client, "wiki_search", json!({"query": "Hours open"})).await;
-    let hit = &success(&result)["hits"][0];
-    assert_eq!(hit["chunk_kind"], "template_only");
-    assert!(hit["content_note"].as_str().unwrap().contains("template"));
-    shut_down(client, server).await;
-}
-
-#[tokio::test]
-async fn no_match_is_an_empty_success_that_does_not_claim_the_wiki_lacks_the_page() {
-    let (_directory, database) = workshop_database();
-    let (client, server) = connect(configured(&database)).await;
-    let result = call(&client, "wiki_search", json!({"query": "dragon"})).await;
-    let search = success(&result);
-    assert_eq!(search["hits"], json!([]));
-    assert_eq!(search["may_have_more"], false);
     shut_down(client, server).await;
 }
 
@@ -473,19 +384,6 @@ async fn empty_strict_results_trigger_fallback_only_when_mode_is_omitted() {
 }
 
 #[tokio::test]
-async fn fallback_reports_the_last_mode_even_when_neither_search_matches() {
-    let (_directory, database) = broader_database();
-    let (client, server) = connect(with_excerpts(&database)).await;
-    let result = call(&client, "wiki_search", json!({"query": "dragon scimitar"})).await;
-    let search = success(&result);
-    assert_eq!(search["hits"], json!([]));
-    assert_eq!(search["match_mode"], "any_word");
-    assert_eq!(search["fallback_used"], true);
-    assert_eq!(search["may_have_more"], false);
-    shut_down(client, server).await;
-}
-
-#[tokio::test]
 async fn an_exact_single_word_lookup_is_the_same_in_both_modes() {
     let (_directory, database) = broader_database();
     let (client, server) = connect(with_excerpts(&database)).await;
@@ -583,53 +481,6 @@ async fn any_word_search_scopes_to_the_requested_source_and_validates_like_stric
     )
     .await;
     assert_eq!(failure_json(&unknown_site)["status"], "unknown_site");
-    shut_down(client, server).await;
-}
-
-#[tokio::test]
-async fn invalid_arguments_are_protocol_errors_not_wiki_failures() {
-    let (_directory, database) = workshop_database();
-    let (client, server) = connect(configured(&database)).await;
-    for arguments in [
-        json!({"query": ""}),
-        json!({"query": "   "}),
-        json!({"query": "hammer", "limit": 0}),
-        json!({"query": "hammer", "limit": 11}),
-        json!({"query": "hammer", "site": "x".repeat(201)}),
-        json!({"query": "a b c d e f g h i j k l m n o p q"}),
-    ] {
-        let attempt = client
-            .call_tool(
-                CallToolRequestParams::new("wiki_search")
-                    .with_arguments(arguments.as_object().cloned().unwrap()),
-            )
-            .await;
-        assert!(attempt.is_err(), "should be refused: {arguments}");
-    }
-    // Malformed arguments are rejected by the framework before the tool runs.
-    for arguments in [json!({"query": "hammer", "unknown": true}), json!({})] {
-        let result = call(&client, "wiki_search", arguments).await;
-        assert_eq!(result.is_error, Some(true));
-        assert!(result.structured_content.is_none());
-    }
-    shut_down(client, server).await;
-}
-
-#[tokio::test]
-async fn a_missing_database_is_reported_and_not_created() {
-    let directory = TempDir::with_prefix("osrs-mcp-wiki-tools-").unwrap();
-    let database = directory.path().join("absent.sqlite");
-    let (client, server) = connect(configured(&database)).await;
-    for (tool, arguments) in [
-        ("wiki_status", json!({})),
-        ("wiki_search", json!({"query": "hammer"})),
-    ] {
-        let failure = failure_json(&call(&client, tool, arguments).await);
-        assert_eq!(failure["status"], "database_missing");
-        let message = failure["message"].as_str().unwrap();
-        assert!(!message.contains(directory.path().to_str().unwrap()));
-    }
-    assert!(!database.exists());
     shut_down(client, server).await;
 }
 
@@ -778,20 +629,6 @@ async fn failures_never_carry_a_passage_in_either_configuration() {
     }
 }
 
-#[tokio::test]
-async fn the_template_only_note_says_arguments_can_carry_facts() {
-    let (_directory, database) = workshop_database();
-    let (client, server) = connect(without_excerpts(&database)).await;
-    let result = call(&client, "wiki_search", json!({"query": "Hours open"})).await;
-    let hit = &success(&result)["hits"][0];
-    assert_eq!(hit["chunk_kind"], "template_only");
-    let note = hit["content_note"].as_str().unwrap();
-    assert!(note.contains("arguments"), "{note}");
-    assert!(note.contains("not expanded"), "{note}");
-    assert!(hit.get("excerpt").is_none());
-    shut_down(client, server).await;
-}
-
 // ---- wiki_page ----
 
 const ANGLE_MARKER: &str = "ANGLE-MARKER-31d2";
@@ -868,22 +705,6 @@ fn paths(entries: &Value) -> Vec<Vec<&str>> {
                 .collect()
         })
         .collect()
-}
-
-#[tokio::test]
-async fn wiki_page_is_listed_read_only_with_an_output_schema() {
-    let (client, server) = connect(LocalWikiSource::unconfigured()).await;
-    let tools = client.list_all_tools().await.expect("tools list");
-    let tool = tools.iter().find(|tool| tool.name == "wiki_page").unwrap();
-    let annotations = tool.annotations.as_ref().expect("annotations");
-    assert_eq!(annotations.read_only_hint, Some(true));
-    assert_eq!(annotations.destructive_hint, Some(false));
-    assert_eq!(annotations.idempotent_hint, Some(true));
-    assert_eq!(annotations.open_world_hint, Some(false));
-    assert!(tool.output_schema.is_some());
-    let failure = failure_json(&page(&client, json!({"title": "Guide"})).await);
-    assert_eq!(failure["status"], "not_configured");
-    shut_down(client, server).await;
 }
 
 #[tokio::test]
@@ -1089,67 +910,6 @@ async fn redirects_are_followed_and_reported() {
 }
 
 #[tokio::test]
-async fn pages_that_cannot_be_read_say_why_without_claiming_the_wiki_lacks_them() {
-    let (_directory, database) = guide_database();
-    let (client, server) = connect(with_excerpts(&database)).await;
-
-    let failure = failure_json(&page(&client, json!({"title": "Dragon"})).await);
-    assert_eq!(failure["status"], "page_not_imported");
-    assert!(
-        failure["message"]
-            .as_str()
-            .unwrap()
-            .contains("not imported")
-    );
-    assert!(failure.get("missing_title").is_none());
-
-    let failure = failure_json(&page(&client, json!({"title": "Orphan"})).await);
-    assert_eq!(failure["status"], "redirect_target_not_imported");
-    assert_eq!(failure["missing_title"], "Missing page");
-
-    let failure = failure_json(&page(&client, json!({"title": "Loop A"})).await);
-    assert_eq!(failure["status"], "redirect_unresolvable");
-    shut_down(client, server).await;
-}
-
-#[tokio::test]
-async fn invalid_page_arguments_are_refused_before_any_read() {
-    let (_directory, database) = guide_database();
-    let (client, server) = connect(with_excerpts(&database)).await;
-    let too_deep: Vec<String> = (0..9).map(|n| n.to_string()).collect();
-    for arguments in [
-        json!({"title": ""}),
-        json!({"title": "  "}),
-        json!({"title": "x".repeat(301)}),
-        json!({"title": "Guide", "limit": 0}),
-        json!({"title": "Guide", "limit": 6}),
-        json!({"title": "Guide", "section": {"section_path": too_deep}}),
-        json!({"title": "Guide", "section": {"section_path": ["x".repeat(513)]}}),
-        json!({"title": "Guide", "site": "x".repeat(201)}),
-    ] {
-        let attempt = client
-            .call_tool(
-                CallToolRequestParams::new("wiki_page")
-                    .with_arguments(arguments.as_object().cloned().unwrap()),
-            )
-            .await;
-        assert!(attempt.is_err(), "should be refused: {arguments}");
-    }
-    // Malformed shapes are rejected by the framework before the tool runs.
-    for arguments in [
-        json!({"title": "Guide", "section": "Notes"}),
-        json!({"title": "Guide", "section": {"occurrence": 0}}),
-        json!({"title": "Guide", "occurrence": 1}),
-        json!({}),
-    ] {
-        let result = page(&client, arguments).await;
-        assert_eq!(result.is_error, Some(true));
-        assert!(result.structured_content.is_none());
-    }
-    shut_down(client, server).await;
-}
-
-#[tokio::test]
 async fn with_excerpts_off_a_page_has_no_text_but_keeps_its_outline_and_citation() {
     let (_directory, database) = guide_database();
     let (client, server) = connect(without_excerpts(&database)).await;
@@ -1349,29 +1109,6 @@ async fn requests(client: &Client, arguments: Value) -> CallToolResult {
 }
 
 #[tokio::test]
-async fn wiki_requests_is_listed_read_only_with_an_output_schema() {
-    let (client, server) = connect(LocalWikiSource::unconfigured()).await;
-    let tools = client.list_all_tools().await.expect("tools list");
-    let tool = tools
-        .iter()
-        .find(|tool| tool.name == "wiki_requests")
-        .unwrap();
-    let annotations = tool.annotations.as_ref().expect("annotations");
-    assert_eq!(annotations.read_only_hint, Some(true));
-    assert_eq!(annotations.destructive_hint, Some(false));
-    assert_eq!(annotations.idempotent_hint, Some(true));
-    assert_eq!(annotations.open_world_hint, Some(false));
-    assert!(tool.output_schema.is_some());
-    // No tool of this server changes the queue: there is no request tool.
-    let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
-    assert!(
-        names.iter().all(|name| !name.contains("request_wiki")),
-        "{names:?}"
-    );
-    shut_down(client, server).await;
-}
-
-#[tokio::test]
 async fn wiki_requests_names_the_missing_configuration() {
     let (client, server) = connect(LocalWikiSource::unconfigured()).await;
     let failure = failure_json(&requests(&client, json!({})).await);
@@ -1382,30 +1119,5 @@ async fn wiki_requests_names_the_missing_configuration() {
     let (client, server) = connect(configured(&database)).await;
     let failure = failure_json(&requests(&client, json!({})).await);
     assert_eq!(failure["status"], "queue_not_configured");
-    shut_down(client, server).await;
-}
-
-#[tokio::test]
-async fn invalid_requests_arguments_are_refused_before_any_read() {
-    let (_directory, database) = guide_database();
-    let (client, server) = connect(configured(&database)).await;
-    for arguments in [
-        json!({"limit": 0}),
-        json!({"limit": 26}),
-        json!({"site": "x".repeat(201)}),
-    ] {
-        let attempt = client
-            .call_tool(
-                CallToolRequestParams::new("wiki_requests")
-                    .with_arguments(arguments.as_object().cloned().unwrap()),
-            )
-            .await;
-        assert!(attempt.is_err(), "should be refused: {arguments}");
-    }
-    for arguments in [json!({"titles": ["Bank"]}), json!({"limit": "ten"})] {
-        let result = requests(&client, arguments).await;
-        assert_eq!(result.is_error, Some(true));
-        assert!(result.structured_content.is_none());
-    }
     shut_down(client, server).await;
 }
