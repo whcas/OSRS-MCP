@@ -1,7 +1,7 @@
 //! The `calculate_profit` tool: deterministic profit for a proposed trade or
 //! processing recipe.
 //!
-//! A thin adapter over [`crate::profit`]. [`CalculateProfit`] implements the
+//! A thin adapter over [`profit`]. [`CalculateProfit`] implements the
 //! shared [`McpTool`] contract and needs no server or other dependency. It
 //! validates and converts the request, calls [`evaluate`], and converts the
 //! outcome, with no arithmetic of its own. It uses no network and no clock.
@@ -20,10 +20,8 @@ use rmcp::{model::ToolAnnotations, schemars::JsonSchema};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::profit::{
-    FeePolicy, FeeRate, FeeRateError, Line, Outcome, ProfitError, Transaction, evaluate,
-};
 use osrs_types::{DomainError, Gp, Price, Quantity};
+use profit::{FeePolicy, FeeRate, FeeRateError, Line, Outcome, ProfitError, Transaction, evaluate};
 
 /// The largest integer a JSON number carries exactly in common clients (2^53 − 1).
 const MAX_EXACT_INTEGER: u64 = (1 << 53) - 1;

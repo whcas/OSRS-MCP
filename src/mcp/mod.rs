@@ -60,6 +60,7 @@ use rmcp::{
     transport::IntoTransport,
 };
 
+use self::profit::CalculateProfit;
 use crate::build_info;
 use crate::gaps::GapReportSource;
 use crate::market::{ClientConfig, ConfigError, HardcoreClient};
@@ -75,7 +76,6 @@ use info::ServerInfo;
 use market::ItemSearch;
 use market_data::MarketData;
 use prices::ItemPrices;
-use profit::CalculateProfit;
 use quests::QuestStatusTool;
 use wiki::{WikiSearchEndpoint, WikiStatusEndpoint};
 use wiki_page::WikiPageEndpoint;

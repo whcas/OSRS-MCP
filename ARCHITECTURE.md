@@ -9,18 +9,19 @@ plan; ordinary work still targets `main`.
 | `osrs-mcp` (repository root) | Existing CLI, application composition, MCP server and tool families, domain/data-access implementations | [Library](src/lib.rs), [MCP server](src/mcp/mod.rs), [application tests](tests/) |
 | `mcp-tool-contract` | Typed MCP endpoint interface and common route adaptation | [README](crates/mcp-tool-contract/README.md), [public API](crates/mcp-tool-contract/src/lib.rs), [contract tests](crates/mcp-tool-contract/tests/contracts.rs) |
 | `osrs-types` | Shared value types: money, quantities, item identifiers and times. Pure data, no I/O | [README](crates/osrs-types/README.md), [public API](crates/osrs-types/src/lib.rs), [contract tests](crates/osrs-types/tests/contracts.rs) |
+| `profit` | Deterministic profit arithmetic for trades and recipes. Pure, takes plain values | [README](crates/profit/README.md), [public API](crates/profit/src/lib.rs), [contract tests](crates/profit/tests/contracts.rs) |
 
-`osrs-mcp` depends on `mcp-tool-contract` and `osrs-types`. Neither library
-depends on `osrs-mcp` or on the other. The contract depends on the public rmcp
+`osrs-mcp` depends on `mcp-tool-contract`, `profit` and `osrs-types`. No
+library depends on `osrs-mcp`. `profit` depends on `osrs-types`, and
+`osrs-types` depends only on `thiserror`. The contract depends on the public rmcp
 SDK and serialization types, not on application code, domain services or
-persistence, and its tests use the SDK client. `osrs-types` depends only on
-`thiserror`.
+persistence, and its tests use the SDK client.
 
 All 17 tools are endpoint types that implement the contract and do not depend on
 the server:
 
-- `calculate_profit` ([`src/mcp/profit.rs`](src/mcp/profit.rs)), which has no
-  dependencies.
+- `calculate_profit` ([`src/mcp/profit.rs`](src/mcp/profit.rs)), which depends
+  only on the `profit` and `osrs-types` crates.
 - `item_search` ([`src/mcp/market.rs`](src/mcp/market.rs)) and `item_prices`
   ([`src/mcp/prices.rs`](src/mcp/prices.rs)), which depend only on the shared
   [market source](src/mcp/market_data.rs).
