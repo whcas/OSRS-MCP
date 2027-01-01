@@ -10,12 +10,17 @@ plan; ordinary work still targets `main`.
 | `mcp-tool-contract` | Typed MCP endpoint interface and common route adaptation | [README](crates/mcp-tool-contract/README.md), [public API](crates/mcp-tool-contract/src/lib.rs), [contract tests](crates/mcp-tool-contract/tests/contracts.rs) |
 | `osrs-types` | Shared value types: money, quantities, item identifiers and times. Pure data, no I/O | [README](crates/osrs-types/README.md), [public API](crates/osrs-types/src/lib.rs), [contract tests](crates/osrs-types/tests/contracts.rs) |
 | `profit` | Deterministic profit arithmetic for trades and recipes. Pure, takes plain values | [README](crates/profit/README.md), [public API](crates/profit/src/lib.rs), [contract tests](crates/profit/tests/contracts.rs) |
+| `versioned-sqlite` | Safely opening, checking and migrating a versioned SQLite file | [README](crates/versioned-sqlite/README.md), [public API](crates/versioned-sqlite/src/lib.rs), [contract tests](crates/versioned-sqlite/tests/contracts.rs) |
 
 `osrs-mcp` depends on `mcp-tool-contract`, `profit` and `osrs-types`. No
 library depends on `osrs-mcp`. `profit` depends on `osrs-types`, and
 `osrs-types` depends only on `thiserror`. The contract depends on the public rmcp
 SDK and serialization types, not on application code, domain services or
 persistence, and its tests use the SDK client.
+
+`osrs-mcp` also depends on `versioned-sqlite`, never the reverse. The Wiki
+database, request queue and gap reports open their files through it. Each keeps
+its own file, schema, migrations and errors. Usage metrics do not use it.
 
 All 17 tools are endpoint types that implement the contract and do not depend on
 the server:
@@ -75,6 +80,8 @@ responsibilities, not current crate boundaries.
   conformance suites.
 - [ADR-0011](docs/adr/0011-typed-mcp-tool-contract.md): typed instance-based
   endpoint contract.
+- [ADR-0012](docs/adr/0012-versioned-sqlite-files.md): how versioned SQLite files
+  are opened.
 
 Run `scripts/check.sh` and `scripts/check.sh audit` from the root to verify the
 workspace. The default Cargo member remains `osrs-mcp` for existing developer
