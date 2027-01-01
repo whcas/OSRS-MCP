@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/mcp-tool-contract",
+    "crates/mcp-tool-contract-testkit",
     "crates/osrs-types",
     "crates/profit",
     "crates/versioned-sqlite",
@@ -71,6 +72,8 @@ tokio = { workspace = true, features = ["rt"] }
 versioned-sqlite = { path = "crates/versioned-sqlite" }
 
 [dev-dependencies]
+# Shared contract checks for the MCP tool tests. Never a production dependency.
+mcp-tool-contract-testkit = { path = "crates/mcp-tool-contract-testkit" }
 # Client side of the SDK, used only to drive the server from tests.
 rmcp = { workspace = true, features = ["client", "server", "macros"] }
 # Throwaway directories for the Git hook, local export reader and Wiki store
