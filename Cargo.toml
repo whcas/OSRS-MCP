@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/mcp-tool-contract"]
+members = ["crates/mcp-tool-contract", "crates/serde-diagnostics"]
 default-members = ["."]
 resolver = "3"
 
