@@ -62,7 +62,7 @@ use crate::gaps::GapReportSource;
 use crate::market::{ClientConfig, ConfigError, HardcoreClient};
 use crate::runelite::{DataSyncSource, LocalExportSource};
 use crate::wiki::LocalWikiSource;
-use availability::WriteTools;
+use availability::{ReportKinds, WriteTools};
 use character::CharacterSummaryTool;
 use combat_achievements::CombatAchievementsTool;
 use containers::{BankContentsTool, EquipmentContentsTool, InventoryContentsTool};
@@ -72,6 +72,9 @@ use market_data::MarketData;
 use prices::ItemPrices;
 use profit::CalculateProfit;
 use quests::QuestStatusTool;
+use wiki::{WikiSearchEndpoint, WikiStatusEndpoint};
+use wiki_page::WikiPageEndpoint;
+use wiki_requests::WikiRequestsEndpoint;
 
 pub use character::{CharacterSummary, SkillOutput, SummaryStatus, WarningOutput};
 pub use combat_achievements::{
@@ -197,7 +200,9 @@ impl OsrsMcpServer {
     ) -> Result<Self, ConstructionError> {
         let mut tool_router = Self::macro_read_routes();
         Self::insert_endpoints(&mut tool_router, market)?;
-        Self::insert_write_tools(&mut tool_router, WriteTools::allowed_by(&sources))?;
+        let write_tools = WriteTools::allowed_by(&sources);
+        Self::insert_wiki_read_tools(&mut tool_router, &sources.wiki, write_tools.report_gap)?;
+        Self::insert_write_tools(&mut tool_router, write_tools)?;
         let ServerSources {
             export,
             data_sync,
@@ -216,9 +221,6 @@ impl OsrsMcpServer {
     /// contract.
     fn macro_read_routes() -> ToolRouter<Self> {
         Self::info_router()
-            + Self::wiki_router()
-            + Self::wiki_page_router()
-            + Self::wiki_requests_router()
     }
 
     /// The tools that implement the contract.
@@ -266,6 +268,29 @@ impl OsrsMcpServer {
         };
         insert_route(router, into_route(diaries)?)?;
         insert_route(router, into_route(CombatAchievementsTool { data_sync })?)
+    }
+
+    /// The tools that read the Wiki database and request queue. `report_gap`
+    /// says what can be reported, which decides the hints two of them give.
+    fn insert_wiki_read_tools(
+        router: &mut ToolRouter<Self>,
+        wiki: &LocalWikiSource,
+        report_gap: Option<ReportKinds>,
+    ) -> Result<(), ConstructionError> {
+        let status = WikiStatusEndpoint { wiki: wiki.clone() };
+        insert_route(router, into_route(status)?)?;
+        let search = WikiSearchEndpoint {
+            wiki: wiki.clone(),
+            hint_retrieval_problems: report_gap.is_some_and(ReportKinds::reports),
+        };
+        insert_route(router, into_route(search)?)?;
+        let page = WikiPageEndpoint {
+            wiki: wiki.clone(),
+            hint_missing_pages: report_gap.is_some_and(ReportKinds::missing_pages),
+        };
+        insert_route(router, into_route(page)?)?;
+        let requests = WikiRequestsEndpoint { wiki: wiki.clone() };
+        insert_route(router, into_route(requests)?)
     }
 
     /// The tools that write, as far as `allowed` offers them.

@@ -249,7 +249,7 @@ pub(super) fn invalid_value(message: String) -> ToolFailure<ExportFailure> {
 }
 
 /// Removes the `$schema` key that [`NoArgs`](mcp_tool_contract::NoArgs) adds:
-/// the argumentless account tools publish their input schema without one.
+/// the argumentless tools publish their input schema without one.
 pub(super) fn omit_schema_dialect(schema: &mut JsonObject) {
     schema.remove("$schema");
 }
