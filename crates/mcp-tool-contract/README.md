@@ -16,9 +16,10 @@ The independent boundary for a concrete MCP endpoint. See
   and reflects the configured instance; the server enforces unique names and
   decides availability. Hints and schemas do not enforce permissions.
 - The common adapter generates input and output schemas using rmcp's respective
-  Deserialize/Serialize schema settings. `refine_input_schema` may narrow only
-  the generated input for configuration-dependent restrictions. Validate
-  semantic restrictions with contract tests and in execute. Registration rejects
+  Deserialize/Serialize schema settings. A `NoArgs` request instead publishes
+  rmcp's own empty input schema, which has no `$schema` key. `refine_input_schema`
+  may narrow only the generated input for configuration-dependent restrictions.
+  Validate semantic restrictions with contract tests and in execute. Registration rejects
   an input schema whose root `type` is not `"object"`, or whose root
   `properties`, `$defs`, `required` or `additionalProperties` has the wrong JSON
   shape (for example `properties: 42`). It is not a JSON Schema validator: other
