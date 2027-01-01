@@ -273,6 +273,7 @@ pub(super) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Store;
     use super::*;
 
     #[test]
@@ -406,5 +407,41 @@ mod tests {
         assert_eq!(indexed(&connection), 1);
         connection.execute("DELETE FROM chunk", []).unwrap();
         assert_eq!(indexed(&connection), 0);
+    }
+
+    #[test]
+    fn opening_an_older_file_upgrades_it_once_and_keeps_its_pages() {
+        for applied in 1..MIGRATIONS.len() {
+            let directory = tempfile::TempDir::new().unwrap();
+            let path = directory.path().join("wiki.sqlite");
+            let connection = Connection::open(&path).unwrap();
+            for migration in &MIGRATIONS[..applied] {
+                migration(&connection).unwrap();
+            }
+            connection
+                .pragma_update(None, "user_version", i64::try_from(applied).unwrap())
+                .unwrap();
+            connection
+                .execute_batch(
+                    "INSERT INTO source VALUES (1, 'Wiki', '', 'https://w.example/');
+                     INSERT INTO page (source_id, page_id, namespace, title, revision_id,
+                                       revision_time, revision_seconds, text)
+                     VALUES (1, 7, 0, 'Axe', 3, '2026-01-02T03:04:05Z', 1, 'x');
+                     INSERT INTO chunk VALUES (1, 7, 0, 0, '', 1, 0, 0, 9, 'prose', '', '', '',
+                                               'alpha chops');",
+                )
+                .unwrap();
+            drop(connection);
+
+            for _ in 0..2 {
+                drop(Store::open(&path).unwrap());
+                let upgraded = Connection::open(&path).unwrap();
+                let version: i64 = upgraded
+                    .pragma_query_value(None, "user_version", |row| row.get(0))
+                    .unwrap();
+                assert_eq!(version, LATEST, "from version {applied}");
+                assert_eq!(resolved(&upgraded, "alpha"), ["alpha chops"]);
+            }
+        }
     }
 }
