@@ -96,7 +96,9 @@ Shared conversion preserves consistent success/failure classification, but
 the concrete schema and semantic guarantees still need endpoint-owned tests.
 The argument decoder forwards all of Serde's deserializer and visitor interface,
 which is more code than calling the SDK, and must keep doing so when Serde adds to
-it; a parity test compares it with `serde_json`. Guidance is less specific where
+it. Recheck forwarding when upgrading Serde. The parity test compares the
+covered fixtures with `serde_json`. Custom deserializers that branch on error
+text require separate review because the adapter substitutes fixed text. Guidance is less specific where
 Serde buffers input (untagged, internally tagged and flattened types), so prefer
 other representations where precise guidance matters.
 Configuration-dependent visibility and validation remain distinct. Changing

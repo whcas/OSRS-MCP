@@ -183,9 +183,11 @@ impl<'s> Lookup<'s> {
             Some((step, rest)) => self.step(schema, step, rest)?,
             None => Site::with(own_choices(schema)),
         };
-        if schema
-            .keys()
-            .any(|keyword| !UNDERSTOOD.contains(&keyword.as_str()))
+        // A constraint on a whole object or array can also restrict a child.
+        if (!path.is_empty() && (schema.contains_key("enum") || schema.contains_key("const")))
+            || schema
+                .keys()
+                .any(|keyword| !UNDERSTOOD.contains(&keyword.as_str()))
         {
             site.choices = Choices::Unknown;
         }

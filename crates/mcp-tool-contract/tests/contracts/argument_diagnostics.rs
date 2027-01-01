@@ -99,14 +99,15 @@ async fn scalar_argument_errors_are_actionable_and_correctable() {
         let Fixture { server, calls, .. } = fixture(None);
         let (client, running) = connect_with_version(server, &version).await;
         let missing = guidance("missing required field `amount`");
-        let number = guidance("`amount` must be a non-negative integer no greater than 4294967295");
+        let number = guidance("`amount` must be a non-negative integer");
+        let range = guidance("`amount` must be a non-negative integer no greater than 4294967295");
         for (arguments, expected) in [
             (None, &missing),
             (Some(json!({})), &missing),
             (Some(json!({"amount": SENTINEL})), &number),
-            (Some(json!({"amount": -1})), &number),
+            (Some(json!({"amount": -1})), &range),
             (Some(json!({"amount": 1.5})), &number),
-            (Some(json!({"amount": 4_294_967_296_u64})), &number),
+            (Some(json!({"amount": 4_294_967_296_u64})), &range),
             (Some(json!({"amount": null})), &number),
             (Some(json!({"amount": {SENTINEL: 1}})), &number),
             (
@@ -267,10 +268,7 @@ async fn nested_failures_name_published_fields_and_positions() {
         ),
         (
             json!({"lines": [{"unitPrice": SENTINEL}]}),
-            guidance(
-                "`lines[0].unitPrice` must be a non-negative integer no greater than \
-                 18446744073709551615",
-            ),
+            guidance("`lines[0].unitPrice` must be a non-negative integer"),
         ),
         (
             json!({"lines": [{"unitPrice": 1, SENTINEL: 1}]}),
@@ -306,10 +304,7 @@ async fn dynamic_map_keys_are_never_named() {
         // A caller's key that looks like a published field is still a map key.
         (
             json!({"by_name": {"unitPrice": {"unitPrice": "x"}}}),
-            guidance(
-                "a value in `by_name` must be a non-negative integer no greater than \
-                 18446744073709551615",
-            ),
+            guidance("a value in `by_name` must be a non-negative integer"),
         ),
         (
             json!({"by_name": {SENTINEL: {"unitPrice": 1, "kind": SENTINEL}}}),
@@ -333,11 +328,11 @@ async fn enum_representations_are_explained_only_as_far_as_they_are_located() {
         ),
         (
             json!({"policy": {"rate": 1}}),
-            guidance("missing required field `kind` in `policy`"),
+            guidance("missing required field `kind` somewhere within `policy`"),
         ),
         (
             json!({"policy": {"kind": "percent"}}),
-            guidance("missing required field `rate` in `policy`"),
+            guidance("missing required field `rate` somewhere within `policy`"),
         ),
         // Serde buffers the variant's fields, which loses their position.
         (
@@ -782,4 +777,80 @@ async fn decoding_accepts_and_produces_exactly_what_serde_json_does() {
     // Guards against a fixture that makes every comparison trivially equal.
     assert!((15..inputs.len() - 5).contains(&accepted), "{accepted}");
     finish(client, running).await;
+}
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+struct Owner {
+    name: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum RecordDetails {
+    Item { name: Option<String>, owner: Owner },
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+struct TaggedRequest {
+    record: RecordDetails,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+struct FlattenedRequest {
+    name: Option<String>,
+    #[serde(flatten)]
+    details: Details,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+struct Details {
+    owner: Owner,
+}
+
+#[tokio::test]
+async fn buffered_missing_fields_do_not_blame_a_same_named_outer_field() {
+    let mut tagged = Vec::new();
+    let mut flattened = Vec::new();
+    for mut details in [
+        json!({"name": "supplied", "owner": {}}),
+        json!({"owner": {}}),
+    ] {
+        flattened.push((
+            details.clone(),
+            guidance("missing required field `name` somewhere within the request"),
+        ));
+        details["kind"] = json!("item");
+        tagged.push((
+            json!({"record": details}),
+            guidance("missing required field `name` somewhere within `record`"),
+        ));
+    }
+    check::<TaggedRequest>(tagged).await;
+    check::<FlattenedRequest>(flattened).await;
+}
+
+#[tokio::test]
+async fn enclosing_object_constraints_suppress_unverified_choices() {
+    let refinements: [Refinement; 2] = [
+        |schema| {
+            schema.insert("enum".into(), json!([{"kind": "note"}]));
+        },
+        |schema| {
+            schema.insert("const".into(), json!({"kind": "note"}));
+        },
+    ];
+    for refine in refinements {
+        check_refined::<NarrowedRequest>(
+            refine,
+            vec![(
+                json!({"kind": SENTINEL}),
+                guidance("invalid value in `kind`"),
+            )],
+        )
+        .await;
+    }
 }

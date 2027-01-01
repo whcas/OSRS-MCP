@@ -36,7 +36,17 @@ fn explain(reason: Reason, steps: &[&Step], schema: &JsonObject) -> Option<Strin
         Reason::UnknownField => Some(format!("unrecognised field{}", location.suffix())),
         Reason::MissingField(field) => published_field(field, steps, schema)
             .map(|field| format!("missing required field `{field}`{}", location.suffix())),
-        Reason::Shape(shape) => location
+        Reason::BufferedMissingField(field) => published_field(field, steps, schema).map(|field| {
+            let scope = location.subject().unwrap_or_else(|| "the request".into());
+            format!("missing required field `{field}` somewhere within {scope}")
+        }),
+        Reason::Shape(Shape::Unsigned { .. }) => location
+            .subject()
+            .map(|subject| format!("{subject} must be a non-negative integer")),
+        Reason::Shape(Shape::Signed { .. }) => location
+            .subject()
+            .map(|subject| format!("{subject} must be an integer")),
+        Reason::Shape(shape) | Reason::OutOfRange(shape) => location
             .subject()
             .map(|subject| format!("{subject} must be {}", describe_shape(shape))),
         Reason::Variant(accepted) => location

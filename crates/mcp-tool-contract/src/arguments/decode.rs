@@ -49,6 +49,8 @@ pub(super) enum Reason {
     /// None of these variants was supplied.
     Variant(&'static [&'static str]),
     MissingField(&'static str),
+    BufferedMissingField(&'static str),
+    OutOfRange(Shape),
     UnknownField,
 }
 
@@ -89,9 +91,23 @@ impl Rejection {
         self
     }
 
+    /// Tagged and flattened visitors can report a nested field after buffering
+    /// the object. Only a path observed during decoding identifies its parent.
+    const fn at_struct(mut self) -> Self {
+        if self.path.is_empty()
+            && let Reason::BufferedMissingField(field) = self.reason
+        {
+            self.reason = Reason::MissingField(field);
+        }
+        self
+    }
+
     /// Drops a reason that describes an object's key and not its value.
     const fn raised_by_key(mut self) -> Self {
-        if matches!(self.reason, Reason::Variant(_) | Reason::Shape(_)) {
+        if matches!(
+            self.reason,
+            Reason::Variant(_) | Reason::Shape(_) | Reason::OutOfRange(_)
+        ) {
             self.reason = Reason::Unsuitable;
         }
         self
@@ -138,7 +154,7 @@ impl de::Error for Rejection {
     }
 
     fn missing_field(field: &'static str) -> Self {
-        Self::new(Reason::MissingField(field))
+        Self::new(Reason::BufferedMissingField(field))
     }
 
     fn duplicate_field(_: &'static str) -> Self {
@@ -241,10 +257,23 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Tracked<'_, D> {
         deserialize_tuple(len: usize) => Reason::Shape(Shape::Array);
         deserialize_tuple_struct(name: &'static str, len: usize) => Reason::Shape(Shape::Array);
         deserialize_map() => Reason::Shape(Shape::Object);
-        deserialize_struct(name: &'static str, fields: &'static [&'static str])
-            => Reason::Shape(Shape::Object);
         deserialize_enum(name: &'static str, variants: &'static [&'static str])
             => Reason::Variant(variants);
+    }
+
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Rejection> {
+        drive(
+            visitor,
+            Reason::Shape(Shape::Object),
+            self.key,
+            Rejection::at_struct,
+            |visitor| self.inner.deserialize_struct(name, fields, visitor),
+        )
     }
 
     fn is_human_readable(&self) -> bool {
@@ -284,7 +313,7 @@ impl<V> TrackedVisitor<'_, V> {
                 if let (Reason::Unsuitable, Reason::Shape(shape)) = (rejection.reason, refusal)
                     && !fits(shape)
                 {
-                    rejection.reason = refusal;
+                    rejection.reason = Reason::OutOfRange(shape);
                 }
                 rejection
             })
@@ -374,10 +403,20 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for TrackedVisitor<'_, V> {
     }
 
     fn visit_f64<E: de::Error>(self, value: f64) -> Result<V::Value, E> {
-        self.visit_number(
-            |shape| !matches!(shape, Shape::Unsigned { .. } | Shape::Signed { .. }),
-            |inner| inner.visit_f64(value),
-        )
+        let refusal = self.refusal;
+        self.visit(|inner| {
+            inner.visit_f64(value).map_err(|mut rejection: Rejection| {
+                if matches!(rejection.reason, Reason::Unsuitable)
+                    && matches!(
+                        refusal,
+                        Reason::Shape(Shape::Unsigned { .. } | Shape::Signed { .. })
+                    )
+                {
+                    rejection.reason = refusal;
+                }
+                rejection
+            })
+        })
     }
 
     fn visit_none<E: de::Error>(self) -> Result<V::Value, E> {

@@ -60,7 +60,7 @@ structured content. The text is `failed to deserialize parameters`, followed by
 | Rejected call | Before #208 | Now, after `failed to deserialize parameters` |
 | --- | --- | --- |
 | `scale({})` | fixed text only | ``: missing required field `amount` `` |
-| `scale({"amount": "secret"})` | fixed text only | ``: `amount` must be a non-negative integer no greater than 4294967295`` |
+| `scale({"amount": "secret"})` | fixed text only | ``: `amount` must be a non-negative integer`` |
 | `record({"kind": "secret", ...})`, both destinations | fixed text only | ``: `kind` must be one of: `note`, `report` `` |
 | the same call with reports disabled | fixed text only | ``: `kind` must be one of: `note` `` |
 | `scale({"amount": 1, "secret": 2})` | fixed text only | `: unrecognised field` |
@@ -76,7 +76,10 @@ requested integer type, array positions, and field names and choices copied from
 the input schema that this configured instance publishes. Values, unknown or map
 keys, Serde messages and Rust type names never appear, and nothing is logged. A
 choice is listed only if the schema publishes it *and* the request type accepts
-it. So an endpoint must remove a disabled choice in `refine_input_schema`. Field
+it. An endpoint must remove disabled choices in `refine_input_schema`.
+Alternatives can publish different choices depending on sibling fields. The list
+covers alternatives across the schema, without interpreting the caller's other
+values. A listed choice may still conflict with a sibling field. Field
 names and choices in a published schema are treated as public.
 
 **Less specific guidance.** The adapter does not guess:
@@ -88,6 +91,11 @@ names and choices in a published schema are treated as public.
   (such as zero for `NonZeroU64`), wrong lengths, enums that also accept objects,
   and values inside an internally tagged variant or flattened field, which Serde
   buffers and no longer locates.
+- Missing fields reported through buffered objects are described as missing
+  somewhere within the enclosing object. The adapter cannot reliably identify
+  the parent when nested objects share a field name.
+- Wrong integer types get type guidance. Numeric range errors can include the
+  Rust integer bounds. The published schema may impose a tighter range.
 - A location stops before the first map key or unpublished name: ``a value in
   `by_name` must be ...``.
 - Choices are omitted when any applicable schema keyword that the adapter does
@@ -101,8 +109,10 @@ list is omitted, never truncated. A message is therefore under 1 KiB. One schema
 lookup visits at most 1,024 schema objects, nested at most 64 deep, and at most
 nine lookups follow a rejection.
 
-Accepted calls and their results are unchanged. One side effect is that a custom
-`Deserialize` implementation that formats the decoder's error sees fixed text.
+The adapter preserves ordinary Serde decoding. A custom `Deserialize` that
+formats a decoder error sees fixed text. Code that branches on error text could
+therefore accept different inputs or produce different results. Check for this
+before migrating an endpoint or upgrading Serde.
 
 ## Usage
 
