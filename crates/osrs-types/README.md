@@ -33,4 +33,5 @@ source. Its only dependency is `thiserror`.
 cargo test --locked -p osrs-types
 ```
 
-The contract tests check the guarantees above from the public API only.
+The contract tests use the public API only. They cannot show that a conversion
+is absent, so keep the missing ones missing by review.

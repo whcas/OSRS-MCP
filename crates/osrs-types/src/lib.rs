@@ -26,7 +26,7 @@
 //! - An [`AveragePrice`] has no conversion to a whole-GP type. Whether to
 //!   round, and in which direction, is a decision the analysis makes with a
 //!   reason (for example, pessimistic for the buy side), so it is not hidden
-//!   in this module.
+//!   in this crate.
 //!
 //! # Counts
 //!
@@ -100,7 +100,7 @@ pub struct Price(pub u64);
 ///
 /// Exact decimal values are kept as integers rather than floating point so
 /// that the stored value is what the source reported. There is deliberately no
-/// conversion to [`Price`] or [`Gp`]; see the module documentation.
+/// conversion to [`Price`] or [`Gp`]; see the crate documentation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AveragePrice {
     /// The average in hundredths of a GP.

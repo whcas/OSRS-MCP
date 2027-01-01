@@ -1,6 +1,6 @@
 //! Typed results of Hardcore Grand Exchange queries.
 //!
-//! Units are explicit in the shared `osrs-types` types: [`Price`] is whole
+//! Units are explicit in the shared [`osrs_types`]: [`Price`] is whole
 //! GP, [`AveragePrice`] is hundredths of a GP (the API reports averages with up
 //! to two decimals), and [`UnixSeconds`] is seconds since the Unix epoch.
 //! Absent values are `Option`, never zero.
