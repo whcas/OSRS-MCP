@@ -12,12 +12,14 @@
 //! route is added, removed or replaced afterwards. Registration is mixed while
 //! tools move to the shared [`mcp_tool_contract`]:
 //!
-//! - `calculate_profit`, `item_search`, `item_prices` and the seven account
-//!   tools implement `McpTool`, and their routes are inserted with a check for
-//!   duplicate names. The two market tools share one market source. Each
-//!   account tool holds only the export or Data Sync source it reads.
-//! - Every other family has its own `rmcp` macro router. Those that only read
-//!   are combined with `+`.
+//! - `calculate_profit`, `item_search`, `item_prices`, the seven account tools
+//!   and the four Wiki read tools implement `McpTool`, and their routes are
+//!   inserted with a check for duplicate names. The two market tools share one
+//!   market source. Each account tool holds only the export or Data Sync source
+//!   it reads, and each Wiki tool the Wiki source. `wiki_search` and `wiki_page`
+//!   are also told whether their `report_gap` hint applies.
+//! - `server_info` and the tools that write still have their own `rmcp` macro
+//!   routers.
 //! - A tool that writes is offered only if the sources allow it. That is
 //!   decided once, in `availability`, and its macro route is inserted with the
 //!   same duplicate check.

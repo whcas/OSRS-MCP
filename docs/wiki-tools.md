@@ -96,8 +96,32 @@ otherwise.
 
 Failures are error results with a JSON `status` and a fixed message:
 `not_configured`, `database_missing`, `database_not_current`,
-`database_error`, `no_source`, `ambiguous_source`, `unknown_site`, and, for `wiki_page`, `page_not_imported`, `redirect_target_not_imported`, `redirect_unresolvable`, `ambiguous_page` and `section_not_found`, and, for `wiki_requests`, `queue_not_configured`, `queue_missing` (the file does not exist; `wiki_requests` never creates it), `queue_not_current` and `queue_error`. Bad
-arguments (an empty query, a limit outside 1 to 10) are protocol errors.
+`database_error`, `no_source`, `ambiguous_source`, `unknown_site`, and, for `wiki_page`, `page_not_imported`, `redirect_target_not_imported`, `redirect_unresolvable`, `ambiguous_page` and `section_not_found`, and, for `wiki_requests`, `queue_not_configured`, `queue_missing` (the file does not exist; `wiki_requests` never creates it), `queue_not_current` and `queue_error`.
+
+## Rejected arguments
+
+This covers the four read tools. In every case nothing is read.
+
+Arguments that cannot be decoded are a tool error with the fixed text
+`failed to deserialize parameters`. It does not name the field or repeat any
+value; compare the arguments with the input schema to find the problem. This
+covers:
+
+- an unknown field, except inside `section`;
+- a value of the wrong type, including a number written as a string;
+- an integer field given a negative number, one written with a decimal point or
+  exponent, such as `2.0`, or one above 4,294,967,295;
+- a `match_mode` other than `all_words` or `any_word`;
+- a missing or `null` `query` or `title`, and a `section` without `section_path`.
+
+An optional field given as `null` is treated as omitted. `wiki_status` takes no
+arguments and ignores any it is sent.
+
+Arguments that decode but break a rule are protocol errors (invalid params)
+whose message says which: a query with no words, more than 16 words or more
+than 512 bytes; an empty `title` or one over 300 characters; a `limit` outside
+the tool's range; a `site` over 200 characters; or a `section_path` with more
+than 8 names or a name over 512 bytes.
 
 ## What the results do and do not say
 
