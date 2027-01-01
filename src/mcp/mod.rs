@@ -12,9 +12,10 @@
 //! route is added, removed or replaced afterwards. Registration is mixed while
 //! tools move to the shared [`mcp_tool_contract`]:
 //!
-//! - `calculate_profit`, `item_search` and `item_prices` implement `McpTool`,
-//!   and their routes are inserted with a check for duplicate names. The two
-//!   market tools share one market source.
+//! - `calculate_profit`, `item_search`, `item_prices` and the seven account
+//!   tools implement `McpTool`, and their routes are inserted with a check for
+//!   duplicate names. The two market tools share one market source. Each
+//!   account tool holds only the export or Data Sync source it reads.
 //! - Every other family has its own `rmcp` macro router. Those that only read
 //!   are combined with `+`.
 //! - A tool that writes is offered only if the sources allow it. That is
@@ -62,10 +63,15 @@ use crate::market::{ClientConfig, ConfigError, HardcoreClient};
 use crate::runelite::{DataSyncSource, LocalExportSource};
 use crate::wiki::LocalWikiSource;
 use availability::WriteTools;
+use character::CharacterSummaryTool;
+use combat_achievements::CombatAchievementsTool;
+use containers::{BankContentsTool, EquipmentContentsTool, InventoryContentsTool};
+use diaries::DiaryStatusTool;
 use market::ItemSearch;
 use market_data::MarketData;
 use prices::ItemPrices;
 use profit::CalculateProfit;
+use quests::QuestStatusTool;
 
 pub use character::{CharacterSummary, SkillOutput, SummaryStatus, WarningOutput};
 pub use combat_achievements::{
@@ -163,8 +169,6 @@ where
 #[derive(Debug, Clone)]
 pub struct OsrsMcpServer {
     tool_router: ToolRouter<Self>,
-    export_source: LocalExportSource,
-    data_sync_source: DataSyncSource,
     wiki_source: LocalWikiSource,
     gap_source: GapReportSource,
 }
@@ -200,10 +204,9 @@ impl OsrsMcpServer {
             wiki,
             gaps,
         } = sources;
+        Self::insert_account_tools(&mut tool_router, export, data_sync)?;
         Ok(Self {
             tool_router,
-            export_source: export,
-            data_sync_source: data_sync,
             wiki_source: wiki,
             gap_source: gaps,
         })
@@ -213,11 +216,6 @@ impl OsrsMcpServer {
     /// contract.
     fn macro_read_routes() -> ToolRouter<Self> {
         Self::info_router()
-            + Self::character_router()
-            + Self::containers_router()
-            + Self::quests_router()
-            + Self::combat_achievements_router()
-            + Self::diaries_router()
             + Self::wiki_router()
             + Self::wiki_page_router()
             + Self::wiki_requests_router()
@@ -234,6 +232,40 @@ impl OsrsMcpServer {
         };
         insert_route(router, into_route(item_search)?)?;
         insert_route(router, into_route(ItemPrices { market })?)
+    }
+
+    /// The account tools, each given only the sources it reads.
+    fn insert_account_tools(
+        router: &mut ToolRouter<Self>,
+        export: LocalExportSource,
+        data_sync: DataSyncSource,
+    ) -> Result<(), ConstructionError> {
+        let character = CharacterSummaryTool {
+            export: export.clone(),
+        };
+        insert_route(router, into_route(character)?)?;
+        let bank = BankContentsTool {
+            export: export.clone(),
+        };
+        insert_route(router, into_route(bank)?)?;
+        let equipment = EquipmentContentsTool {
+            export: export.clone(),
+        };
+        insert_route(router, into_route(equipment)?)?;
+        let inventory = InventoryContentsTool {
+            export: export.clone(),
+        };
+        insert_route(router, into_route(inventory)?)?;
+        let quests = QuestStatusTool {
+            export: export.clone(),
+        };
+        insert_route(router, into_route(quests)?)?;
+        let diaries = DiaryStatusTool {
+            export,
+            data_sync: data_sync.clone(),
+        };
+        insert_route(router, into_route(diaries)?)?;
+        insert_route(router, into_route(CombatAchievementsTool { data_sync })?)
     }
 
     /// The tools that write, as far as `allowed` offers them.

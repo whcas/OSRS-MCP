@@ -1,6 +1,9 @@
 //! The `character_summary` tool: skill levels from the local Character
 //! Exporter file.
 //!
+//! [`CharacterSummaryTool`] implements the shared [`McpTool`] contract and
+//! depends only on the Character Exporter source.
+//!
 //! This module only adapts. Reading the file is [`LocalExportSource`] and
 //! parsing is [`parse_character_export`](crate::runelite::parse_character_export);
 //! here a parsed export becomes a bounded response and a read failure becomes a
@@ -10,16 +13,17 @@
 //! activity is inferred.
 
 use jiff::Timestamp;
+use mcp_tool_contract::{McpTool, NoArgs, RegistrationError, ToolFailure, ToolMetadata};
 use rmcp::{
-    handler::server::tool::schema_for_output,
-    model::{CallToolResult, ErrorData},
+    model::{JsonObject, ToolAnnotations},
     schemars::JsonSchema,
-    tool, tool_router,
 };
 use serde::Serialize;
 
-use super::OsrsMcpServer;
-use super::export_output::{ExportedAtOutput, ObservationTime, bounded, bounded_name};
+use super::export_output::{
+    ExportFailure, ExportedAtOutput, ObservationTime, bounded, bounded_name, omit_schema_dialect,
+    read_export,
+};
 use crate::runelite::{
     CHARACTER_FILE_NAME, CharacterExport, LocalExportSource, Skill, SkillRecord, Warning,
 };
@@ -120,29 +124,46 @@ pub struct CharacterSummary {
     pub warnings_truncated: bool,
 }
 
-#[tool_router(router = character_router, vis = "pub(super)")]
-impl OsrsMcpServer {
-    /// Reports skill levels and experience from the local Character Exporter file.
-    #[tool(
-        name = "character_summary",
-        description = "Read the player's skill levels and experience from the local RuneLite \
+/// The `character_summary` endpoint.
+#[derive(Debug)]
+pub(super) struct CharacterSummaryTool {
+    pub(super) export: LocalExportSource,
+}
+
+impl McpTool for CharacterSummaryTool {
+    type Request = NoArgs;
+    type Response = CharacterSummary;
+    type Failure = ExportFailure;
+
+    fn metadata(&self) -> ToolMetadata {
+        ToolMetadata::new(
+            "character_summary",
+            "Read the player's skill levels and experience from the local RuneLite \
                        Character Exporter file configured for this server, with the exporter \
                        timestamp and any import warnings. Reads the file on every call. The \
                        timestamp is the last change to the data, not the time of reading or \
                        proof that the player is online. Reports skills only: it does not \
                        identify the account or its game mode, and returns no raw file content. \
                        Failures report a status such as not_configured or file_not_found.",
-        annotations(
-            title = "Character summary",
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        ),
-        output_schema = schema_for_output::<CharacterSummary>()
-    )]
-    async fn character_summary(&self) -> Result<CallToolResult, ErrorData> {
-        self.read_export(
+            ToolAnnotations::with_title("Character summary")
+                .read_only(true)
+                .destructive(false)
+                .idempotent(true)
+                .open_world(false),
+        )
+    }
+
+    fn refine_input_schema(&self, schema: &mut JsonObject) -> Result<(), RegistrationError> {
+        omit_schema_dialect(schema);
+        Ok(())
+    }
+
+    async fn execute(
+        &self,
+        _: Self::Request,
+    ) -> Result<Self::Response, ToolFailure<Self::Failure>> {
+        read_export(
+            &self.export,
             CHARACTER_FILE_NAME,
             LocalExportSource::read_character,
             summarise,

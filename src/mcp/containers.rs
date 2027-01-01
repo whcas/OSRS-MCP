@@ -1,7 +1,10 @@
 //! The `bank_contents`, `equipment_contents` and `inventory_contents` tools:
 //! item rows from the local Character Exporter files.
 //!
-//! This module only adapts. Reading is [`LocalExportSource`](crate::runelite::LocalExportSource)
+//! Each tool is its own [`McpTool`] endpoint and depends only on the Character
+//! Exporter source.
+//!
+//! This module only adapts. Reading is [`LocalExportSource`]
 //! and parsing is [`parse_container_export`](crate::runelite::parse_container_export);
 //! here a parsed snapshot becomes a bounded page of rows and a read failure
 //! becomes a fixed, safe status. Item IDs identify items; names are untrusted
@@ -9,21 +12,21 @@
 //! name, world, session id, path or raw JSON is returned.
 
 use jiff::Timestamp;
+use mcp_tool_contract::{McpTool, NoArgs, RegistrationError, ToolFailure, ToolMetadata};
 use rmcp::{
-    handler::server::{tool::schema_for_output, wrapper::Parameters},
-    model::{CallToolResult, ErrorData},
+    model::{JsonObject, ToolAnnotations},
     schemars::JsonSchema,
-    tool, tool_router,
 };
 use serde::{Deserialize, Serialize};
 
-use super::OsrsMcpServer;
 use super::export_output::{
-    ExportFailure, ObservationTime, Page, bounded, bounded_name, oversized_snapshot,
+    ExportFailure, ObservationTime, Page, bounded, bounded_name, invalid_value,
+    omit_schema_dialect, oversized_snapshot, read_export, read_export_checked,
 };
 use crate::domain::ItemId;
 use crate::runelite::{
-    ContainerKind, ContainerRow, ContainerSnapshot, ContainerWarning, container_file_name,
+    ContainerKind, ContainerRow, ContainerSnapshot, ContainerWarning, LocalExportSource,
+    container_file_name,
 };
 
 /// Rows returned when `limit` is not given.
@@ -51,7 +54,7 @@ const MAX_ITEM_IDS: usize = 50;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
-struct BankInput {
+pub(super) struct BankInput {
     /// Rows to skip, in the order the file lists them (after `item_ids` is
     /// applied, if given). Defaults to 0.
     offset: Option<u32>,
@@ -199,12 +202,21 @@ pub struct ContainerContents {
     pub warnings_truncated: bool,
 }
 
-#[tool_router(router = containers_router, vis = "pub(super)")]
-impl OsrsMcpServer {
-    /// Reports bank holdings from the local Character Exporter file.
-    #[tool(
-        name = "bank_contents",
-        description = "Read the player's bank from the local RuneLite Character Exporter file \
+/// The `bank_contents` endpoint.
+#[derive(Debug)]
+pub(super) struct BankContentsTool {
+    pub(super) export: LocalExportSource,
+}
+
+impl McpTool for BankContentsTool {
+    type Request = BankInput;
+    type Response = ContainerContents;
+    type Failure = ExportFailure;
+
+    fn metadata(&self) -> ToolMetadata {
+        ToolMetadata::new(
+            "bank_contents",
+            "Read the player's bank from the local RuneLite Character Exporter file \
                        configured for this server: item ids, quantities and optional display \
                        names per slot, with the exporter timestamp and import warnings. Reads \
                        the file on every call. Browse with offset and limit (default 100, at \
@@ -221,29 +233,38 @@ impl OsrsMcpServer {
                        consistent with any other export file. Resolve item names with \
                        item_search. Failures report a status such as not_configured or \
                        file_not_found.",
-        annotations(
-            title = "Bank contents",
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        ),
-        output_schema = schema_for_output::<ContainerContents>()
-    )]
-    async fn bank_contents(
-        &self,
-        Parameters(input): Parameters<BankInput>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let query = input
-            .into_query()
-            .map_err(|message| ErrorData::invalid_params(message, None))?;
-        self.container_result(ContainerKind::Bank, query).await
+            ToolAnnotations::with_title("Bank contents")
+                .read_only(true)
+                .destructive(false)
+                .idempotent(true)
+                .open_world(false),
+        )
     }
 
-    /// Reports equipped items from the local Character Exporter file.
-    #[tool(
-        name = "equipment_contents",
-        description = "Read the player's equipped items from the local RuneLite Character \
+    async fn execute(
+        &self,
+        input: Self::Request,
+    ) -> Result<Self::Response, ToolFailure<Self::Failure>> {
+        let query = input.into_query().map_err(invalid_value)?;
+        container_page(&self.export, ContainerKind::Bank, query).await
+    }
+}
+
+/// The `equipment_contents` endpoint.
+#[derive(Debug)]
+pub(super) struct EquipmentContentsTool {
+    pub(super) export: LocalExportSource,
+}
+
+impl McpTool for EquipmentContentsTool {
+    type Request = NoArgs;
+    type Response = ContainerContents;
+    type Failure = ExportFailure;
+
+    fn metadata(&self) -> ToolMetadata {
+        ToolMetadata::new(
+            "equipment_contents",
+            "Read the player's equipped items from the local RuneLite Character \
                        Exporter file configured for this server: item ids, quantities and \
                        optional display names per equipment slot, with the exporter timestamp \
                        and import warnings. Reads the file on every call. An observed empty \
@@ -254,24 +275,42 @@ impl OsrsMcpServer {
                        listing more than 64 rows is reported as invalid_export, never as a \
                        partial list. Does not price items or total their value. Failures \
                        report a status such as not_configured or file_not_found.",
-        annotations(
-            title = "Equipment contents",
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        ),
-        output_schema = schema_for_output::<ContainerContents>()
-    )]
-    async fn equipment_contents(&self) -> Result<CallToolResult, ErrorData> {
-        self.whole_container_result(ContainerKind::Equipment, MAX_EQUIPMENT_ROWS)
-            .await
+            ToolAnnotations::with_title("Equipment contents")
+                .read_only(true)
+                .destructive(false)
+                .idempotent(true)
+                .open_world(false),
+        )
     }
 
-    /// Reports inventory rows from the local Character Exporter file.
-    #[tool(
-        name = "inventory_contents",
-        description = "Read the player's inventory from the local RuneLite Character Exporter \
+    fn refine_input_schema(&self, schema: &mut JsonObject) -> Result<(), RegistrationError> {
+        omit_schema_dialect(schema);
+        Ok(())
+    }
+
+    async fn execute(
+        &self,
+        _: Self::Request,
+    ) -> Result<Self::Response, ToolFailure<Self::Failure>> {
+        whole_container(&self.export, ContainerKind::Equipment, MAX_EQUIPMENT_ROWS).await
+    }
+}
+
+/// The `inventory_contents` endpoint.
+#[derive(Debug)]
+pub(super) struct InventoryContentsTool {
+    pub(super) export: LocalExportSource,
+}
+
+impl McpTool for InventoryContentsTool {
+    type Request = NoArgs;
+    type Response = ContainerContents;
+    type Failure = ExportFailure;
+
+    fn metadata(&self) -> ToolMetadata {
+        ToolMetadata::new(
+            "inventory_contents",
+            "Read the player's inventory from the local RuneLite Character Exporter \
                        file configured for this server: item ids, quantities and optional \
                        display names per slot, with the exporter timestamp and import \
                        warnings. Reads the file on every call. An observed empty inventory file \
@@ -284,51 +323,57 @@ impl OsrsMcpServer {
                        reading. It does not show the current inventory and is not consistent \
                        with any other export file. Does not price items or total their value. \
                        Failures report a status such as not_configured or file_not_found.",
-        annotations(
-            title = "Inventory contents",
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        ),
-        output_schema = schema_for_output::<ContainerContents>()
-    )]
-    async fn inventory_contents(&self) -> Result<CallToolResult, ErrorData> {
-        self.whole_container_result(ContainerKind::Inventory, INVENTORY_SLOTS)
-            .await
+            ToolAnnotations::with_title("Inventory contents")
+                .read_only(true)
+                .destructive(false)
+                .idempotent(true)
+                .open_world(false),
+        )
+    }
+
+    fn refine_input_schema(&self, schema: &mut JsonObject) -> Result<(), RegistrationError> {
+        omit_schema_dialect(schema);
+        Ok(())
+    }
+
+    async fn execute(
+        &self,
+        _: Self::Request,
+    ) -> Result<Self::Response, ToolFailure<Self::Failure>> {
+        whole_container(&self.export, ContainerKind::Inventory, INVENTORY_SLOTS).await
     }
 }
 
-impl OsrsMcpServer {
-    /// Reads one container and returns the requested page of its rows.
-    async fn container_result(
-        &self,
-        kind: ContainerKind,
-        query: Query,
-    ) -> Result<CallToolResult, ErrorData> {
-        self.read_export(
-            container_file_name(kind),
-            move |source| source.read_container(kind),
-            |snapshot, read_at| contents(snapshot, &query, read_at),
-        )
-        .await
-    }
+/// Reads one container and returns the requested page of its rows.
+async fn container_page(
+    source: &LocalExportSource,
+    kind: ContainerKind,
+    query: Query,
+) -> Result<ContainerContents, ToolFailure<ExportFailure>> {
+    read_export(
+        source,
+        container_file_name(kind),
+        move |source| source.read_container(kind),
+        |snapshot, read_at| contents(snapshot, &query, read_at),
+    )
+    .await
+}
 
-    /// Reads one container and returns every row, or fails if the snapshot has
-    /// more than `max_rows`. For tools without paging arguments, which must
-    /// never leave a row unreachable behind `truncated`.
-    async fn whole_container_result(
-        &self,
-        kind: ContainerKind,
-        max_rows: usize,
-    ) -> Result<CallToolResult, ErrorData> {
-        self.read_export_checked(
-            container_file_name(kind),
-            move |source| source.read_container(kind),
-            |snapshot, read_at| whole_contents(snapshot, max_rows, read_at),
-        )
-        .await
-    }
+/// Reads one container and returns every row, or fails if the snapshot has
+/// more than `max_rows`. For tools without paging arguments, which must never
+/// leave a row unreachable behind `truncated`.
+async fn whole_container(
+    source: &LocalExportSource,
+    kind: ContainerKind,
+    max_rows: usize,
+) -> Result<ContainerContents, ToolFailure<ExportFailure>> {
+    read_export_checked(
+        source,
+        container_file_name(kind),
+        move |source| source.read_container(kind),
+        |snapshot, read_at| whole_contents(snapshot, max_rows, read_at),
+    )
+    .await
 }
 
 /// Builds the response for a snapshot returned in one piece: all of its rows,

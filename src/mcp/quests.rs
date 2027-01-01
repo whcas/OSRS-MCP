@@ -1,7 +1,10 @@
 //! The `quest_status` tool: quest states from the local Character Exporter
 //! file.
 //!
-//! This module only adapts. Reading is [`LocalExportSource`](crate::runelite::LocalExportSource)
+//! [`QuestStatusTool`] implements the shared [`McpTool`] contract and depends
+//! only on the Character Exporter source.
+//!
+//! This module only adapts. Reading is [`LocalExportSource`]
 //! and parsing is [`parse_quest_export`](crate::runelite::parse_quest_export);
 //! here a parsed export becomes a filtered, paged response and a read failure
 //! becomes a fixed, safe status. Quest IDs are `RuneLite`'s own and are not
@@ -10,17 +13,14 @@
 //! file is unrecorded, never "not started".
 
 use jiff::Timestamp;
-use rmcp::{
-    handler::server::{tool::schema_for_output, wrapper::Parameters},
-    model::{CallToolResult, ErrorData},
-    schemars::JsonSchema,
-    tool, tool_router,
-};
+use mcp_tool_contract::{McpTool, ToolFailure, ToolMetadata};
+use rmcp::{model::ToolAnnotations, schemars::JsonSchema};
 use serde::{Deserialize, Serialize};
 
-use super::OsrsMcpServer;
 use super::containers::ContentsStatus;
-use super::export_output::{ObservationTime, Page, bounded, bounded_name_to};
+use super::export_output::{
+    ExportFailure, ObservationTime, Page, bounded, bounded_name_to, invalid_value, read_export,
+};
 use crate::runelite::{
     LocalExportSource, QUEST_FILE_NAME, QuestProgress, QuestRecord, QuestState, QuestWarning,
 };
@@ -61,7 +61,7 @@ impl From<QuestState> for QuestStateOutput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
-struct QuestStatusInput {
+pub(super) struct QuestStatusInput {
     /// Only quests the export records in this state. The counts in the response
     /// ignore this filter. Omit to list quests in every state.
     state: Option<QuestStateOutput>,
@@ -157,12 +157,21 @@ pub struct QuestStatus {
     pub warnings: Vec<QuestWarningOutput>,
 }
 
-#[tool_router(router = quests_router, vis = "pub(super)")]
-impl OsrsMcpServer {
-    /// Reports quest states from the local Character Exporter file.
-    #[tool(
-        name = "quest_status",
-        description = "Read the player's quest states (finished, in_progress, not_started) from \
+/// The `quest_status` endpoint.
+#[derive(Debug)]
+pub(super) struct QuestStatusTool {
+    pub(super) export: LocalExportSource,
+}
+
+impl McpTool for QuestStatusTool {
+    type Request = QuestStatusInput;
+    type Response = QuestStatus;
+    type Failure = ExportFailure;
+
+    fn metadata(&self) -> ToolMetadata {
+        ToolMetadata::new(
+            "quest_status",
+            "Read the player's quest states (finished, in_progress, not_started) from \
                        the local RuneLite Character Exporter file configured for this server, \
                        with the exporter timestamp and import warnings. Reads the file on \
                        every call. Optionally filter by state; offset and limit (default 100, \
@@ -177,24 +186,21 @@ impl OsrsMcpServer {
                        empty list. Does not check requirements or say which quests are \
                        available. Failures report a status such as not_configured or \
                        file_not_found.",
-        annotations(
-            title = "Quest status",
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        ),
-        output_schema = schema_for_output::<QuestStatus>()
-    )]
-    async fn quest_status(
-        &self,
-        Parameters(input): Parameters<QuestStatusInput>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let query = input
-            .into_query()
-            .map_err(|message| ErrorData::invalid_params(message, None))?;
+            ToolAnnotations::with_title("Quest status")
+                .read_only(true)
+                .destructive(false)
+                .idempotent(true)
+                .open_world(false),
+        )
+    }
 
-        self.read_export(
+    async fn execute(
+        &self,
+        input: Self::Request,
+    ) -> Result<Self::Response, ToolFailure<Self::Failure>> {
+        let query = input.into_query().map_err(invalid_value)?;
+        read_export(
+            &self.export,
             QUEST_FILE_NAME,
             LocalExportSource::read_quests,
             |progress, read_at| quest_status(progress, &query, read_at),
