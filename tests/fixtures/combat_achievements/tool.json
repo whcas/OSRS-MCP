@@ -1,0 +1,285 @@
+{
+  "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "Combat achievements"
+  },
+  "description": "Read combat achievement progress from the local OSRS Data Sync progress.json configured for this server (OSRS_MCP_DATA_SYNC_DIR), with its timestamp. The file lists the game task IDs of completed tasks; each is resolved to a tier by a built-in task catalogue (not by position in any list) and points are calculated from the tiers (1 to 6 points per task). Reports per tier how many catalogued tasks are completed and remaining, and the points. Completed IDs the catalogue does not list, for example tasks the game added later, are returned as unresolved_task_ids and are not counted in any tier or in points, so points is only a lower bound unless points_exact is true; remaining ignores tasks the catalogue lacks. Progress that is unavailable (no file, or a file without combat achievement data) is a failure, never zero. Reads the file on every call; the timestamp is the plugin's last write, not the time of reading, and the file is not consistent with any other export file. Does not name tasks or check requirements. The Character Exporter is not used. Failures report a status such as not_configured or file_not_found.",
+  "inputSchema": {
+    "properties": {},
+    "type": "object"
+  },
+  "name": "combat_achievements",
+  "outputSchema": {
+    "$defs": {
+      "CombatCatalogueOutput": {
+        "description": "What the task catalogue covers.",
+        "properties": {
+          "highest_task_id": {
+            "description": "The highest game task ID it lists, null if it lists none. A completed\nID above it is newer than the catalogue.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "retrieved": {
+            "description": "When the catalogue was taken from community datasets (not the game),\nas a date.",
+            "type": "string"
+          },
+          "tasks": {
+            "description": "Tasks the catalogue lists.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tasks",
+          "highest_task_id",
+          "retrieved"
+        ],
+        "type": "object"
+      },
+      "CombatSourceOutput": {
+        "description": "Which file the progress was read from.",
+        "oneOf": [
+          {
+            "const": "osrs_data_sync",
+            "description": "OSRS Data Sync's `progress.json`.",
+            "type": "string"
+          }
+        ]
+      },
+      "CombatTierOutput": {
+        "description": "A combat achievement tier.",
+        "oneOf": [
+          {
+            "const": "easy",
+            "description": "Easy, 1 point per task.",
+            "type": "string"
+          },
+          {
+            "const": "medium",
+            "description": "Medium, 2 points per task.",
+            "type": "string"
+          },
+          {
+            "const": "hard",
+            "description": "Hard, 3 points per task.",
+            "type": "string"
+          },
+          {
+            "const": "elite",
+            "description": "Elite, 4 points per task.",
+            "type": "string"
+          },
+          {
+            "const": "master",
+            "description": "Master, 5 points per task.",
+            "type": "string"
+          },
+          {
+            "const": "grandmaster",
+            "description": "Grandmaster, 6 points per task.",
+            "type": "string"
+          }
+        ]
+      },
+      "CombatTierOutputRow": {
+        "description": "Resolved progress in one tier.",
+        "properties": {
+          "catalogue_tasks": {
+            "description": "Tasks of this tier the catalogue lists. The game may have added more\nsince the catalogue was taken.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "completed": {
+            "description": "Completed tasks of this tier that the catalogue lists.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "points_per_task": {
+            "description": "Points one task of this tier is worth.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "remaining": {
+            "description": "Catalogued tasks of this tier not completed. Tasks missing from the\ncatalogue are not counted.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tier": {
+            "$ref": "#/$defs/CombatTierOutput",
+            "description": "The tier."
+          }
+        },
+        "required": [
+          "tier",
+          "points_per_task",
+          "completed",
+          "catalogue_tasks",
+          "remaining"
+        ],
+        "type": "object"
+      },
+      "ContentsStatus": {
+        "description": "Success marker, so a client can tell results apart by `status` alone.",
+        "oneOf": [
+          {
+            "const": "ok",
+            "description": "The file was read and imported. Warnings may be present.",
+            "type": "string"
+          }
+        ]
+      },
+      "ExportedAtOutput": {
+        "description": "The exporter's timestamp, as written and normalised.",
+        "properties": {
+          "text": {
+            "description": "The value in the file, verbatim.",
+            "type": "string"
+          },
+          "utc": {
+            "description": "The same instant in UTC, RFC 3339.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "utc"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "catalogue": {
+        "$ref": "#/$defs/CombatCatalogueOutput",
+        "description": "What the catalogue used to resolve IDs covers."
+      },
+      "completed_task_ids": {
+        "description": "Distinct completed task IDs the file lists.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "exported_at": {
+        "$ref": "#/$defs/ExportedAtOutput",
+        "description": "When the exporter last changed the data."
+      },
+      "exported_at_in_future": {
+        "description": "True if `exported_at` is later than `read_at`, for example because of\nclock differences. The age is then unknown rather than zero.",
+        "type": "boolean"
+      },
+      "exported_at_meaning": {
+        "description": "What `exported_at` does and does not mean.",
+        "type": "string"
+      },
+      "plugin_version": {
+        "description": "The exporter plugin version, null if the file has none.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "plugin_version_suppressed": {
+        "description": "True if the file has a `plugin_version` that is not shown because it\ndoes not look like a version number.",
+        "type": "boolean"
+      },
+      "points": {
+        "description": "Points from the resolved tasks, by each task's tier. A lower bound\nunless `points_exact`.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "points_exact": {
+        "description": "True if every completed task was resolved, so `points` is the total.\nFalse if `unresolved_task_ids` is not empty.",
+        "type": "boolean"
+      },
+      "read_at": {
+        "description": "When this server read the file (its own clock, UTC, RFC 3339).",
+        "type": "string"
+      },
+      "resolved_tasks": {
+        "description": "How many of those the catalogue lists.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "seconds_since_last_change": {
+        "description": "Whole seconds from `exported_at` to `read_at`. Elapsed time since the\nlast change, not staleness: an unchanged export is not rewritten. Null\nwhen `exported_at` is later than `read_at`.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "source": {
+        "$ref": "#/$defs/CombatSourceOutput",
+        "description": "The file the progress was read from."
+      },
+      "status": {
+        "$ref": "#/$defs/ContentsStatus",
+        "description": "Always `ok`."
+      },
+      "tiers": {
+        "description": "Progress per tier, easiest first.",
+        "items": {
+          "$ref": "#/$defs/CombatTierOutputRow"
+        },
+        "type": "array"
+      },
+      "unresolved_count": {
+        "description": "How many unresolved IDs there are.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "unresolved_task_ids": {
+        "description": "Completed game task IDs the catalogue does not list, ascending, at\nmost 64. They count for no tier and no points here.",
+        "items": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": "array"
+      },
+      "unresolved_truncated": {
+        "description": "True if `unresolved_task_ids` omits some IDs.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "status",
+      "source",
+      "exported_at",
+      "exported_at_meaning",
+      "read_at",
+      "seconds_since_last_change",
+      "exported_at_in_future",
+      "plugin_version",
+      "plugin_version_suppressed",
+      "completed_task_ids",
+      "resolved_tasks",
+      "points",
+      "points_exact",
+      "tiers",
+      "unresolved_task_ids",
+      "unresolved_count",
+      "unresolved_truncated",
+      "catalogue"
+    ],
+    "type": "object"
+  }
+}

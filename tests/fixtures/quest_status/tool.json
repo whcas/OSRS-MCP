@@ -1,0 +1,319 @@
+{
+  "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "Quest status"
+  },
+  "description": "Read the player's quest states (finished, in_progress, not_started) from the local RuneLite Character Exporter file configured for this server, with the exporter timestamp and import warnings. Reads the file on every call. Optionally filter by state; offset and limit (default 100, at most 250) page the matching quests in file order. counts always covers every recorded quest and ignores the filter; matched counts quests after filtering and before paging. runelite_id is RuneLite's own internal quest id, not a Wiki or game-cache id, and names can differ from Wiki titles. A quest absent from the list is unrecorded, not not started. The timestamp is the last change to the quest file, not the time of reading, and the file is not consistent with any other export file. A missing file is reported as file_not_found, never as an empty list. Does not check requirements or say which quests are available. Failures report a status such as not_configured or file_not_found.",
+  "inputSchema": {
+    "$defs": {
+      "QuestStateOutput": {
+        "description": "A quest state as exported.",
+        "oneOf": [
+          {
+            "const": "finished",
+            "description": "The export records the quest as finished.",
+            "type": "string"
+          },
+          {
+            "const": "in_progress",
+            "description": "The export records the quest as in progress.",
+            "type": "string"
+          },
+          {
+            "const": "not_started",
+            "description": "The export records the quest as not started.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "limit": {
+        "description": "Most quests to return, 1 to 250. Defaults to 100.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "offset": {
+        "description": "Matching quests to skip, in the order the file lists them. Defaults to 0.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "state": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/QuestStateOutput"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Only quests the export records in this state. The counts in the response\nignore this filter. Omit to list quests in every state."
+      }
+    },
+    "type": "object"
+  },
+  "name": "quest_status",
+  "outputSchema": {
+    "$defs": {
+      "ContentsStatus": {
+        "description": "Success marker, so a client can tell results apart by `status` alone.",
+        "oneOf": [
+          {
+            "const": "ok",
+            "description": "The file was read and imported. Warnings may be present.",
+            "type": "string"
+          }
+        ]
+      },
+      "ExportedAtOutput": {
+        "description": "The exporter's timestamp, as written and normalised.",
+        "properties": {
+          "text": {
+            "description": "The value in the file, verbatim.",
+            "type": "string"
+          },
+          "utc": {
+            "description": "The same instant in UTC, RFC 3339.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "utc"
+        ],
+        "type": "object"
+      },
+      "QuestCounts": {
+        "description": "Quests by recorded state across the whole export, whatever the filter.",
+        "properties": {
+          "finished": {
+            "description": "Quests recorded as finished.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "in_progress": {
+            "description": "Quests recorded as in progress.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "not_started": {
+            "description": "Quests recorded as not started.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "recorded": {
+            "description": "Quests present in the export. A quest absent from it is unrecorded and\nis not counted anywhere.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "recorded",
+          "finished",
+          "in_progress",
+          "not_started"
+        ],
+        "type": "object"
+      },
+      "QuestOutput": {
+        "description": "One recorded quest.",
+        "properties": {
+          "name": {
+            "description": "`RuneLite`'s display name, which can differ from the Wiki title.\nUntrusted text from the file, cut to 64 characters.",
+            "type": "string"
+          },
+          "name_truncated": {
+            "description": "True if `name` was cut short and is therefore not the full name.",
+            "type": "boolean"
+          },
+          "runelite_id": {
+            "description": "`RuneLite`'s internal quest ID. It is not a Wiki or game-cache ID.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/$defs/QuestStateOutput",
+            "description": "The recorded state."
+          }
+        },
+        "required": [
+          "runelite_id",
+          "name",
+          "name_truncated",
+          "state"
+        ],
+        "type": "object"
+      },
+      "QuestStateOutput": {
+        "description": "A quest state as exported.",
+        "oneOf": [
+          {
+            "const": "finished",
+            "description": "The export records the quest as finished.",
+            "type": "string"
+          },
+          {
+            "const": "in_progress",
+            "description": "The export records the quest as in progress.",
+            "type": "string"
+          },
+          {
+            "const": "not_started",
+            "description": "The export records the quest as not started.",
+            "type": "string"
+          }
+        ]
+      },
+      "QuestWarningOutput": {
+        "description": "A non-fatal finding from the import. It never changes the quests listed.",
+        "oneOf": [
+          {
+            "description": "The file's own summary counters disagree with its quest rows.",
+            "properties": {
+              "kind": {
+                "const": "summary_mismatch",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Every recorded quest is not started. That can be a new account or a\nsnapshot taken before the client finished loading; it is advisory only.",
+            "properties": {
+              "kind": {
+                "const": "all_not_started",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "counts": {
+        "$ref": "#/$defs/QuestCounts",
+        "description": "Counts over every recorded quest, ignoring `state`, `offset` and `limit`."
+      },
+      "exported_at": {
+        "$ref": "#/$defs/ExportedAtOutput",
+        "description": "When the exporter last changed the data."
+      },
+      "exported_at_in_future": {
+        "description": "True if `exported_at` is later than `read_at`, for example because of\nclock differences. The age is then unknown rather than zero.",
+        "type": "boolean"
+      },
+      "exported_at_meaning": {
+        "description": "What `exported_at` does and does not mean.",
+        "type": "string"
+      },
+      "limit": {
+        "description": "The page size applied.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "matched": {
+        "description": "Quests matching the `state` filter (all recorded quests without one),\ncounted before paging.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "offset": {
+        "description": "Matching quests skipped before this page.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "plugin_version": {
+        "description": "The exporter plugin version, null if the file has none.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "plugin_version_suppressed": {
+        "description": "True if the file has a `plugin_version` that is not shown because it\ndoes not look like a version number.",
+        "type": "boolean"
+      },
+      "quests": {
+        "description": "The requested page of matching quests, in the order the file lists them.",
+        "items": {
+          "$ref": "#/$defs/QuestOutput"
+        },
+        "type": "array"
+      },
+      "read_at": {
+        "description": "When this server read the file (its own clock, UTC, RFC 3339).",
+        "type": "string"
+      },
+      "seconds_since_last_change": {
+        "description": "Whole seconds from `exported_at` to `read_at`. Elapsed time since the\nlast change, not staleness: an unchanged export is not rewritten. Null\nwhen `exported_at` is later than `read_at`.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "status": {
+        "$ref": "#/$defs/ContentsStatus",
+        "description": "Always `ok`."
+      },
+      "truncated": {
+        "description": "True if matching quests after this page exist.",
+        "type": "boolean"
+      },
+      "warnings": {
+        "description": "Non-fatal findings.",
+        "items": {
+          "$ref": "#/$defs/QuestWarningOutput"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "status",
+      "exported_at",
+      "exported_at_meaning",
+      "read_at",
+      "seconds_since_last_change",
+      "exported_at_in_future",
+      "plugin_version",
+      "plugin_version_suppressed",
+      "counts",
+      "quests",
+      "matched",
+      "offset",
+      "limit",
+      "truncated",
+      "warnings"
+    ],
+    "type": "object"
+  }
+}
