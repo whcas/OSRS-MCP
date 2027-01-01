@@ -485,8 +485,8 @@ fn reading_calls() -> [(&'static str, Value); 4] {
     ]
 }
 
-/// A server with every destination for a hint, so one that appears on a failure
-/// it should not would be seen.
+/// Calls a server that can record gap reports. Whether a missing page can be
+/// reported, and so carries a hint, depends on the queue settings of `wiki`.
 async fn assert_failures(
     wiki: LocalWikiSource,
     directory: &Path,
