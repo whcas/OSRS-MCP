@@ -358,27 +358,26 @@ struct ContainersRequest {
     variant: Option<Choice>,
 }
 
-// Each field is published only inside one kind of container.
 #[tokio::test]
-async fn names_are_found_in_every_container_that_schema_generation_uses() {
-    let cases = [
-        (json!({"list": [{}]}), "in_list", "list[0]"),
-        (json!({"map": {SENTINEL: {}}}), "in_map", "map"),
-        (json!({"tuple": [1, {}]}), "in_tuple", "tuple[1]"),
+async fn names_are_found_in_the_containers_that_schema_generation_uses() {
+    let missing = |field, scope| {
+        guidance(&format!(
+            "missing required field `{field}` somewhere within `{scope}`"
+        ))
+    };
+    check::<ContainersRequest>(vec![
+        (json!({"list": [{}]}), missing("in_list", "list[0]")),
+        (json!({"map": {SENTINEL: {}}}), missing("in_map", "map")),
         (
             json!({"variant": {"Chosen": {}}}),
-            "in_variant",
-            "variant.Chosen",
+            missing("in_variant", "variant.Chosen"),
         ),
-    ];
-    check::<ContainersRequest>(
-        cases
-            .map(|(arguments, field, scope)| {
-                let detail = format!("missing required field `{field}` somewhere within `{scope}`");
-                (arguments, guidance(&detail))
-            })
-            .into(),
-    )
+        // The elements of a tuple differ, and are not told apart.
+        (
+            json!({"tuple": [1, {}]}),
+            guidance("invalid value in `tuple[1]`"),
+        ),
+    ])
     .await;
 }
 
@@ -588,18 +587,12 @@ async fn locations_stop_at_eight_steps() {
         ),
         (
             nested_lines(7),
-            guidance(&format!(
-                "missing required field `unitPrice` somewhere within `{}.lines`",
-                children(7)
-            )),
+            guidance(&format!("invalid value in `{}.lines`", children(7))),
         ),
         // Close to the nesting limit of the SDK's JSON parser.
         (
             nested_lines(100),
-            guidance(&format!(
-                "missing required field `unitPrice` somewhere within `{}`",
-                children(8)
-            )),
+            guidance(&format!("invalid value in `{}`", children(8))),
         ),
     ])
     .await;
@@ -794,48 +787,175 @@ choices!(Format { Report Text });
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
-struct OverlappingRequest {
+struct Part {
     target: Option<Target>,
-    format: Option<Format>,
+    hidden: Option<u8>,
 }
 
-// `Report` is disabled as a target but still published as a format.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+struct Aliased {
+    #[serde(default, alias = "hidden")]
+    shown: u8,
+}
+
+/// The same names and choices are declared in several places.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+struct PlacesRequest {
+    target: Option<Target>,
+    other: Option<Target>,
+    format: Option<Format>,
+    part: Option<Part>,
+    parts: Option<Vec<Part>>,
+    aliased: Option<Aliased>,
+    by_name: Option<BTreeMap<String, Part>>,
+}
+
+fn at(path: &[&str], choice: &str) -> Value {
+    path.iter()
+        .rev()
+        .fold(json!(choice), |inner, name| json!({ *name: inner }))
+}
+
+/// Checks the guidance for an invalid value at each of several paths.
+async fn check_places(refine: Refinement, expected: &[(&[&str], &str)]) {
+    let cases = expected.iter().map(|(path, detail)| {
+        let text = if detail.is_empty() {
+            FALLBACK.to_owned()
+        } else {
+            guidance(detail)
+        };
+        (at(path, SENTINEL), text)
+    });
+    check_refined::<PlacesRequest>(refine, cases.collect()).await;
+}
+
 #[tokio::test]
-async fn a_choice_removed_from_one_enum_is_not_suggested_because_another_has_it() {
-    let refinements: [Refinement; 2] = [
+async fn a_choice_published_elsewhere_is_never_suggested_where_it_was_removed() {
+    // `Report` is removed from `target` only. `Page` goes too, so that the
+    // refinement removes something altogether.
+    check_places(
         |schema| schema["properties"]["target"] = json!({"enum": ["Note"]}),
-        // One list is visibly narrowed, and another by a keyword that is not read.
+        &[
+            (&["target"], "`target` must be one of: `Note`"),
+            // Still publish their full lists, which might be narrowed by a keyword
+            // that is not read.
+            (&["other"], "invalid value in `other`"),
+            (&["format"], "invalid value in `format`"),
+            (&["part", "target"], "invalid value in `part.target`"),
+        ],
+    )
+    .await;
+    check_places(
         |schema| {
             schema["properties"]["target"] = json!({"enum": ["Note"]});
-            schema["properties"]["format"]["not"] = json!({"const": "Report"});
+            schema["properties"]["format"] = json!({"enum": ["Text"]});
+            schema["properties"]["other"]["not"] = json!({"const": "Report"});
+        },
+        &[
+            (&["target"], "`target` must be one of: `Note`"),
+            (&["format"], "`format` must be one of: `Text`"),
+            (&["other"], "invalid value in `other`"),
+        ],
+    )
+    .await;
+    // `target` now publishes none of its choices, but another list does.
+    check_places(
+        |schema| {
+            schema["properties"]["target"] = json!({"enum": ["Absent"]});
+            schema["properties"]["format"] = json!({"enum": ["Report"]});
+        },
+        &[
+            (&["target"], "invalid value in `target`"),
+            (&["format"], "`format` must be one of: `Report`"),
+        ],
+    )
+    .await;
+    // Narrowed in place, the definition applies wherever it is used.
+    check_places(
+        |schema| schema["$defs"]["Target"]["enum"] = json!(["Note", "Page"]),
+        &[
+            (&["target"], "`target` must be one of: `Note`, `Page`"),
+            (
+                &["part", "target"],
+                "`part.target` must be one of: `Note`, `Page`",
+            ),
+            (
+                &["by_name", SENTINEL, "target"],
+                "a value in `by_name` must be one of: `Note`, `Page`",
+            ),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_name_published_elsewhere_is_never_given_where_it_is_not_published() {
+    let hidden = "`part.hidden` must be a non-negative integer";
+    // `hidden` is published for `part`, but only as an alias in `aliased`.
+    check_places(
+        |_| (),
+        &[
+            (&["part", "hidden"], hidden),
+            (
+                &["aliased", "hidden"],
+                "a value in `aliased` must be a non-negative integer",
+            ),
+        ],
+    )
+    .await;
+    let removals: [Refinement; 2] = [
+        |schema| {
+            schema["properties"]["by_name"] = json!({"additionalProperties": {"properties": {}}});
+        },
+        |schema| {
+            schema["properties"]["by_name"]["additionalProperties"] = json!({
+                "allOf": [{"$ref": "#/$defs/Part"}, {"properties": {"hidden": false}}],
+            });
         },
     ];
-    for refine in refinements {
-        check_refined::<OverlappingRequest>(
-            refine,
-            vec![
-                (
-                    json!({"target": SENTINEL}),
-                    guidance("invalid value in `target`"),
-                ),
-                (
-                    json!({"format": SENTINEL}),
-                    guidance("invalid value in `format`"),
-                ),
-            ],
-        )
-        .await;
+    for refine in removals {
+        check_places(refine, &[(&["part", "hidden"], hidden)]).await;
     }
-    // Without a refinement nothing is disabled, so both lists are given.
-    check::<OverlappingRequest>(vec![
-        (
-            json!({"target": SENTINEL}),
-            guidance("`target` must be one of: `Note`, `Report`, `Page`"),
-        ),
-        (
-            json!({"format": SENTINEL}),
-            guidance("`format` must be one of: `Report`, `Text`"),
-        ),
-    ])
+    check_places(
+        |schema| schema["properties"]["part"] = json!({"properties": {"target": true}}),
+        &[
+            (
+                &["part", "hidden"],
+                "a value in `part` must be a non-negative integer",
+            ),
+            (&["part", "target"], "invalid value in `part.target`"),
+        ],
+    )
+    .await;
+    check_places(
+        |schema| {
+            let removed = schema["properties"].as_object_mut().unwrap();
+            removed.remove("target").unwrap();
+        },
+        &[
+            (&["target"], ""),
+            (&["part", "target"], "invalid value in `part.target`"),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn choices_that_nothing_disabled_are_listed_in_every_place() {
+    let targets = "must be one of: `Note`, `Report`, `Page`";
+    check_places(
+        |_| (),
+        &[
+            (&["target"], &format!("`target` {targets}")),
+            (&["part", "target"], &format!("`part.target` {targets}")),
+            (
+                &["by_name", SENTINEL, "target"],
+                &format!("a value in `by_name` {targets}"),
+            ),
+            (&["format"], "`format` must be one of: `Report`, `Text`"),
+        ],
+    )
     .await;
 }

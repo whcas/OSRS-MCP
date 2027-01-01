@@ -231,16 +231,14 @@ where
     ))
 }
 
-/// One published list of string choices.
-type ChoiceList = BTreeSet<String>;
+/// What one configured instance publishes in discovery, by path into its arguments.
+struct PublishedInput(BTreeMap<String, Published>);
 
-/// The names and choices that one configured instance publishes in discovery.
-struct PublishedInput {
+/// What is published for the value at one path.
+struct Published {
     fields: BTreeSet<String>,
-    choices: BTreeSet<ChoiceList>,
-    /// The lists before refinement, if refinement changed the schema. One that is
-    /// still published may be narrowed by other keywords, which are not read.
-    unnarrowed: BTreeSet<ChoiceList>,
+    /// Empty if the value is not a choice, or if its choices are withheld.
+    choices: BTreeSet<String>,
 }
 
 /// Checks the shape of the root keywords that describe an object's fields.
