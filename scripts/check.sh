@@ -35,7 +35,7 @@ check_audit() {
         echo "cargo-deny is not installed; run: cargo install --locked --version 0.20.2 cargo-deny" >&2
         exit 1
     fi
-    run cargo deny --locked check advisories bans sources
+    run cargo deny --locked --workspace check advisories bans sources
 }
 
 usage() {

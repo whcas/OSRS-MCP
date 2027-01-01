@@ -148,7 +148,16 @@ Run all local checks with:
 scripts/check.sh
 ```
 
-This runs, in order, `cargo fmt --all --check`, `cargo clippy --locked --all-targets --all-features -- -D warnings`, `cargo build --locked --all-targets` and `cargo test --locked`. Each step can also run alone with `scripts/check.sh fmt`, `clippy` or `test`. CI calls the same script, so local and CI commands cannot drift apart.
+CI and local checks use the same script. It runs these commands across the workspace in order.
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
+cargo build --workspace --locked --all-targets
+cargo test --workspace --locked
+```
+
+Run individual steps with `scripts/check.sh fmt`, `scripts/check.sh clippy` or `scripts/check.sh test`. A plain `cargo test` at the repository root selects only the default package, `osrs-mcp`.
 
 The dependency audit runs separately because it needs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) and network access to the RustSec advisory database. Install the same version CI uses (set in `.github/workflows/ci.yml`):
 
@@ -157,7 +166,7 @@ cargo install --locked --version 0.20.2 cargo-deny
 scripts/check.sh audit
 ```
 
-It checks advisories, banned crates and crate sources, configured in [`deny.toml`](deny.toml). Licence checks are not enabled yet because the project licence has not been decided.
+It checks advisories, banned crates and crate sources for every workspace member, configured in [`deny.toml`](deny.toml). Licence checks are not enabled yet because the project licence has not been decided.
 
 ### Git hooks (optional)
 
