@@ -1,8 +1,11 @@
 //! The `diary_status` tool: achievement diary observations from the local
 //! Character Exporter file or the OSRS Data Sync `progress.json`.
 //!
-//! This module only adapts. Reading is [`LocalExportSource`](crate::runelite::LocalExportSource)
-//! or [`DataSyncSource`](crate::runelite::DataSyncSource) and parsing is
+//! [`DiaryStatusTool`] implements the shared [`McpTool`] contract and depends
+//! only on those two sources.
+//!
+//! This module only adapts. Reading is [`LocalExportSource`]
+//! or [`DataSyncSource`] and parsing is
 //! [`parse_diary_export`](crate::runelite::parse_diary_export) or
 //! [`parse_data_sync_diaries`](crate::runelite::parse_data_sync_diaries).
 //! Character Exporter reports three independent observations per tier: a
@@ -17,18 +20,14 @@
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
-use rmcp::{
-    handler::server::{tool::schema_for_output, wrapper::Parameters},
-    model::{CallToolResult, ErrorData},
-    schemars::JsonSchema,
-    tool, tool_router,
-};
+use mcp_tool_contract::{McpTool, ToolFailure, ToolMetadata};
+use rmcp::{model::ToolAnnotations, schemars::JsonSchema};
 use serde::{Deserialize, Serialize};
 
-use super::OsrsMcpServer;
 use super::containers::ContentsStatus;
 use super::export_output::{
-    DATA_SYNC_UPDATED_MEANING, ObservationTime, Page, bounded, bounded_name_to,
+    DATA_SYNC_UPDATED_MEANING, ExportFailure, ObservationTime, Page, bounded, bounded_name_to,
+    invalid_value, read_data_sync, read_export,
 };
 use crate::runelite::{
     DATA_SYNC_PROGRESS_FILE_NAME, DIARY_FILE_NAME, DataSyncDiaries, DataSyncDiaryWarning,
@@ -88,7 +87,7 @@ pub enum DiarySourceOutput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
-struct DiaryStatusInput {
+pub(super) struct DiaryStatusInput {
     /// Which file to read. Defaults to `osrs_data_sync` when this server has an
     /// OSRS Data Sync directory configured and to `character_exporter` otherwise.
     source: Option<DiarySourceOutput>,
@@ -271,12 +270,22 @@ pub struct DiaryStatus {
     pub warnings_truncated: bool,
 }
 
-#[tool_router(router = diaries_router, vis = "pub(super)")]
-impl OsrsMcpServer {
-    /// Reports achievement diary observations from a local export file.
-    #[tool(
-        name = "diary_status",
-        description = "Read achievement diary observations from a local export file configured \
+/// The `diary_status` endpoint.
+#[derive(Debug)]
+pub(super) struct DiaryStatusTool {
+    pub(super) export: LocalExportSource,
+    pub(super) data_sync: DataSyncSource,
+}
+
+impl McpTool for DiaryStatusTool {
+    type Request = DiaryStatusInput;
+    type Response = DiaryStatus;
+    type Failure = ExportFailure;
+
+    fn metadata(&self) -> ToolMetadata {
+        ToolMetadata::new(
+            "diary_status",
+            "Read achievement diary observations from a local export file configured \
                        for this server: OSRS Data Sync's progress.json (osrs_data_sync) or the \
                        RuneLite Character Exporter's diaries.json (character_exporter). The \
                        source argument picks one; by default OSRS Data Sync is used when it is \
@@ -302,26 +311,23 @@ impl OsrsMcpServer {
                        file_not_found. Does not check requirements or say which diaries are \
                        available. Failures report a status such as not_configured or \
                        file_not_found.",
-        annotations(
-            title = "Diary status",
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        ),
-        output_schema = schema_for_output::<DiaryStatus>()
-    )]
-    async fn diary_status(
-        &self,
-        Parameters(input): Parameters<DiaryStatusInput>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let query = input
-            .into_query()
-            .map_err(|message| ErrorData::invalid_params(message, None))?;
+            ToolAnnotations::with_title("Diary status")
+                .read_only(true)
+                .destructive(false)
+                .idempotent(true)
+                .open_world(false),
+        )
+    }
 
-        match query.source.unwrap_or_else(|| self.default_diary_source()) {
+    async fn execute(
+        &self,
+        input: Self::Request,
+    ) -> Result<Self::Response, ToolFailure<Self::Failure>> {
+        let query = input.into_query().map_err(invalid_value)?;
+        match query.source.unwrap_or_else(|| self.default_source()) {
             DiarySourceOutput::OsrsDataSync => {
-                self.read_data_sync(
+                read_data_sync(
+                    &self.data_sync,
                     DATA_SYNC_PROGRESS_FILE_NAME,
                     DataSyncSource::read_diaries,
                     |diaries, read_at| diary_status(&DiaryReport::from(diaries), &query, read_at),
@@ -329,7 +335,8 @@ impl OsrsMcpServer {
                 .await
             }
             DiarySourceOutput::CharacterExporter => {
-                self.read_export(
+                read_export(
+                    &self.export,
                     DIARY_FILE_NAME,
                     LocalExportSource::read_diaries,
                     |progress, read_at| diary_status(&DiaryReport::from(progress), &query, read_at),
@@ -340,11 +347,11 @@ impl OsrsMcpServer {
     }
 }
 
-impl OsrsMcpServer {
+impl DiaryStatusTool {
     /// OSRS Data Sync when it is configured, because its tier flags are the
     /// more reliable ones; the Character Exporter otherwise.
-    const fn default_diary_source(&self) -> DiarySourceOutput {
-        if self.data_sync_source.is_configured() {
+    const fn default_source(&self) -> DiarySourceOutput {
+        if self.data_sync.is_configured() {
             DiarySourceOutput::OsrsDataSync
         } else {
             DiarySourceOutput::CharacterExporter
@@ -625,7 +632,6 @@ fn data_sync_warning_output(
 mod tests {
     use super::super::export_output::{data_sync_failure_for, failure_for};
     use super::*;
-    use crate::mcp::ServerSources;
     use crate::runelite::{ExportReadError, parse_data_sync_diaries, parse_diary_export};
 
     fn ts(text: &str) -> Timestamp {
@@ -1048,20 +1054,17 @@ mod tests {
 
     #[test]
     fn data_sync_is_the_default_source_only_when_it_is_configured() {
-        let server = OsrsMcpServer::new(ServerSources::default()).unwrap();
+        let tool = |data_sync| DiaryStatusTool {
+            export: LocalExportSource::unconfigured(),
+            data_sync,
+        };
+
         assert_eq!(
-            server.default_diary_source(),
+            tool(DataSyncSource::unconfigured()).default_source(),
             DiarySourceOutput::CharacterExporter
         );
-
-        let server = OsrsMcpServer::new(ServerSources {
-            data_sync: DataSyncSource::new(std::path::PathBuf::from("unused")),
-            ..ServerSources::default()
-        })
-        .unwrap();
-
         assert_eq!(
-            server.default_diary_source(),
+            tool(DataSyncSource::new(std::path::PathBuf::from("unused"))).default_source(),
             DiarySourceOutput::OsrsDataSync
         );
     }

@@ -13,15 +13,29 @@ plan; ordinary work still targets `main`.
 depends on the public rmcp SDK and serialization types, not on application code,
 domain services or persistence. Its tests use the SDK client.
 
-Tool registration is mixed while the migration is in progress. Three tools are
+Tool registration is mixed while the migration is in progress. Ten tools are
 endpoint types that implement the contract and do not depend on the server:
-`calculate_profit` ([`src/mcp/profit.rs`](src/mcp/profit.rs)), `item_search`
-([`src/mcp/market.rs`](src/mcp/market.rs)) and `item_prices`
-([`src/mcp/prices.rs`](src/mcp/prices.rs)). The two market tools depend only on
-the shared [market source](src/mcp/market_data.rs). The
-[MCP server](src/mcp/mod.rs) constructs each endpoint, turns it into a route and
-rejects a duplicate name before insertion. All other tools still use rmcp macro
-routers on the server type. Data ownership is unchanged.
+
+- `calculate_profit` ([`src/mcp/profit.rs`](src/mcp/profit.rs)), which has no
+  dependencies.
+- `item_search` ([`src/mcp/market.rs`](src/mcp/market.rs)) and `item_prices`
+  ([`src/mcp/prices.rs`](src/mcp/prices.rs)), which depend only on the shared
+  [market source](src/mcp/market_data.rs).
+- The account tools, each holding only the local source it reads. The Character
+  Exporter source serves `character_summary`
+  ([`character.rs`](src/mcp/character.rs)), `bank_contents`,
+  `equipment_contents`, `inventory_contents`
+  ([`containers.rs`](src/mcp/containers.rs)) and `quest_status`
+  ([`quests.rs`](src/mcp/quests.rs)). The Data Sync source serves
+  `combat_achievements`
+  ([`combat_achievements.rs`](src/mcp/combat_achievements.rs)), and
+  `diary_status` ([`diaries.rs`](src/mcp/diaries.rs)) holds both. Reading off
+  the async threads and the typed read failures are shared in
+  [`export_output.rs`](src/mcp/export_output.rs).
+
+The [MCP server](src/mcp/mod.rs) constructs each endpoint, turns it into a route
+and rejects a duplicate name before insertion. All other tools still use rmcp
+macro routers on the server type. Data ownership is unchanged.
 
 `OsrsMcpServer::new` takes every local source as one
 [`ServerSources`](src/mcp/sources.rs) value, and nothing adds, removes or

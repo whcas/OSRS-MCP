@@ -17,7 +17,7 @@ Set one optional environment variable in the MCP client's server configuration:
 - An absolute path is recommended: a relative path is resolved against the server's working directory, which MCP clients do not guarantee.
 - The path is checked when a read happens, not at startup, so a wrong path never prevents the server from starting.
 
-`osrs-mcp serve` reads the variable at startup and passes it to the `character_summary` tool (below). In an MCP client configuration it goes in the server's `env`, for example `"env": { "OSRS_MCP_RUNELITE_EXPORT_DIR": "<your exporter folder>" }`.
+`osrs-mcp serve` reads the variable at startup and passes it to the account tools that read this folder (below). In an MCP client configuration it goes in the server's `env`, for example `"env": { "OSRS_MCP_RUNELITE_EXPORT_DIR": "<your exporter folder>" }`.
 
 ### OSRS Data Sync (optional)
 
@@ -62,6 +62,15 @@ Errors are typed (`ExportReadError`) and deliberately contain no path, file cont
 | `Parse` | Content is not an acceptable export (the source error is a `ParseFailure` for the dataset); `is_transient()` is true when the file ended unexpectedly |
 
 The plugin does not write atomically, so a read can catch a half-written file. That is reported as a transient `Parse` error and is **not retried** here; the caller decides whether to read again. No stale or invented value is ever returned.
+
+## Tool arguments
+
+`character_summary`, `equipment_contents`, `inventory_contents` and `combat_achievements` take no arguments, and anything sent is ignored.
+
+For `bank_contents`, `quest_status` and `diary_status`, every argument is optional and `null` means omitted. A refused call reads no file, and is refused in one of two ways.
+
+- **Arguments that cannot be decoded** are a tool error with the fixed text `failed to deserialize parameters`. It does not name the field or repeat any value. This covers an unknown field, a value of the wrong type (including a number written as a string), an unrecognised `state`, `source` or `tier`, and an integer field given a negative number, a number above 4,294,967,295 or one written with a decimal point or exponent. Before the move to the shared tool contract, the decoder's message was appended to the text.
+- **Values that decode but break a rule** below (a `limit` out of range, an empty or oversized `item_ids` list, an unusable `area`, `include_tasks` without `area`) are a JSON-RPC invalid-params error (`-32602`) with a fixed message.
 
 ## The `character_summary` tool
 

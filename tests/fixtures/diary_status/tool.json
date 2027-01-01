@@ -1,0 +1,547 @@
+{
+  "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "Diary status"
+  },
+  "description": "Read achievement diary observations from a local export file configured for this server: OSRS Data Sync's progress.json (osrs_data_sync) or the RuneLite Character Exporter's diaries.json (character_exporter). The source argument picks one; by default OSRS Data Sync is used when it is configured, and the response's source says which file was read. Reads the file on every call, with its timestamp and import warnings. Per area and tier it reports independent observations and never reconciles them: flagged_complete (the tier flag), and for the Character Exporter tasks_done (its count) and, when the file lists named tasks, tasks_listed and tasks_listed_complete. OSRS Data Sync has no count and no task names: tasks_done is null, and tasks_listed and tasks_listed_complete count its unnamed task flags, whose order is not verified against any task catalogue, so no individual task is identified. Its Karamja tier flags are derived from its task flags. None of these is authoritative completion, and warnings name the disagreements. Optionally filter by area (exact name, ignoring case) and tier; offset and limit (default 25, at most 64) page the matching areas in name order. Task names are returned only with include_tasks, which requires area, and only from the Character Exporter. counts covers every recorded area and ignores filters. A missing area, tier or task list is unrecorded, not incomplete. The timestamp is the last change (Character Exporter) or last write (OSRS Data Sync) of that file, not the time of reading, and the file is not consistent with any other export file. A missing file is reported as file_not_found. Does not check requirements or say which diaries are available. Failures report a status such as not_configured or file_not_found.",
+  "inputSchema": {
+    "$defs": {
+      "DiarySourceOutput": {
+        "description": "The local file a diary result was read from.",
+        "oneOf": [
+          {
+            "const": "character_exporter",
+            "description": "The `RuneLite` Character Exporter plugin's `diaries.json`.",
+            "type": "string"
+          },
+          {
+            "const": "osrs_data_sync",
+            "description": "The OSRS Data Sync plugin's `progress.json`.",
+            "type": "string"
+          }
+        ]
+      },
+      "DiaryTierOutput": {
+        "description": "A diary tier as recorded by the exporter.",
+        "oneOf": [
+          {
+            "const": "easy",
+            "description": "Easy diary.",
+            "type": "string"
+          },
+          {
+            "const": "medium",
+            "description": "Medium diary.",
+            "type": "string"
+          },
+          {
+            "const": "hard",
+            "description": "Hard diary.",
+            "type": "string"
+          },
+          {
+            "const": "elite",
+            "description": "Elite diary.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "area": {
+        "description": "Only this area, matched exactly but ignoring case. The counts in the\nresponse ignore this filter.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "include_tasks": {
+        "description": "Also return each tier's named tasks. Allowed only together with `area`,\nso a response cannot carry every task of every diary. Defaults to false.\nOSRS Data Sync has no task names, so its tasks stay null.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "limit": {
+        "description": "Most areas to return, 1 to 64. Defaults to 25.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "offset": {
+        "description": "Matching areas to skip, in name order. Defaults to 0.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "source": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/DiarySourceOutput"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Which file to read. Defaults to `osrs_data_sync` when this server has an\nOSRS Data Sync directory configured and to `character_exporter` otherwise."
+      },
+      "tier": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/DiaryTierOutput"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Only this tier within each area."
+      }
+    },
+    "type": "object"
+  },
+  "name": "diary_status",
+  "outputSchema": {
+    "$defs": {
+      "ContentsStatus": {
+        "description": "Success marker, so a client can tell results apart by `status` alone.",
+        "oneOf": [
+          {
+            "const": "ok",
+            "description": "The file was read and imported. Warnings may be present.",
+            "type": "string"
+          }
+        ]
+      },
+      "DiaryAreaOutput": {
+        "description": "One area and the tiers recorded for it.",
+        "properties": {
+          "name": {
+            "description": "Area name from the file, untrusted, cut to 64 characters.",
+            "type": "string"
+          },
+          "name_truncated": {
+            "description": "True if `name` was cut short and is therefore not the full name.",
+            "type": "boolean"
+          },
+          "tiers": {
+            "description": "Recorded tiers in difficulty order. A tier not listed is unrecorded.",
+            "items": {
+              "$ref": "#/$defs/DiaryTierOutputRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "name_truncated",
+          "tiers"
+        ],
+        "type": "object"
+      },
+      "DiaryCounts": {
+        "description": "Totals over the whole export, whatever the filters.",
+        "properties": {
+          "areas_recorded": {
+            "description": "Areas present in the export. An area absent from it is unrecorded.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tiers_flagged_complete": {
+            "description": "Tiers whose exporter completion flag is set. This counts a flag the\nexporter wrote; it is not a verdict that those diaries are complete.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tiers_recorded": {
+            "description": "Tiers present across all areas. A missing tier is unrecorded.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "areas_recorded",
+          "tiers_recorded",
+          "tiers_flagged_complete"
+        ],
+        "type": "object"
+      },
+      "DiarySourceOutput": {
+        "description": "The local file a diary result was read from.",
+        "oneOf": [
+          {
+            "const": "character_exporter",
+            "description": "The `RuneLite` Character Exporter plugin's `diaries.json`.",
+            "type": "string"
+          },
+          {
+            "const": "osrs_data_sync",
+            "description": "The OSRS Data Sync plugin's `progress.json`.",
+            "type": "string"
+          }
+        ]
+      },
+      "DiaryTaskOutput": {
+        "description": "One named task as listed by the exporter.",
+        "properties": {
+          "complete": {
+            "description": "The exporter's flag for this task.",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Task text from the file, untrusted, cut to 64 characters.",
+            "type": "string"
+          },
+          "name_truncated": {
+            "description": "True if `name` was cut short and is therefore not the full name.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "name_truncated",
+          "complete"
+        ],
+        "type": "object"
+      },
+      "DiaryTierOutput": {
+        "description": "A diary tier as recorded by the exporter.",
+        "oneOf": [
+          {
+            "const": "easy",
+            "description": "Easy diary.",
+            "type": "string"
+          },
+          {
+            "const": "medium",
+            "description": "Medium diary.",
+            "type": "string"
+          },
+          {
+            "const": "hard",
+            "description": "Hard diary.",
+            "type": "string"
+          },
+          {
+            "const": "elite",
+            "description": "Elite diary.",
+            "type": "string"
+          }
+        ]
+      },
+      "DiaryTierOutputRow": {
+        "description": "The exporter's observations for one tier, reported independently.",
+        "properties": {
+          "flagged_complete": {
+            "description": "The exporter's tier completion flag. An observation that can disagree\nwith `tasks_done` and with the listed tasks; not authoritative.",
+            "type": "boolean"
+          },
+          "tasks": {
+            "description": "The listed tasks, only with `include_tasks`; null otherwise.",
+            "items": {
+              "$ref": "#/$defs/DiaryTaskOutput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "tasks_done": {
+            "description": "The exporter's count of done tasks. An observation, not authoritative.\nNull for OSRS Data Sync, which has no such count.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tasks_listed": {
+            "description": "Number of tasks the file lists for this tier: named tasks for the\nCharacter Exporter, unnamed task flags for OSRS Data Sync. Null when the\nfile has no list for the tier (unrecorded, not zero).",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tasks_listed_complete": {
+            "description": "How many of the listed tasks carry a complete flag. Null when no list.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tier": {
+            "$ref": "#/$defs/DiaryTierOutput",
+            "description": "The tier."
+          }
+        },
+        "required": [
+          "tier",
+          "flagged_complete",
+          "tasks_done",
+          "tasks_listed",
+          "tasks_listed_complete",
+          "tasks"
+        ],
+        "type": "object"
+      },
+      "DiaryWarningOutput": {
+        "description": "A non-fatal finding. It never changes the observations listed.",
+        "oneOf": [
+          {
+            "description": "The tier's `tasks_done` count differs from the listed tasks flagged complete.",
+            "properties": {
+              "area": {
+                "description": "The area name, cut to 64 characters.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "task_count_mismatch",
+                "type": "string"
+              },
+              "tier": {
+                "$ref": "#/$defs/DiaryTierOutput",
+                "description": "The tier."
+              }
+            },
+            "required": [
+              "kind",
+              "area",
+              "tier"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The tier is flagged complete but a listed task is not.",
+            "properties": {
+              "area": {
+                "description": "The area name, cut to 64 characters.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "complete_with_incomplete_task",
+                "type": "string"
+              },
+              "tier": {
+                "$ref": "#/$defs/DiaryTierOutput",
+                "description": "The tier."
+              }
+            },
+            "required": [
+              "kind",
+              "area",
+              "tier"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "OSRS Data Sync only: the tier is flagged incomplete but every task flag\nis set.",
+            "properties": {
+              "area": {
+                "description": "The area name, cut to 64 characters.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "incomplete_with_all_tasks_done",
+                "type": "string"
+              },
+              "tier": {
+                "$ref": "#/$defs/DiaryTierOutput",
+                "description": "The tier."
+              }
+            },
+            "required": [
+              "kind",
+              "area",
+              "tier"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The area has a tier name this server does not recognise; it is omitted.",
+            "properties": {
+              "area": {
+                "description": "The area name, cut to 64 characters.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "unknown_tier",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "area"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The file's own summary contradicts its observations.",
+            "properties": {
+              "kind": {
+                "const": "summary_mismatch",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ExportedAtOutput": {
+        "description": "The exporter's timestamp, as written and normalised.",
+        "properties": {
+          "text": {
+            "description": "The value in the file, verbatim.",
+            "type": "string"
+          },
+          "utc": {
+            "description": "The same instant in UTC, RFC 3339.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "utc"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "areas": {
+        "description": "The requested page of matching areas, in name order.",
+        "items": {
+          "$ref": "#/$defs/DiaryAreaOutput"
+        },
+        "type": "array"
+      },
+      "counts": {
+        "$ref": "#/$defs/DiaryCounts",
+        "description": "Totals over every recorded area, ignoring all filters and paging."
+      },
+      "exported_at": {
+        "$ref": "#/$defs/ExportedAtOutput",
+        "description": "When the exporter last changed the data."
+      },
+      "exported_at_in_future": {
+        "description": "True if `exported_at` is later than `read_at`, for example because of\nclock differences. The age is then unknown rather than zero.",
+        "type": "boolean"
+      },
+      "exported_at_meaning": {
+        "description": "What `exported_at` does and does not mean.",
+        "type": "string"
+      },
+      "limit": {
+        "description": "The page size applied.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "matched": {
+        "description": "Areas matching the `area` and `tier` filters, counted before paging.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "offset": {
+        "description": "Matching areas skipped before this page.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "plugin_version": {
+        "description": "The exporter plugin version, null if the file has none.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "plugin_version_suppressed": {
+        "description": "True if the file has a `plugin_version` that is not shown because it\ndoes not look like a version number.",
+        "type": "boolean"
+      },
+      "read_at": {
+        "description": "When this server read the file (its own clock, UTC, RFC 3339).",
+        "type": "string"
+      },
+      "seconds_since_last_change": {
+        "description": "Whole seconds from `exported_at` to `read_at`. Elapsed time since the\nlast change, not staleness: an unchanged export is not rewritten. Null\nwhen `exported_at` is later than `read_at`.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "source": {
+        "$ref": "#/$defs/DiarySourceOutput",
+        "description": "The file the observations were read from."
+      },
+      "status": {
+        "$ref": "#/$defs/ContentsStatus",
+        "description": "Always `ok`."
+      },
+      "truncated": {
+        "description": "True if matching areas after this page exist.",
+        "type": "boolean"
+      },
+      "warning_count": {
+        "description": "How many warnings the import produced.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "warnings": {
+        "description": "Non-fatal findings, at most 64.",
+        "items": {
+          "$ref": "#/$defs/DiaryWarningOutput"
+        },
+        "type": "array"
+      },
+      "warnings_truncated": {
+        "description": "True if `warnings` omits some warnings.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "status",
+      "source",
+      "exported_at",
+      "exported_at_meaning",
+      "read_at",
+      "seconds_since_last_change",
+      "exported_at_in_future",
+      "plugin_version",
+      "plugin_version_suppressed",
+      "counts",
+      "areas",
+      "matched",
+      "offset",
+      "limit",
+      "truncated",
+      "warnings",
+      "warning_count",
+      "warnings_truncated"
+    ],
+    "type": "object"
+  }
+}

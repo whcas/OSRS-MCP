@@ -1,0 +1,308 @@
+{
+  "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "Inventory contents"
+  },
+  "description": "Read the player's inventory from the local RuneLite Character Exporter file configured for this server: item ids, quantities and optional display names per slot, with the exporter timestamp and import warnings. Reads the file on every call. An observed empty inventory file is a valid result with no rows; a missing file is reported as file_not_found. Always returns every row or fails: a file listing more than 28 rows, the size of the game's inventory, is reported as invalid_export, never as a partial list. The exporter throttles inventory writes and does not reschedule a dropped one, so the file can be one change behind, and the timestamp is the last change to the file, not the time of reading. It does not show the current inventory and is not consistent with any other export file. Does not price items or total their value. Failures report a status such as not_configured or file_not_found.",
+  "inputSchema": {
+    "properties": {},
+    "type": "object"
+  },
+  "name": "inventory_contents",
+  "outputSchema": {
+    "$defs": {
+      "ContainerOutput": {
+        "description": "Which container the rows describe.",
+        "oneOf": [
+          {
+            "const": "bank",
+            "description": "Bank holdings as last observed by the exporter.",
+            "type": "string"
+          },
+          {
+            "const": "inventory",
+            "description": "The player's inventory.",
+            "type": "string"
+          },
+          {
+            "const": "equipment",
+            "description": "The player's equipped items.",
+            "type": "string"
+          }
+        ]
+      },
+      "ContainerRowOutput": {
+        "description": "One non-empty slot.",
+        "properties": {
+          "item_id": {
+            "description": "Canonical item identifier. Different slots can hold the same item.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "Display name from the file, if it has one. Untrusted text: identify the\nitem by `item_id`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name_truncated": {
+            "description": "True if `name` was cut short and is therefore not the full name.",
+            "type": "boolean"
+          },
+          "quantity": {
+            "description": "Number of items in this slot, as exported.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "slot": {
+            "description": "Zero-based index in the exported container.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "slot",
+          "item_id",
+          "quantity",
+          "name",
+          "name_truncated"
+        ],
+        "type": "object"
+      },
+      "ContainerWarningOutput": {
+        "description": "A non-fatal finding from the import.",
+        "oneOf": [
+          {
+            "description": "The file's own `item_count` differs from the number of rows it lists.\nRows are reported as listed.",
+            "properties": {
+              "kind": {
+                "const": "item_count_mismatch",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A row uses an equipment slot outside the documented range.",
+            "properties": {
+              "kind": {
+                "const": "unknown_equipment_slot",
+                "type": "string"
+              },
+              "row": {
+                "description": "The row's 1-based position in the file.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "row"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ContentsStatus": {
+        "description": "Success marker, so a client can tell results apart by `status` alone.",
+        "oneOf": [
+          {
+            "const": "ok",
+            "description": "The file was read and imported. Warnings may be present.",
+            "type": "string"
+          }
+        ]
+      },
+      "ExportedAtOutput": {
+        "description": "The exporter's timestamp, as written and normalised.",
+        "properties": {
+          "text": {
+            "description": "The value in the file, verbatim.",
+            "type": "string"
+          },
+          "utc": {
+            "description": "The same instant in UTC, RFC 3339.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "utc"
+        ],
+        "type": "object"
+      },
+      "ItemFilterOutput": {
+        "description": "The outcome of an `item_ids` filter, computed over the whole snapshot.",
+        "properties": {
+          "requested_item_ids": {
+            "description": "The requested item IDs, without repeats, in request order.",
+            "items": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "unmatched_item_ids": {
+            "description": "Requested IDs with no row anywhere in the snapshot. An ID that matches\na row on another page is not listed here.",
+            "items": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "requested_item_ids",
+          "unmatched_item_ids"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "container": {
+        "$ref": "#/$defs/ContainerOutput",
+        "description": "Which container the rows describe."
+      },
+      "exported_at": {
+        "$ref": "#/$defs/ExportedAtOutput",
+        "description": "When the exporter last changed the data."
+      },
+      "exported_at_in_future": {
+        "description": "True if `exported_at` is later than `read_at`, for example because of\nclock differences. The age is then unknown rather than zero.",
+        "type": "boolean"
+      },
+      "exported_at_meaning": {
+        "description": "What `exported_at` does and does not mean.",
+        "type": "string"
+      },
+      "item_filter": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ItemFilterOutput"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Present with an `item_ids` filter, otherwise null."
+      },
+      "limit": {
+        "description": "The page size applied.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "offset": {
+        "description": "Rows skipped before this page.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "plugin_version": {
+        "description": "The exporter plugin version, null if the file has none.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "plugin_version_suppressed": {
+        "description": "True if the file has a `plugin_version` that is not shown because it\ndoes not look like a version number.",
+        "type": "boolean"
+      },
+      "read_at": {
+        "description": "When this server read the file (its own clock, UTC, RFC 3339).",
+        "type": "string"
+      },
+      "rows": {
+        "description": "The requested page of matching rows, in the order the file lists them.\nRepeated item IDs are separate rows and are not merged.",
+        "items": {
+          "$ref": "#/$defs/ContainerRowOutput"
+        },
+        "type": "array"
+      },
+      "seconds_since_last_change": {
+        "description": "Whole seconds from `exported_at` to `read_at`. Elapsed time since the\nlast change, not staleness: an unchanged export is not rewritten. Null\nwhen `exported_at` is later than `read_at`.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "snapshot_rows": {
+        "description": "Rows in the whole file, whatever the filter.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "status": {
+        "$ref": "#/$defs/ContentsStatus",
+        "description": "Always `ok`."
+      },
+      "total_rows": {
+        "description": "Rows the page is taken from: every row in the file, or with an\n`item_ids` filter every row holding a requested ID, counted before\npaging. An empty container reports 0 with status `ok`.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "truncated": {
+        "description": "True if rows after this page exist (`offset + rows.len() < total_rows`).",
+        "type": "boolean"
+      },
+      "warning_count": {
+        "description": "How many warnings the import produced.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "warnings": {
+        "description": "Non-fatal findings, at most 64.",
+        "items": {
+          "$ref": "#/$defs/ContainerWarningOutput"
+        },
+        "type": "array"
+      },
+      "warnings_truncated": {
+        "description": "True if `warnings` omits some warnings.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "status",
+      "container",
+      "exported_at",
+      "exported_at_meaning",
+      "read_at",
+      "seconds_since_last_change",
+      "exported_at_in_future",
+      "plugin_version",
+      "plugin_version_suppressed",
+      "rows",
+      "total_rows",
+      "snapshot_rows",
+      "item_filter",
+      "offset",
+      "limit",
+      "truncated",
+      "warnings",
+      "warning_count",
+      "warnings_truncated"
+    ],
+    "type": "object"
+  }
+}

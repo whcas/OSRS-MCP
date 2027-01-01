@@ -1,7 +1,10 @@
 //! The `combat_achievements` tool: combat achievement progress from OSRS Data
 //! Sync's `progress.json`.
 //!
-//! This module only adapts. Reading is [`DataSyncSource`](crate::runelite::DataSyncSource),
+//! [`CombatAchievementsTool`] implements the shared [`McpTool`] contract and
+//! depends only on the Data Sync source.
+//!
+//! This module only adapts. Reading is [`DataSyncSource`],
 //! parsing is [`parse_data_sync_combat_achievements`](crate::runelite::parse_data_sync_combat_achievements)
 //! and resolving IDs to tiers and points is [`crate::combat_achievements`].
 //! The Character Exporter is deliberately not a source: it looks completions
@@ -11,17 +14,18 @@
 //! does not list are returned, and points computed without them say so.
 
 use jiff::Timestamp;
+use mcp_tool_contract::{McpTool, NoArgs, RegistrationError, ToolFailure, ToolMetadata};
 use rmcp::{
-    handler::server::tool::schema_for_output,
-    model::{CallToolResult, ErrorData},
+    model::{JsonObject, ToolAnnotations},
     schemars::JsonSchema,
-    tool, tool_router,
 };
 use serde::Serialize;
 
-use super::OsrsMcpServer;
 use super::containers::ContentsStatus;
-use super::export_output::{DATA_SYNC_UPDATED_MEANING, ObservationTime, bounded};
+use super::export_output::{
+    DATA_SYNC_UPDATED_MEANING, ExportFailure, ObservationTime, bounded, omit_schema_dialect,
+    read_data_sync,
+};
 use crate::combat_achievements::{Catalogue, CombatAssessment, CombatTier, TierAssessment};
 use crate::runelite::{DATA_SYNC_PROGRESS_FILE_NAME, DataSyncCombatAchievements, DataSyncSource};
 
@@ -136,12 +140,21 @@ pub struct CombatAchievementStatus {
     pub catalogue: CombatCatalogueOutput,
 }
 
-#[tool_router(router = combat_achievements_router, vis = "pub(super)")]
-impl OsrsMcpServer {
-    /// Reports combat achievement progress from the local OSRS Data Sync file.
-    #[tool(
-        name = "combat_achievements",
-        description = "Read combat achievement progress from the local OSRS Data Sync \
+/// The `combat_achievements` endpoint.
+#[derive(Debug)]
+pub(super) struct CombatAchievementsTool {
+    pub(super) data_sync: DataSyncSource,
+}
+
+impl McpTool for CombatAchievementsTool {
+    type Request = NoArgs;
+    type Response = CombatAchievementStatus;
+    type Failure = ExportFailure;
+
+    fn metadata(&self) -> ToolMetadata {
+        ToolMetadata::new(
+            "combat_achievements",
+            "Read combat achievement progress from the local OSRS Data Sync \
                        progress.json configured for this server (OSRS_MCP_DATA_SYNC_DIR), with \
                        its timestamp. The file lists the game task IDs of completed tasks; each \
                        is resolved to a tier by a built-in task catalogue (not by position in \
@@ -158,17 +171,25 @@ impl OsrsMcpServer {
                        other export file. Does not name tasks or check requirements. The \
                        Character Exporter is not used. Failures report a status such as \
                        not_configured or file_not_found.",
-        annotations(
-            title = "Combat achievements",
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        ),
-        output_schema = schema_for_output::<CombatAchievementStatus>()
-    )]
-    async fn combat_achievements(&self) -> Result<CallToolResult, ErrorData> {
-        self.read_data_sync(
+            ToolAnnotations::with_title("Combat achievements")
+                .read_only(true)
+                .destructive(false)
+                .idempotent(true)
+                .open_world(false),
+        )
+    }
+
+    fn refine_input_schema(&self, schema: &mut JsonObject) -> Result<(), RegistrationError> {
+        omit_schema_dialect(schema);
+        Ok(())
+    }
+
+    async fn execute(
+        &self,
+        _: Self::Request,
+    ) -> Result<Self::Response, ToolFailure<Self::Failure>> {
+        read_data_sync(
+            &self.data_sync,
             DATA_SYNC_PROGRESS_FILE_NAME,
             DataSyncSource::read_combat_achievements,
             |progress, read_at| combat_status(progress, &Catalogue::embedded(), read_at),

@@ -1,16 +1,16 @@
 //! Output types and helpers shared by the account tools that read local
-//! Character Exporter files: the exporter timestamp, the fixed failure
-//! statuses and the bounding rules. Nothing here knows about a dataset.
+//! Character Exporter and OSRS Data Sync files: reading a file off the async
+//! threads, the exporter timestamp, the fixed failure statuses and the bounding
+//! rules. Nothing here knows about a dataset.
 
 use jiff::Timestamp;
+use mcp_tool_contract::ToolFailure;
 use rmcp::{
-    model::{CallToolResult, ContentBlock, ErrorData},
+    model::{ErrorData, JsonObject},
     schemars::JsonSchema,
-    serde_json,
 };
 use serde::Serialize;
 
-use super::OsrsMcpServer;
 use crate::runelite::{DataSyncSource, ExportReadError, ExportedAt, LocalExportSource};
 
 /// Longest display name returned, in characters. Names come from the export
@@ -133,7 +133,8 @@ pub enum UnreadableReason {
     IoError,
 }
 
-/// A failed account-tool call, sent as the text of an error result.
+/// A failed account-tool call, sent as the text of an error result with no
+/// structured content, so it need not match the success output schema.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct ExportFailure {
@@ -154,107 +155,103 @@ pub struct ExportFailure {
     pub detail: Option<String>,
 }
 
-impl OsrsMcpServer {
-    /// Reads one export file and builds the tool result from it.
-    ///
-    /// `read` runs on a blocking thread, since it is file I/O. `build` then
-    /// receives the parsed export and the time of reading: a single clock
-    /// sample taken after the read serves both `read_at` and the age. A read
-    /// failure becomes the fixed failure for `file`.
-    pub(super) async fn read_export<T, O>(
-        &self,
-        file: &'static str,
-        read: impl FnOnce(&LocalExportSource) -> Result<T, ExportReadError> + Send + 'static,
-        build: impl FnOnce(&T, Timestamp) -> O + Send,
-    ) -> Result<CallToolResult, ErrorData>
-    where
-        T: Send + 'static,
-        O: Serialize,
-    {
-        self.read_export_checked(file, read, |export, read_at| Ok(build(export, read_at)))
-            .await
-    }
-
-    /// As [`read_export`](Self::read_export), for a tool that can also refuse
-    /// a successfully read export, for example a snapshot over the tool's row
-    /// bound. This is the one place an export is read; `read_export` only
-    /// wraps it.
-    pub(super) async fn read_export_checked<T, O>(
-        &self,
-        file: &'static str,
-        read: impl FnOnce(&LocalExportSource) -> Result<T, ExportReadError> + Send + 'static,
-        build: impl FnOnce(&T, Timestamp) -> Result<O, ExportFailure> + Send,
-    ) -> Result<CallToolResult, ErrorData>
-    where
-        T: Send + 'static,
-        O: Serialize,
-    {
-        let source = self.export_source.clone();
-        read_blocking(source, read, |error| failure_for(error, file), build).await
-    }
-
-    /// As [`read_export`](Self::read_export), for the OSRS Data Sync file
-    /// `file` read from the configured Data Sync directory.
-    pub(super) async fn read_data_sync<T, O>(
-        &self,
-        file: &'static str,
-        read: impl FnOnce(&DataSyncSource) -> Result<T, ExportReadError> + Send + 'static,
-        build: impl FnOnce(&T, Timestamp) -> O + Send,
-    ) -> Result<CallToolResult, ErrorData>
-    where
-        T: Send + 'static,
-        O: Serialize,
-    {
-        let source = self.data_sync_source.clone();
-        read_blocking(
-            source,
-            read,
-            |error| data_sync_failure_for(error, file),
-            |export, read_at| Ok(build(export, read_at)),
-        )
-        .await
-    }
+/// Reads one Character Exporter file and builds a response from it.
+///
+/// `read` runs on a blocking thread, since it is file I/O. `build` then
+/// receives the parsed export and the time of reading: a single clock sample
+/// taken after the read serves both `read_at` and the age. A read failure
+/// becomes the typed failure for `file`.
+pub(super) async fn read_export<T, O>(
+    source: &LocalExportSource,
+    file: &'static str,
+    read: impl FnOnce(&LocalExportSource) -> Result<T, ExportReadError> + Send + 'static,
+    build: impl FnOnce(&T, Timestamp) -> O + Send,
+) -> Result<O, ToolFailure<ExportFailure>>
+where
+    T: Send + 'static,
+{
+    read_export_checked(source, file, read, |export, read_at| {
+        Ok(build(export, read_at))
+    })
+    .await
 }
 
-/// Runs `read` on a blocking thread, since it is file I/O, then builds the
-/// tool result from the parsed export and the time of reading. A single clock
-/// sample taken after the read serves both `read_at` and the age. A read
-/// failure becomes the failure `failure` gives for it.
+/// As [`read_export`], for a tool that can also refuse a successfully read
+/// export, for example a snapshot over the tool's row bound.
+pub(super) async fn read_export_checked<T, O>(
+    source: &LocalExportSource,
+    file: &'static str,
+    read: impl FnOnce(&LocalExportSource) -> Result<T, ExportReadError> + Send + 'static,
+    build: impl FnOnce(&T, Timestamp) -> Result<O, ExportFailure> + Send,
+) -> Result<O, ToolFailure<ExportFailure>>
+where
+    T: Send + 'static,
+{
+    read_blocking(
+        source.clone(),
+        read,
+        |error| failure_for(error, file),
+        build,
+    )
+    .await
+}
+
+/// As [`read_export`], for the OSRS Data Sync file `file` read from the
+/// configured Data Sync directory.
+pub(super) async fn read_data_sync<T, O>(
+    source: &DataSyncSource,
+    file: &'static str,
+    read: impl FnOnce(&DataSyncSource) -> Result<T, ExportReadError> + Send + 'static,
+    build: impl FnOnce(&T, Timestamp) -> O + Send,
+) -> Result<O, ToolFailure<ExportFailure>>
+where
+    T: Send + 'static,
+{
+    read_blocking(
+        source.clone(),
+        read,
+        |error| data_sync_failure_for(error, file),
+        |export, read_at| Ok(build(export, read_at)),
+    )
+    .await
+}
+
+/// The one place an export is read: runs `read` off the async threads, samples
+/// the clock once, then builds the response. A read failure becomes the
+/// failure `failure` gives for it; a failed read task is an internal error.
 async fn read_blocking<S, T, O>(
     source: S,
     read: impl FnOnce(&S) -> Result<T, ExportReadError> + Send + 'static,
-    failure: impl FnOnce(&ExportReadError) -> ExportFailure,
+    failure: impl FnOnce(&ExportReadError) -> ExportFailure + Send,
     build: impl FnOnce(&T, Timestamp) -> Result<O, ExportFailure> + Send,
-) -> Result<CallToolResult, ErrorData>
+) -> Result<O, ToolFailure<ExportFailure>>
 where
     S: Send + 'static,
     T: Send + 'static,
-    O: Serialize,
 {
     let read = tokio::task::spawn_blocking(move || read(&source))
         .await
-        .map_err(|_| ErrorData::internal_error("the export read task failed", None))?;
-    let outcome = read
-        .map_err(|error| failure(&error))
-        .and_then(|export| build(&export, Timestamp::now()));
-    into_result(outcome)
+        .map_err(|_| {
+            ToolFailure::Protocol(ErrorData::internal_error(
+                "the export read task failed",
+                None,
+            ))
+        })?;
+    read.map_err(|error| failure(&error))
+        .and_then(|export| build(&export, Timestamp::now()))
+        .map_err(ToolFailure::Payload)
 }
 
-/// Serialises the outcome. A failure is an error result whose text is the
-/// failure as JSON, with no structured content, so it need not match the
-/// success output schema.
-pub(super) fn into_result<T: Serialize>(
-    outcome: Result<T, ExportFailure>,
-) -> Result<CallToolResult, ErrorData> {
-    let internal = |_| ErrorData::internal_error("the result could not be serialised", None);
-    match outcome {
-        Ok(summary) => serde_json::to_value(summary)
-            .map(CallToolResult::structured)
-            .map_err(internal),
-        Err(failure) => serde_json::to_string(&failure)
-            .map(|text| CallToolResult::error(vec![ContentBlock::text(text)]))
-            .map_err(internal),
-    }
+/// An argument that decodes but breaks a rule: a protocol error, not a tool
+/// result.
+pub(super) fn invalid_value(message: String) -> ToolFailure<ExportFailure> {
+    ToolFailure::Protocol(ErrorData::invalid_params(message, None))
+}
+
+/// Removes the `$schema` key that [`NoArgs`](mcp_tool_contract::NoArgs) adds:
+/// the argumentless account tools publish their input schema without one.
+pub(super) fn omit_schema_dialect(schema: &mut JsonObject) {
+    schema.remove("$schema");
 }
 
 /// A validated window onto a list of results: how many to skip, then how many
@@ -452,7 +449,45 @@ pub(super) fn oversized_snapshot(file: &str, max_rows: usize) -> ExportFailure {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
+    use rmcp::model::ErrorCode;
+
     use super::*;
+
+    #[tokio::test]
+    async fn the_read_runs_off_the_thread_that_serves_the_call() {
+        let caller = thread::current().id();
+
+        let reader = read_export(
+            &LocalExportSource::unconfigured(),
+            "file.json",
+            |_| Ok(thread::current().id()),
+            |reader, _| *reader,
+        )
+        .await
+        .unwrap();
+
+        assert_ne!(reader, caller);
+    }
+
+    #[tokio::test]
+    async fn a_read_task_that_fails_is_an_internal_error() {
+        let outcome = read_export(
+            &LocalExportSource::unconfigured(),
+            "file.json",
+            |_| -> Result<(), ExportReadError> { panic!("the read task fails") },
+            |(), _| (),
+        )
+        .await;
+
+        let Err(ToolFailure::Protocol(error)) = outcome else {
+            panic!("expected a protocol error, got {outcome:?}");
+        };
+        assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
+        assert_eq!(error.message, "the export read task failed");
+        assert_eq!(error.data, None);
+    }
 
     #[test]
     fn page_arguments_default_and_are_bounded_with_a_fixed_message() {

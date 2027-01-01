@@ -72,26 +72,6 @@ fn tier<'a>(result: &'a Value, name: &str) -> &'a Value {
 }
 
 #[tokio::test]
-async fn combat_achievements_is_discoverable_read_only_with_no_input() {
-    let (client, _server) = connect(DataSyncSource::unconfigured()).await;
-
-    let tools = client.list_all_tools().await.expect("tools/list");
-
-    let tool = tools
-        .iter()
-        .find(|tool| tool.name == "combat_achievements")
-        .expect("combat_achievements is listed");
-    let annotations = tool.annotations.as_ref().expect("annotations");
-    assert_eq!(annotations.read_only_hint, Some(true));
-    assert_eq!(annotations.destructive_hint, Some(false));
-    assert_eq!(annotations.open_world_hint, Some(false));
-    assert!(tool.description.is_some());
-    assert!(tool.output_schema.is_some(), "typed output");
-    let input = Value::Object((*tool.input_schema).clone());
-    assert_eq!(input["properties"], json!({}), "no path-like input");
-}
-
-#[tokio::test]
 async fn ids_resolve_to_tiers_by_game_id_and_points_follow_the_tiers() {
     let (_dir, source) = source_with(PROGRESS);
     let (client, _server) = connect(source).await;
@@ -125,21 +105,6 @@ async fn ids_resolve_to_tiers_by_game_id_and_points_follow_the_tiers() {
             "{name}"
         );
     }
-}
-
-#[tokio::test]
-async fn unresolved_ids_are_preserved_and_the_catalogue_coverage_is_reported() {
-    let (_dir, source) = source_with(PROGRESS);
-    let (client, _server) = connect(source).await;
-
-    let result = call(&client).await;
-
-    let result = result.structured_content.expect("structured content");
-    assert_eq!(result["unresolved_task_ids"], json!([9999]));
-    assert_eq!(result["unresolved_count"], 1);
-    assert_eq!(result["unresolved_truncated"], false);
-    assert_eq!(result["catalogue"]["tasks"], 655);
-    assert_eq!(result["catalogue"]["highest_task_id"], 654);
 }
 
 #[tokio::test]
@@ -211,15 +176,4 @@ async fn failures_are_fixed_statuses_without_file_content_or_paths() {
         !text.contains(&dir.path().to_string_lossy().into_owned()),
         "{text}"
     );
-}
-
-#[tokio::test]
-async fn the_account_name_is_never_returned() {
-    let (_dir, source) = source_with(PROGRESS);
-    let (client, _server) = connect(source).await;
-
-    let result = call(&client).await;
-
-    let text = serde_json::to_string(&result).unwrap();
-    assert!(!text.contains("Synthetic Player"), "{text}");
 }

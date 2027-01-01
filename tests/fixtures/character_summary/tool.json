@@ -1,0 +1,238 @@
+{
+  "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "Character summary"
+  },
+  "description": "Read the player's skill levels and experience from the local RuneLite Character Exporter file configured for this server, with the exporter timestamp and any import warnings. Reads the file on every call. The timestamp is the last change to the data, not the time of reading or proof that the player is online. Reports skills only: it does not identify the account or its game mode, and returns no raw file content. Failures report a status such as not_configured or file_not_found.",
+  "inputSchema": {
+    "properties": {},
+    "type": "object"
+  },
+  "name": "character_summary",
+  "outputSchema": {
+    "$defs": {
+      "ExportedAtOutput": {
+        "description": "The exporter's timestamp, as written and normalised.",
+        "properties": {
+          "text": {
+            "description": "The value in the file, verbatim.",
+            "type": "string"
+          },
+          "utc": {
+            "description": "The same instant in UTC, RFC 3339.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "utc"
+        ],
+        "type": "object"
+      },
+      "SkillOutput": {
+        "description": "One skill.",
+        "properties": {
+          "experience": {
+            "description": "Total experience points, 0 to 200,000,000.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "The `RuneLite` skill name. For a skill this server does not recognise\nit is the name from the file, cut to 32 characters if longer (see\n`name_truncated`).",
+            "type": "string"
+          },
+          "name_truncated": {
+            "description": "True if `name` was cut short and is therefore not the skill's full name.",
+            "type": "boolean"
+          },
+          "real_level": {
+            "description": "Real (unboosted) level, 1 to 99.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "recognised": {
+            "description": "False for a skill name this server does not recognise.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "name_truncated",
+          "recognised",
+          "real_level",
+          "experience"
+        ],
+        "type": "object"
+      },
+      "SummaryStatus": {
+        "description": "Success marker, so a client can tell results apart by `status` alone.",
+        "oneOf": [
+          {
+            "const": "ok",
+            "description": "The export was read and imported. Warnings may be present.",
+            "type": "string"
+          }
+        ]
+      },
+      "WarningOutput": {
+        "description": "A non-fatal finding from the import.",
+        "oneOf": [
+          {
+            "description": "The recorded level differs from the level the experience implies.",
+            "properties": {
+              "implied_level": {
+                "description": "The level implied by the experience table.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "level_experience_mismatch",
+                "type": "string"
+              },
+              "recorded_level": {
+                "description": "The level in the export.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "skill": {
+                "description": "The skill concerned (always a recognised skill).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "skill",
+              "recorded_level",
+              "implied_level"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A skill name this server does not recognise; it is listed in `skills`.",
+            "properties": {
+              "kind": {
+                "const": "unknown_skill",
+                "type": "string"
+              },
+              "position": {
+                "description": "Its 1-based position among the exported skills.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "position"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "exported_at": {
+        "$ref": "#/$defs/ExportedAtOutput",
+        "description": "When the exporter last changed the data."
+      },
+      "exported_at_in_future": {
+        "description": "True if `exported_at` is later than `read_at`, for example because of\nclock differences. The age is then unknown rather than zero.",
+        "type": "boolean"
+      },
+      "exported_at_meaning": {
+        "description": "What `exported_at` does and does not mean.",
+        "type": "string"
+      },
+      "plugin_version": {
+        "description": "The exporter plugin version, null if the file has none.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "plugin_version_suppressed": {
+        "description": "True if the file has a `plugin_version` that is not shown because it\ndoes not look like a version number.",
+        "type": "boolean"
+      },
+      "read_at": {
+        "description": "When this server read the file (its own clock, UTC, RFC 3339).",
+        "type": "string"
+      },
+      "seconds_since_last_change": {
+        "description": "Whole seconds from `exported_at` to `read_at`. Elapsed time since the\nlast change, not staleness: an unchanged export is not rewritten. Null\nwhen `exported_at` is later than `read_at` (see `exported_at_in_future`).",
+        "format": "uint64",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "skill_count": {
+        "description": "How many skills the export contains. Greater than `skills.len()` only\nif `skills_truncated`.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "skills": {
+        "description": "Skills in the order the file lists them, at most 64.",
+        "items": {
+          "$ref": "#/$defs/SkillOutput"
+        },
+        "type": "array"
+      },
+      "skills_truncated": {
+        "description": "True if `skills` omits some skills.",
+        "type": "boolean"
+      },
+      "status": {
+        "$ref": "#/$defs/SummaryStatus",
+        "description": "Always `ok`."
+      },
+      "warning_count": {
+        "description": "How many warnings the import produced.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "warnings": {
+        "description": "Non-fatal findings, at most 64.",
+        "items": {
+          "$ref": "#/$defs/WarningOutput"
+        },
+        "type": "array"
+      },
+      "warnings_truncated": {
+        "description": "True if `warnings` omits some warnings.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "status",
+      "exported_at",
+      "exported_at_meaning",
+      "read_at",
+      "seconds_since_last_change",
+      "exported_at_in_future",
+      "plugin_version",
+      "plugin_version_suppressed",
+      "skills",
+      "skill_count",
+      "skills_truncated",
+      "warnings",
+      "warning_count",
+      "warnings_truncated"
+    ],
+    "type": "object"
+  }
+}

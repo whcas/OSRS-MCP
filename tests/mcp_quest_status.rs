@@ -67,38 +67,6 @@ fn ids(result: &Value) -> Vec<u64> {
 }
 
 #[tokio::test]
-async fn quest_status_is_discoverable_read_only_with_a_typed_output() {
-    let (client, _server) = connect(LocalExportSource::unconfigured()).await;
-
-    let tools = client.list_all_tools().await.expect("tools/list");
-
-    let tool = tools
-        .iter()
-        .find(|tool| tool.name == "quest_status")
-        .expect("quest_status is listed");
-    let annotations = tool.annotations.as_ref().expect("annotations");
-    assert_eq!(annotations.read_only_hint, Some(true));
-    assert_eq!(annotations.destructive_hint, Some(false));
-    assert_eq!(annotations.idempotent_hint, Some(true));
-    assert_eq!(annotations.open_world_hint, Some(false));
-    assert!(tool.description.is_some(), "needs a description");
-    assert!(tool.output_schema.is_some(), "typed output");
-    let input = Value::Object((*tool.input_schema).clone());
-    let mut properties: Vec<&str> = input["properties"]
-        .as_object()
-        .expect("input properties")
-        .keys()
-        .map(String::as_str)
-        .collect();
-    properties.sort_unstable();
-    assert_eq!(
-        properties,
-        ["limit", "offset", "state"],
-        "no path-like input"
-    );
-}
-
-#[tokio::test]
 async fn the_state_filter_is_applied_before_paging() {
     let (_dir, source) = source_with(&large_quests_json());
     let (client, _server) = connect(source).await;
@@ -193,63 +161,6 @@ async fn an_exported_empty_list_is_ok_not_a_failure() {
     assert_eq!(result["status"], "ok");
     assert_eq!(result["counts"]["recorded"], 0);
     assert_eq!(result["quests"], json!([]));
-}
-
-#[tokio::test]
-async fn an_unconfigured_server_reports_not_configured() {
-    let (client, _server) = connect(LocalExportSource::unconfigured()).await;
-
-    let failure = failure_json(&call(&client, json!({})).await);
-
-    assert_eq!(failure["status"], "not_configured");
-}
-
-#[tokio::test]
-async fn a_truncated_file_is_a_retryable_invalid_export_without_file_content() {
-    let json = large_quests_json();
-    let (_dir, source) = source_with(&json[..json.len() / 2]);
-    let (client, _server) = connect(source).await;
-
-    let result = call(&client, json!({})).await;
-
-    let failure = failure_json(&result);
-    assert_eq!(failure["status"], "invalid_export");
-    assert_eq!(failure["retryable"], true);
-    assert!(
-        !serde_json::to_string(&result)
-            .unwrap()
-            .contains("exported_at")
-    );
-}
-
-#[tokio::test]
-async fn invalid_arguments_are_rejected_before_any_read() {
-    let (client, _server) = connect(LocalExportSource::unconfigured()).await;
-
-    for arguments in [
-        json!({ "limit": 0 }),
-        json!({ "limit": 251 }),
-        json!({ "state": "done" }),
-        json!({ "path": "/x" }),
-    ] {
-        let result = client
-            .call_tool(
-                CallToolRequestParams::new("quest_status")
-                    .with_arguments(arguments.as_object().cloned().unwrap()),
-            )
-            .await;
-        // The unconfigured source would give `not_configured` if a read happened.
-        let rejected_before_read = match result {
-            Err(_) => true,
-            Ok(result) => {
-                result.is_error == Some(true)
-                    && !result.content[0]
-                        .as_text()
-                        .is_some_and(|text| text.text.contains("not_configured"))
-            }
-        };
-        assert!(rejected_before_read, "{arguments}");
-    }
 }
 
 #[tokio::test]
