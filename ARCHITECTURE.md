@@ -21,7 +21,7 @@ All 17 tools are endpoint types that implement the contract and do not depend on
 the server:
 
 - `calculate_profit` ([`src/mcp/profit.rs`](src/mcp/profit.rs)), which depends
-  only on the `profit` crate.
+  only on the `profit` and `osrs-types` crates.
 - `item_search` ([`src/mcp/market.rs`](src/mcp/market.rs)) and `item_prices`
   ([`src/mcp/prices.rs`](src/mcp/prices.rs)), which depend only on the shared
   [market source](src/mcp/market_data.rs).

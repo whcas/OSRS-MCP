@@ -13,12 +13,14 @@ Amounts, prices and quantities are the `osrs-types` types `Gp`, `Price` and
 
 - **Pure.** It does no I/O and reads no clock. The same input always gives the
   same output. The caller supplies every price, quantity and fee rule.
-- **Checked.** Any intermediate that does not fit in `i64` is
-  `ProfitError::Overflow`. Nothing wraps or saturates.
+- **Checked.** A GP amount that does not fit in `i64`, including an intermediate
+  one, is `ProfitError::Overflow`. Nothing wraps or saturates.
 - **Fees.** Percentage fees are floored per unit sold, then capped per unit, then
-  multiplied by the quantity. Fees apply to outputs only.
-- **Return on investment** is in basis points, truncated toward zero. It is
-  `None` when the acquisition cost is zero.
+  multiplied by the quantity. A cap too large to be a `Gp` never applies. Fees
+  apply to outputs only, and one policy covers every output: split a sale with
+  mixed fees into separate transactions.
+- **Return on investment** is in basis points, truncated toward zero, and can
+  exceed `i64`. It is `None` when the acquisition cost is zero.
 - **Missing is not zero.** A missing unit price is `ProfitError::MissingPrice`.
   An unknown `FeePolicy::Unknown` leaves fees, net profit and ROI as `None`.
 - **No default fee rule.** The caller must choose `FeePolicy::NoFees` or a

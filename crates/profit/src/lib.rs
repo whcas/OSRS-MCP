@@ -15,8 +15,9 @@
 //!   signed return on investment, [`BasisPoints`], which can be negative and
 //!   exceed 100%.
 //! - Quantities are [`Quantity`], a strictly positive count of items.
-//! - All arithmetic is checked. Any intermediate that does not fit in `i64`
-//!   yields [`ProfitError::Overflow`]; nothing wraps or saturates.
+//! - All arithmetic is checked. A GP amount that does not fit in `i64`, including
+//!   an intermediate one, yields [`ProfitError::Overflow`]; nothing wraps or
+//!   saturates.
 //!
 //! # Rounding
 //!
@@ -58,7 +59,7 @@
 //!
 //! - A missing unit price is [`ProfitError::MissingPrice`], never treated as
 //!   zero. Valuing an input at zero is a decision the caller makes with an
-//!   explicit price of `Gp::new(0)`. This crate does not infer it: an item the
+//!   explicit `Price(0)`. This crate does not infer it: an item the
 //!   player already owns still has an opportunity cost (what it could be sold
 //!   for), which differs from cash spent, and which one to use is the caller's
 //!   choice.
