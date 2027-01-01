@@ -3,6 +3,8 @@
 //! The contract owns representation conversion only. The server owns the router
 //! and the composition root decides which configured instances to register.
 
+mod arguments;
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -11,8 +13,7 @@ use std::sync::Arc;
 use rmcp::{
     Json,
     handler::server::tool::{
-        IntoCallToolResult, ToolCallContext, ToolRoute, parse_json_object, schema_for_input,
-        schema_for_output,
+        IntoCallToolResult, ToolCallContext, ToolRoute, schema_for_input, schema_for_output,
     },
     model::{
         CallToolResponse, CallToolResult, ContentBlock, ErrorCode, ErrorData, JsonObject, Tool,
@@ -194,6 +195,7 @@ where
         return Err(RegistrationError::InvalidInputSchema);
     }
 
+    let published_input = PublishedInput(Arc::clone(&input));
     let definition = Tool::new(metadata.name, metadata.description, input)
         .with_annotations(metadata.annotations)
         .with_raw_output_schema(schema_for_output::<T::Response>());
@@ -202,18 +204,23 @@ where
         definition,
         move |context: ToolCallContext<'_, S>| {
             let tool = Arc::clone(&tool);
+            let published_input = published_input.clone();
             let arguments = context.arguments.unwrap_or_default();
             Box::pin(async move {
-                let Ok(request) = parse_json_object::<T::Request>(arguments) else {
-                    // The SDK classifies deserialization failures as tool errors.
-                    // Its raw Serde diagnostic may contain caller-provided values.
-                    return Ok(text_error("failed to deserialize parameters").into());
-                };
-                encode(tool.execute(request).await)
+                match published_input.decode::<T::Request>(arguments) {
+                    Ok(request) => encode(tool.execute(request).await),
+                    // The SDK also classifies decoding failures as tool errors, but
+                    // its raw Serde diagnostic may contain caller-provided values.
+                    Err(guidance) => Ok(text_error(guidance).into()),
+                }
             })
         },
     ))
 }
+
+/// The input schema that one configured tool publishes in discovery.
+#[derive(Clone)]
+struct PublishedInput(Arc<JsonObject>);
 
 /// Checks the shape of the root keywords that describe an object's fields.
 fn is_object_schema(schema: &JsonObject) -> bool {

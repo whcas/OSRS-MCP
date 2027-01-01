@@ -24,6 +24,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
+// A child module, not a second test target: it shares the harness below.
+#[path = "contracts/argument_diagnostics.rs"]
+mod argument_diagnostics;
+
 type Client = RunningService<RoleClient, ()>;
 
 #[derive(Debug, Clone)]
