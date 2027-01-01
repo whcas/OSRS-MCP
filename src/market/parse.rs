@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 
-use crate::domain::{AveragePrice, ItemId, Price, UnixSeconds};
+use osrs_types::{AveragePrice, ItemId, Price, UnixSeconds};
 
 use super::error::MarketDataError;
 use super::model::{

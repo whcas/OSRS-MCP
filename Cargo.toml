@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/mcp-tool-contract"]
+members = ["crates/mcp-tool-contract", "crates/osrs-types"]
 default-members = ["."]
 resolver = "3"
 
@@ -35,6 +35,8 @@ clap = { version = "4", default-features = false, features = ["std", "derive", "
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 # The typed endpoint contract. It never depends on this crate.
 mcp-tool-contract = { path = "crates/mcp-tool-contract" }
+# Shared value types (money, quantities, item ids, times). Pure data; see its README.
+osrs-types = { path = "crates/osrs-types" }
 quick-xml = "0.42"
 # HTTP client for the Hardcore prices API. Default features are disabled: only
 # the rustls TLS backend is needed, and bodies are parsed by this crate.

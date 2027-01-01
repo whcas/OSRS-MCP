@@ -17,10 +17,10 @@ use tokio::sync::watch;
 
 use super::market_data::{MarketData, MarketFuture};
 use super::{OsrsMcpServer, ServerSources};
-use crate::domain::{ItemId, UnixSeconds};
 use crate::market::{
     Endpoint, ItemInfo, LatestPrices, MarketDataError, Observed, Provenance, WorldType,
 };
+use osrs_types::{ItemId, UnixSeconds};
 
 type Response<T> = Result<Observed<T>, MarketDataError>;
 

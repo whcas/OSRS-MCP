@@ -1,6 +1,6 @@
 //! Typed results of Hardcore Grand Exchange queries.
 //!
-//! Units are explicit in the shared [`crate::domain`] types: [`Price`] is whole
+//! Units are explicit in the shared `osrs-types` types: [`Price`] is whole
 //! GP, [`AveragePrice`] is hundredths of a GP (the API reports averages with up
 //! to two decimals), and [`UnixSeconds`] is seconds since the Unix epoch.
 //! Absent values are `Option`, never zero.
@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use crate::domain::{AveragePrice, ItemId, Price, UnixSeconds};
+use osrs_types::{AveragePrice, ItemId, Price, UnixSeconds};
 
 /// The world type a result describes. There is no default and no fallback to
 /// another world type.

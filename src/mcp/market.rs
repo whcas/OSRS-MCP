@@ -13,11 +13,11 @@ use serde::{Deserialize, Serialize};
 
 use super::market_data::MarketData;
 use super::provenance::SourceOutput;
-use crate::domain::ItemId;
 use crate::market::{
     ItemInfo, ItemMatch, ItemQuery, MatchKind, Observed, Provenance, QueryError, ResultLimit,
     SearchOutcome, search,
 };
+use osrs_types::ItemId;
 
 /// Shown with every lookup so a match is not read as proof of trading.
 const MAPPING_NOTE: &str = "A match shows the item exists in the Hardcore item mapping. It does \

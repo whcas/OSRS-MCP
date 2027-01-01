@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 
-use crate::domain::{Price, UnixSeconds};
+use osrs_types::{Price, UnixSeconds};
 
 use super::model::{Freshness, LatestPrices, TimedPrice, classify_age};
 

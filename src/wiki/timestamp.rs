@@ -3,7 +3,7 @@
 use jiff::Timestamp;
 use thiserror::Error;
 
-use crate::domain::UnixSeconds;
+use osrs_types::UnixSeconds;
 
 /// The text was not a whole-second UTC timestamp of the form
 /// `YYYY-MM-DDTHH:MM:SSZ`, or named a date that does not exist or precedes the

@@ -1,14 +1,14 @@
-//! Value types shared by the economy, market and account modules.
+//! Value types shared by OSRS market, profit and account calculations.
 //!
-//! This module holds only concepts that more than one part of the crate needs
-//! to agree on. It has no I/O, no clock, no runtime and no source-specific
-//! dependencies, and knows nothing about MCP, HTTP or any particular data
-//! source. Its only dependency is the compile-time `thiserror` derive for
-//! [`DomainError`]. In particular it carries no
-//! provenance, world type or freshness: those describe an *observation* and
-//! belong to the layer that obtains the observation. Pure calculations such as
-//! [`crate::profit`] take these plain values, and analysis code that combines
-//! observations with calculations attaches provenance around them.
+//! This crate holds only concepts that more than one consumer needs to agree
+//! on. It has no I/O, no clock, no runtime and no source-specific dependencies,
+//! and knows nothing about MCP, HTTP or any particular data source. Its only
+//! dependency is the compile-time `thiserror` derive for [`DomainError`]. In
+//! particular it carries no provenance, world type or freshness: those describe
+//! an *observation* and belong to the layer that obtains the observation. Pure
+//! calculations, such as the `profit` crate, take these plain values, and
+//! analysis code that combines observations with calculations attaches
+//! provenance around them.
 //!
 //! # Money: three deliberately different types
 //!

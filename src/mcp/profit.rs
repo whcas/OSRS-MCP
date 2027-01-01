@@ -20,10 +20,10 @@ use rmcp::{model::ToolAnnotations, schemars::JsonSchema};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::domain::{DomainError, Gp, Price, Quantity};
 use crate::profit::{
     FeePolicy, FeeRate, FeeRateError, Line, Outcome, ProfitError, Transaction, evaluate,
 };
+use osrs_types::{DomainError, Gp, Price, Quantity};
 
 /// The largest integer a JSON number carries exactly in common clients (2^53 − 1).
 const MAX_EXACT_INTEGER: u64 = (1 << 53) - 1;

@@ -10,7 +10,7 @@ use reqwest::redirect::Policy;
 use reqwest::{Client, Url};
 use thiserror::Error;
 
-use crate::domain::{ItemId, UnixSeconds};
+use osrs_types::{ItemId, UnixSeconds};
 
 use super::error::{MarketDataError, TransportKind};
 use super::model::{
@@ -90,7 +90,7 @@ pub enum ConfigError {
 ///
 /// ```no_run
 /// # async fn demo() -> Result<(), Box<dyn std::error::Error>> {
-/// use osrs_mcp::domain::ItemId;
+/// use osrs_types::ItemId;
 /// use osrs_mcp::market::{ClientConfig, HardcoreClient};
 ///
 /// let client = HardcoreClient::new(ClientConfig::default())?;

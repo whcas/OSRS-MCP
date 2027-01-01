@@ -15,7 +15,7 @@ use std::cmp::Ordering;
 
 use thiserror::Error;
 
-use crate::domain::ItemId;
+use osrs_types::ItemId;
 
 use super::model::ItemInfo;
 
