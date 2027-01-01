@@ -33,7 +33,8 @@ The independent boundary for a concrete MCP endpoint. See
   repaired. The endpoint validates domain semantics before any effects.
 - `Ok(response)` becomes a structured SDK result with the matching success
   schema and JSON text fallback. The pinned SDK negotiates representation
-  differences for older peers (including scalar output).
+  differences for older peers; those on the legacy lifecycle get non-object
+  output only as text, without an output schema.
 - `ToolFailure::Text` is an ordinary MCP tool error, `Payload` is a typed
   failure serialized as JSON text (not structured success), and `Protocol`
   preserves the explicitly classified SDK error. Serialization failure becomes
@@ -68,6 +69,11 @@ scripts/check.sh
 The synthetic service checks heterogeneous routes, configuration-dependent
 discovery and validation, concurrent dispatch, malformed inputs, all failure
 categories, registration failure and legacy/current negotiated results.
-Shared assertions operate on public SDK calls. The conformance helpers live in
-the local suite until actual cross-crate reuse warrants a dev-only testkit.
+Shared assertions operate on public SDK calls. Each endpoint supplies a
+`ConformanceCase`; `check_registry` records a tool as covered only after its
+metadata and schema checks and at least one successful call, and fails if
+discovery lists a tool that was not covered. Stage 4 should supply cases for
+migrated tools in every registered configuration in the same way. The
+conformance helpers live in the local suite until actual cross-crate reuse
+warrants a dev-only testkit.
 See [ADR-0010](../../docs/adr/0010-public-contract-tests.md).

@@ -1,5 +1,6 @@
 //! Public contract tests with real SDK routing over an in-memory transport.
 
+use std::collections::BTreeSet;
 use std::future::{Future, ready};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -490,10 +491,18 @@ fn find_tool<'a>(tools: &'a [Tool], name: &str) -> &'a Tool {
 // private implementation. These deliberately return a diagnostic for the
 // negative conformance check instead of catching a panic.
 fn check_success(result: &CallToolResult, expected: &Value) -> Result<(), &'static str> {
+    check_result(result, Some(expected), expected)
+}
+
+fn check_result(
+    result: &CallToolResult,
+    structured: Option<&Value>,
+    expected: &Value,
+) -> Result<(), &'static str> {
     if result.is_error == Some(true) {
         return Err("success was classified as an error");
     }
-    if result.structured_content.as_ref() != Some(expected) {
+    if result.structured_content.as_ref() != structured {
         return Err("structured result differs from contract");
     }
     if serde_json::from_str::<Value>(text(result)).as_ref().ok() != Some(expected) {
@@ -506,105 +515,193 @@ fn check_metadata(tool: &Tool, description: &str, expected: &ToolAnnotations) {
     assert_eq!(tool.description.as_deref(), Some(description));
     assert_eq!(tool.annotations.as_ref(), Some(expected));
     assert_eq!(tool.input_schema.get("type"), Some(&json!("object")));
-    assert!(tool.output_schema.is_some());
+}
+
+// What one endpoint supplies for the shared checks.
+struct ConformanceCase {
+    name: &'static str,
+    description: &'static str,
+    annotations: ToolAnnotations,
+    check_schemas: fn(&Tool),
+    // Every entry is called and must produce `expected`.
+    arguments: Vec<Option<Value>>,
+    expected: Value,
+}
+
+// Coverage is recorded only after a tool's checks and a call have succeeded,
+// then compared with discovery, so neither side can be listed by hand.
+#[expect(clippy::unwrap_used, reason = "fixture service must answer")]
+async fn check_registry(client: &Client, cases: &[ConformanceCase]) -> Result<(), String> {
+    let tools = client.list_all_tools().await.unwrap();
+    let version = &client.peer_info().unwrap().protocol_version;
+    let mut covered = BTreeSet::new();
+    for case in cases {
+        // The SDK gives legacy peers neither schema nor structured content for
+        // non-object output, only the text fallback.
+        let structured = (case.expected.is_object() || *version == ProtocolVersion::V_2026_07_28)
+            .then_some(&case.expected);
+        let tool = find_tool(&tools, case.name);
+        assert_eq!(tool.output_schema.is_some(), structured.is_some());
+        check_metadata(tool, case.description, &case.annotations);
+        (case.check_schemas)(tool);
+        for arguments in &case.arguments {
+            let result = call(client, case.name, arguments.clone()).await.unwrap();
+            check_result(&result, structured, &case.expected)
+                .map_err(|problem| format!("{}: {problem}", case.name))?;
+            covered.insert(case.name);
+        }
+    }
+    let uncovered: Vec<_> = tools
+        .iter()
+        .map(|tool| tool.name.as_ref())
+        .filter(|name| !covered.contains(name))
+        .collect();
+    if uncovered.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("no conformance call for: {}", uncovered.join(", ")))
+    }
+}
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "assertion helper requires an output schema"
+)]
+fn check_scale_schemas(tool: &Tool) {
+    let properties = &tool.input_schema["properties"];
+    assert_eq!(properties["amount"]["minimum"], 1);
+    assert_eq!(properties["amount"]["maximum"], 10);
+    assert_eq!(tool.input_schema["required"], json!(["amount"]));
+    assert_eq!(tool.input_schema["additionalProperties"], false);
+    assert_eq!(properties["bonus"]["default"], 0);
+    assert_eq!(
+        tool.output_schema.as_ref().unwrap()["properties"]["total"]["type"],
+        "integer"
+    );
+}
+
+fn check_status_schemas(tool: &Tool) {
+    assert_eq!(tool.input_schema["properties"], json!({}));
+}
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "assertion helper requires a resolvable reference"
+)]
+fn check_record_kinds(tool: &Tool, expected: &Value) {
+    // Schemars may place the enum in a local schema definition.
+    let schema = Value::Object(tool.input_schema.as_ref().clone());
+    let kind = &schema["properties"]["kind"];
+    let kind = kind["$ref"].as_str().map_or(kind, |reference| {
+        schema
+            .pointer(reference.strip_prefix('#').unwrap())
+            .unwrap()
+    });
+    assert_eq!(kind["enum"], *expected);
+}
+
+fn scale_case() -> ConformanceCase {
+    ConformanceCase {
+        name: "scale",
+        description: "Add a configured offset",
+        annotations: annotations("Scale", true),
+        check_schemas: check_scale_schemas,
+        arguments: vec![Some(json!({"amount": 3}))],
+        expected: json!({"total": 13, "label": null}),
+    }
+}
+
+fn status_case() -> ConformanceCase {
+    ConformanceCase {
+        name: "status",
+        description: "Static status",
+        annotations: annotations("Status", true),
+        check_schemas: check_status_schemas,
+        arguments: vec![None, Some(json!({}))],
+        expected: json!(7),
+    }
+}
+
+fn record_case(reports: bool) -> ConformanceCase {
+    let (description, check_schemas): (_, fn(&Tool)) = if reports {
+        ("Record notes and reports", |tool| {
+            check_record_kinds(tool, &json!(["note", "report"]));
+        })
+    } else {
+        ("Record notes only", |tool| {
+            check_record_kinds(tool, &json!(["note"]));
+        })
+    };
+    ConformanceCase {
+        name: "record",
+        description,
+        annotations: annotations("Record", false),
+        check_schemas,
+        arguments: vec![Some(json!({"kind": "note", "number": 3}))],
+        expected: json!({"written": 3}),
+    }
+}
+
+#[expect(clippy::unwrap_used, reason = "fixture service must answer")]
+async fn check_configured_registry(reports: Option<bool>, version: &ProtocolVersion) {
+    let Fixture {
+        server,
+        calls,
+        writes,
+    } = fixture(reports);
+    let (client, running) = connect_with_version(server, version).await;
+    client.list_all_tools().await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(writes.load(Ordering::SeqCst), 0);
+
+    let mut cases = vec![scale_case(), status_case()];
+    cases.extend(reports.map(record_case));
+    assert_eq!(check_registry(&client, &cases).await, Ok(()));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        writes.load(Ordering::SeqCst),
+        usize::from(reports.is_some())
+    );
+
+    if reports.is_none() {
+        let tools = client.list_all_tools().await.unwrap();
+        assert!(tools.iter().all(|tool| tool.name != "record"));
+        let arguments = Some(json!({"kind": "note", "number": 3}));
+        assert!(call(&client, "record", arguments).await.is_err());
+    }
+    finish(client, running).await;
 }
 
 #[tokio::test]
 async fn discovery_and_conformance_cover_the_configured_registry() {
-    for reports in [None, Some(false), Some(true)] {
-        let Fixture {
-            server,
-            calls,
-            writes,
-        } = fixture(reports);
-        let (client, running) = connect(server).await;
-        let tools = client.list_all_tools().await.unwrap();
-        let mut names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
-        names.sort_unstable();
-        let covered = if reports.is_some() {
-            vec!["record", "scale", "status"]
-        } else {
-            vec!["scale", "status"]
-        };
-        assert_eq!(names, covered);
-        let scale = find_tool(&tools, "scale");
-        check_metadata(
-            scale,
-            "Add a configured offset",
-            &annotations("Scale", true),
-        );
-        let properties = &scale.input_schema["properties"];
-        assert_eq!(properties["amount"]["minimum"], 1);
-        assert_eq!(properties["amount"]["maximum"], 10);
-        assert_eq!(scale.input_schema["required"], json!(["amount"]));
-        assert_eq!(scale.input_schema["additionalProperties"], false);
-        assert_eq!(properties["bonus"]["default"], 0);
-        assert_eq!(
-            scale.output_schema.as_ref().unwrap()["properties"]["total"]["type"],
-            "integer"
-        );
-
-        if let Some(reports) = reports {
-            let record = find_tool(&tools, "record");
-            let description = if reports {
-                "Record notes and reports"
-            } else {
-                "Record notes only"
-            };
-            check_metadata(record, description, &annotations("Record", false));
-            let expected_kinds = if reports {
-                json!(["note", "report"])
-            } else {
-                json!(["note"])
-            };
-            // Schemars may place the enum in a local schema definition.
-            let schema = Value::Object(record.input_schema.as_ref().clone());
-            let kind = &schema["properties"]["kind"];
-            let kind = kind["$ref"].as_str().map_or(kind, |reference| {
-                schema
-                    .pointer(reference.strip_prefix('#').unwrap())
-                    .unwrap()
-            });
-            assert_eq!(kind["enum"], expected_kinds);
+    for version in [ProtocolVersion::V_2025_11_25, ProtocolVersion::V_2026_07_28] {
+        for reports in [None, Some(false), Some(true)] {
+            check_configured_registry(reports, &version).await;
         }
-        let status = find_tool(&tools, "status");
-        assert_eq!(status.input_schema["type"], "object");
-        assert_eq!(status.input_schema["properties"], json!({}));
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        assert_eq!(writes.load(Ordering::SeqCst), 0);
-
-        let result = call(&client, "scale", Some(json!({"amount": 3})))
-            .await
-            .unwrap();
-        check_success(&result, &json!({"total": 13, "label": null})).unwrap();
-        if reports.is_some() {
-            let result = call(
-                &client,
-                "record",
-                Some(json!({"kind": "note", "number": 3})),
-            )
-            .await
-            .unwrap();
-            check_success(&result, &json!({"written": 3})).unwrap();
-            assert_eq!(writes.load(Ordering::SeqCst), 1);
-        } else {
-            assert!(
-                call(
-                    &client,
-                    "record",
-                    Some(json!({"kind": "note", "number": 3}))
-                )
-                .await
-                .is_err()
-            );
-        }
-        for args in [None, Some(json!({}))] {
-            let result = call(&client, "status", args).await.unwrap();
-            assert_ne!(result.is_error, Some(true));
-            assert_eq!(text(&result), "7");
-        }
-        finish(client, running).await;
     }
+}
+
+#[tokio::test]
+async fn conformance_coverage_detects_tools_that_were_not_exercised() {
+    let (client, running) = connect(fixture(Some(true)).server).await;
+    let uncalled_status = ConformanceCase {
+        arguments: Vec::new(),
+        ..status_case()
+    };
+    for (cases, uncovered) in [
+        (vec![scale_case(), status_case()], "record"),
+        (vec![scale_case(), record_case(true)], "status"),
+        (
+            vec![scale_case(), uncalled_status, record_case(true)],
+            "status",
+        ),
+    ] {
+        assert_eq!(
+            check_registry(&client, &cases).await,
+            Err(format!("no conformance call for: {uncovered}"))
+        );
+    }
+    finish(client, running).await;
 }
 
 #[tokio::test]
