@@ -33,8 +33,10 @@ pub enum CurrentFile<'a> {
     /// Accepts it without looking at its tables, so a file that lacks one only
     /// fails when it is used.
     Accept,
-    /// As [`Self::Accept`], and writes the version it already has again. This
-    /// changes the file's change counter and nothing else.
+    /// As [`Self::Accept`], and writes the version it already has again. The
+    /// contents stay the same, though `SQLite` updates its own bookkeeping in the
+    /// file header. A file that cannot be written is therefore refused here, and
+    /// not at the first write.
     AcceptAndRewriteVersion,
 }
 

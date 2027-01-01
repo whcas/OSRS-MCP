@@ -11,7 +11,7 @@ The rules for safely opening a SQLite file whose schema version is in
 | --- | --- |
 | `open_or_create` | Takes the write lock before reading the version, so first opens that race all succeed. Creates or migrates in one transaction, so a failure leaves the file as it was |
 | `open_for_update` | Never creates, initialises or migrates |
-| `open_read_only` | Never creates a file, and the connection cannot write |
+| `open_read_only` | Never creates the database, and the connection cannot write |
 | All three | Refuse a newer file, and an unrelated one, without changing it |
 
 - An unrelated file is at version 0 with a table, index, view or trigger of its

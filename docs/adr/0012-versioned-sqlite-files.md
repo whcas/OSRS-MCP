@@ -25,8 +25,11 @@ take a path and plain lists of migrations and table names.
   without the others.
 - **Differences between the stores are kept and named.** `CurrentFile` says
   whether opening a current file to write checks its tables, as only the gap
-  reports do, or rewrites its version, as only the Wiki database does. The
-  rewrite has no known purpose and can go if the maintainer agrees.
+  reports do, or rewrites its version, as only the Wiki database does. Nothing
+  shows the rewrite was intended. Its one visible effect is that a
+  write-protected Wiki database is refused when it is opened, where the other
+  stores fail at the first write. Removing it would be safe for the data but
+  would change that message.
 - **A store cannot refuse its own older versions when it opens to create.** The
   queue and gap reports have one version, so there is none between new and
   current. Their second version will need a migration.
