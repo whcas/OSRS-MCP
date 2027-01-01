@@ -3,16 +3,17 @@
 //! The contract owns representation conversion only. The server owns the router
 //! and the composition root decides which configured instances to register.
 
+mod arguments;
+
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
 
 use rmcp::{
     Json,
     handler::server::tool::{
-        IntoCallToolResult, ToolCallContext, ToolRoute, parse_json_object, schema_for_input,
-        schema_for_output,
+        IntoCallToolResult, ToolCallContext, ToolRoute, schema_for_input, schema_for_output,
     },
     model::{
         CallToolResponse, CallToolResult, ContentBlock, ErrorCode, ErrorData, JsonObject, Tool,
@@ -31,6 +32,11 @@ use serde_json::Value;
 /// implementation may be invoked concurrently; errors must be safe to expose.
 pub trait McpTool: Send + Sync + 'static {
     /// Object-shaped arguments, with the endpoint's Serde and schema policy.
+    ///
+    /// Field names and string choices in its schema are public: the adapter may
+    /// quote them to a caller whose arguments do not decode. Messages from a custom
+    /// `Deserialize` implementation are never shown. Such an implementation must
+    /// have no side effects, as rejected arguments are deserialized twice.
     type Request: DeserializeOwned + JsonSchema + Send + 'static;
     /// Successful structured result; its schema describes serialization.
     type Response: Serialize + JsonSchema + Send + 'static;
@@ -42,7 +48,8 @@ pub trait McpTool: Send + Sync + 'static {
 
     /// Optionally narrows the generated input schema for configured capabilities.
     ///
-    /// The endpoint must enforce the same restrictions during execution. This
+    /// The endpoint must enforce the same restrictions during execution. Disable a
+    /// choice by removing it, so that argument guidance can list the others. This
     /// hook must only refine the schema, not introduce a separate wire shape.
     /// The adapter checks only the JSON shape of the root object keywords listed
     /// on [`into_route`]; the endpoint's contract tests must verify that its
@@ -173,6 +180,12 @@ pub enum RegistrationError {
 /// inserts the route nor performs I/O. The server is responsible for rejecting
 /// duplicate names before insertion and selecting configured routes.
 ///
+/// Arguments that do not decode become a tool error without calling the tool. Its
+/// text starts with `failed to deserialize parameters` and, where they can be
+/// established, adds the reason and location. It is under 1 KiB and contains only
+/// fixed text, integer limits, array positions, and names and choices from the
+/// refined input schema, never supplied values or keys or Serde messages.
+///
 /// The refined input schema must have root `type: "object"` and, where present,
 /// well-formed root `properties`, `$defs`, `required` and `additionalProperties`.
 /// This is not JSON Schema validation: other keywords, the contents of nested
@@ -187,13 +200,15 @@ where
 {
     let metadata = tool.metadata();
     metadata.validate()?;
-    let mut input =
+    let generated =
         schema_for_input::<T::Request>().map_err(|_| RegistrationError::InvalidInputSchema)?;
+    let mut input = Arc::clone(&generated);
     tool.refine_input_schema(Arc::make_mut(&mut input))?;
     if !is_object_schema(&input) {
         return Err(RegistrationError::InvalidInputSchema);
     }
 
+    let published_input = Arc::new(PublishedInput::new(&generated, &input));
     let definition = Tool::new(metadata.name, metadata.description, input)
         .with_annotations(metadata.annotations)
         .with_raw_output_schema(schema_for_output::<T::Response>());
@@ -202,17 +217,30 @@ where
         definition,
         move |context: ToolCallContext<'_, S>| {
             let tool = Arc::clone(&tool);
+            let published_input = Arc::clone(&published_input);
             let arguments = context.arguments.unwrap_or_default();
             Box::pin(async move {
-                let Ok(request) = parse_json_object::<T::Request>(arguments) else {
-                    // The SDK classifies deserialization failures as tool errors.
-                    // Its raw Serde diagnostic may contain caller-provided values.
-                    return Ok(text_error("failed to deserialize parameters").into());
-                };
-                encode(tool.execute(request).await)
+                match published_input.decode::<T::Request>(arguments) {
+                    Ok(request) => encode(tool.execute(request).await),
+                    // The SDK also classifies decoding failures as tool errors, but
+                    // its raw Serde diagnostic may contain caller-provided values.
+                    Err(guidance) => Ok(text_error(guidance).into()),
+                }
             })
         },
     ))
+}
+
+/// One published list of string choices.
+type ChoiceList = BTreeSet<String>;
+
+/// The names and choices that one configured instance publishes in discovery.
+struct PublishedInput {
+    fields: BTreeSet<String>,
+    choices: BTreeSet<ChoiceList>,
+    /// The lists before refinement, if refinement changed the schema. One that is
+    /// still published may be narrowed by other keywords, which are not read.
+    unnarrowed: BTreeSet<ChoiceList>,
 }
 
 /// Checks the shape of the root keywords that describe an object's fields.
