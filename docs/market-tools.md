@@ -6,6 +6,23 @@ data, and report where and when each result was retrieved. Failures are tool
 errors with fixed text; response bodies are never echoed. There is no retry,
 cache or polling.
 
+## Rejected arguments
+
+Arguments that cannot be decoded are a tool error with the fixed text
+`failed to deserialize parameters`. It does not name the field or repeat any
+value, and no request is made. This covers, for either tool:
+
+- an unknown field;
+- a value of the wrong type, including a number written as a string;
+- an integer field given a negative number, or one written with a decimal point or
+  exponent, such as `2.0`;
+- `item_id` or `limit` above 4,294,967,295;
+- for `item_prices`, a missing or `null` `item_id`.
+
+An optional field given as `null` is treated as omitted. Arguments that decode
+but break a rule below, such as a `limit` of 26, are tool errors whose text says
+which rule.
+
 ## `item_search`
 
 Finds items in the Hardcore item mapping by exact id or by name. One request to

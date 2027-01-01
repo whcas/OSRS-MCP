@@ -11,8 +11,9 @@
 //! assembles the server. Registration is mixed while tools move to the shared
 //! [`mcp_tool_contract`]:
 //!
-//! - `calculate_profit` implements `McpTool`, and its route is inserted with a
-//!   check for duplicate names.
+//! - `calculate_profit`, `item_search` and `item_prices` implement `McpTool`,
+//!   and their routes are inserted with a check for duplicate names. The two
+//!   market tools share one market source.
 //! - Every other family has its own `rmcp` macro router, combined with `+`. A
 //!   tool that writes is not in that list: [`OsrsMcpServer::with_wiki_source`]
 //!   and [`OsrsMcpServer::with_gap_source`] add theirs only when the source
@@ -56,7 +57,9 @@ use crate::gaps::GapReportSource;
 use crate::market::{ClientConfig, ConfigError, HardcoreClient};
 use crate::runelite::{DataSyncSource, LocalExportSource};
 use crate::wiki::LocalWikiSource;
+use market::ItemSearch;
 use market_data::MarketData;
+use prices::ItemPrices;
 use profit::CalculateProfit;
 
 pub use character::{CharacterSummary, SkillOutput, SummaryStatus, WarningOutput};
@@ -140,7 +143,6 @@ where
 #[derive(Debug, Clone)]
 pub struct OsrsMcpServer {
     tool_router: ToolRouter<Self>,
-    market: Arc<dyn MarketData>,
     export_source: LocalExportSource,
     data_sync_source: DataSyncSource,
     wiki_source: LocalWikiSource,
@@ -172,15 +174,17 @@ impl OsrsMcpServer {
             + Self::quests_router()
             + Self::combat_achievements_router()
             + Self::diaries_router()
-            + Self::market_router()
-            + Self::prices_router()
             + Self::wiki_router()
             + Self::wiki_page_router()
             + Self::wiki_requests_router();
         insert_route(&mut tool_router, into_route(CalculateProfit)?)?;
+        let item_search = ItemSearch {
+            market: Arc::clone(&market),
+        };
+        insert_route(&mut tool_router, into_route(item_search)?)?;
+        insert_route(&mut tool_router, into_route(ItemPrices { market })?)?;
         Ok(Self {
             tool_router,
-            market,
             export_source: LocalExportSource::unconfigured(),
             data_sync_source: DataSyncSource::unconfigured(),
             wiki_source: LocalWikiSource::unconfigured(),
