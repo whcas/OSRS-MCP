@@ -501,10 +501,17 @@ async fn discovery_and_conformance_cover_the_configured_registry() {
             } else {
                 json!(["note"])
             };
-            assert_eq!(
-                record.input_schema["properties"]["kind"]["enum"],
-                expected_kinds
-            );
+            // Schemars may place the enum in a local schema definition.
+            let schema = Value::Object(record.input_schema.as_ref().clone());
+            let kind = &schema["properties"]["kind"];
+            let kind = if let Some(reference) = kind["$ref"].as_str() {
+                schema
+                    .pointer(reference.strip_prefix('#').unwrap())
+                    .unwrap()
+            } else {
+                kind
+            };
+            assert_eq!(kind["enum"], expected_kinds);
         }
         let status = find_tool(&tools, "status");
         assert_eq!(status.input_schema["type"], "object");
