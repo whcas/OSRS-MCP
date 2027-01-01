@@ -9,12 +9,16 @@ plan; ordinary work still targets `main`.
 | `osrs-mcp` (repository root) | Existing CLI, application composition, MCP server and tool families, domain/data-access implementations | [Library](src/lib.rs), [MCP server](src/mcp/mod.rs), [application tests](tests/) |
 | `mcp-tool-contract` | Typed MCP endpoint interface and common route adaptation | [README](crates/mcp-tool-contract/README.md), [public API](crates/mcp-tool-contract/src/lib.rs), [contract tests](crates/mcp-tool-contract/tests/contracts.rs) |
 
-Neither workspace crate depends on the other yet. The first tool adoption will
-add a dependency from the application to the independent contract; never the
-reverse. The contract depends on the public rmcp SDK and serialization types,
-not on application code, domain services or persistence. Its tests use the SDK
-client. The existing application, its tools and its data ownership remain
-unchanged.
+`osrs-mcp` depends on `mcp-tool-contract`, never the reverse. The contract
+depends on the public rmcp SDK and serialization types, not on application code,
+domain services or persistence. Its tests use the SDK client.
+
+Tool registration is mixed while the migration is in progress.
+`calculate_profit` is an endpoint type in [`src/mcp/profit.rs`](src/mcp/profit.rs)
+that implements the contract and does not depend on the server. The
+[MCP server](src/mcp/mod.rs) constructs it, turns it into a route and rejects a
+duplicate name before insertion. All other tools still use rmcp macro routers on
+the server type. Data ownership is unchanged.
 
 In later stages the composition root will construct configured endpoints; the
 server will own registration and dispatch; endpoint families will depend on the

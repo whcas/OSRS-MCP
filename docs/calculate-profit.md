@@ -69,6 +69,13 @@ Tool errors with fixed text and no echoed values: neither or both of `trade` and
 input, a zero quantity, a fee rate above 10000 basis points, an overflow, or a result that
 cannot be represented exactly.
 
+Arguments that do not match the input schema, such as a missing `fees`, a negative
+price or an unknown field, are also a tool error, and nothing is calculated. Its
+text is always `failed to deserialize parameters`. It does not name the field,
+because the underlying decoder message can repeat caller-supplied values. Compare
+the arguments with the input schema to find the problem. Before the move to the
+shared tool contract, that decoder message was appended to the text.
+
 ## Using it with the market tools
 
 1. `item_search` finds the item id.
