@@ -25,8 +25,8 @@ made through a real SDK client over memory. A development dependency only. See
   `call_tool`, directly or through `wire_result` or a check, and its result is
   not a tool error.
 
-A guarantee that does not hold is a returned `Failure` naming it, the tool and
-the protocol version. The testkit returns errors rather than panicking, so that
+A guarantee that does not hold is a returned `Failure` naming it and, where they
+apply, the tool and the protocol version. The testkit returns errors rather than panicking, so that
 `unwrap` reports the calling test's line, no lint exception is needed for
 panics, and its own tests can assert on each failure.
 
