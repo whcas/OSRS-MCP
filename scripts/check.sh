@@ -22,12 +22,12 @@ check_fmt() {
 }
 
 check_clippy() {
-    run cargo clippy --locked --all-targets --all-features -- -D warnings
+    run cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
 }
 
 check_test() {
-    run cargo build --locked --all-targets
-    run cargo test --locked
+    run cargo build --workspace --locked --all-targets
+    run cargo test --workspace --locked
 }
 
 check_audit() {

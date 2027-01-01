@@ -1,11 +1,29 @@
+[workspace]
+members = ["crates/mcp-tool-contract"]
+default-members = ["."]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+repository = "https://github.com/whcas/OSRS-MCP"
+publish = false
+
+[workspace.dependencies]
+rmcp = { version = "3.11", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = "1"
+
 [package]
 name = "osrs-mcp"
 version = "0.1.0"
-edition = "2024"
-rust-version = "1.100"
+edition.workspace = true
+rust-version.workspace = true
 description = "Read-only advisory MCP server for Old School RuneScape Hardcore worlds"
-repository = "https://github.com/whcas/OSRS-MCP"
-publish = false
+repository.workspace = true
+publish.workspace = true
 
 [dependencies]
 # Command-line parsing (derive), approved for the first subcommand beyond `serve`.
@@ -21,35 +39,38 @@ quick-xml = "0.42"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # Official Rust MCP SDK. Default features are disabled so that only the server
 # side, the tool macros and the stdio transport are compiled; see ADR-0001.
-rmcp = { version = "3.11", default-features = false, features = ["server", "macros", "transport-io"] }
+rmcp = { workspace = true, features = ["server", "macros", "transport-io"] }
 # Local Wiki corpus store (ADR-0004). `bundled` compiles SQLite, with FTS5, into
 # the binary so the database does not depend on the system library.
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
-serde = { version = "1", features = ["derive"] }
+serde.workspace = true
 # `raw_value` only adds the `RawValue` type: the market client reads average
 # prices from their exact text, and the RuneLite parser reads `stats` in file
 # order so that repeated skill names stay visible. It changes no existing
 # behaviour, unlike `arbitrary_precision`, which is global.
-serde_json = { version = "1", features = ["raw_value"] }
+serde_json = { workspace = true, features = ["raw_value"] }
 # Derive for typed error enums (maintainer decision, #41). Compile-time only; the
 # locked version is already pulled in by rmcp.
-thiserror = "2"
-tokio = { version = "1", features = ["rt"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
 # Client side of the SDK, used only to drive the server from tests.
-rmcp = { version = "3.11", default-features = false, features = ["client", "server", "macros"] }
+rmcp = { workspace = true, features = ["client", "server", "macros"] }
 # Throwaway directories for the Git hook, local export reader and Wiki store
 # tests; no optional features needed.
 tempfile = { version = "3", default-features = false }
 # `net` is for the loopback HTTP server in the market client's unit tests.
-tokio = { version = "1", features = ["rt", "macros", "net", "io-util", "time"] }
+tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "time"] }
 
 # Lint baseline: see "Lints" in README.md. CI runs Clippy with `-D warnings`,
 # so every `warn` below fails the build. Group levels use priority -1 so the
 # individual settings after them take precedence.
 
-[lints.rust]
+[lints]
+workspace = true
+
+[workspace.lints.rust]
 unsafe_code = "forbid"
 rust_2018_idioms = { level = "warn", priority = -1 }
 missing_debug_implementations = "warn"
@@ -66,7 +87,7 @@ unused_lifetimes = "warn"
 unused_macro_rules = "warn"
 unused_qualifications = "warn"
 
-[lints.clippy]
+[workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
