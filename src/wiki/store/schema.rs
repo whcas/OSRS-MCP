@@ -1,12 +1,12 @@
 //! The store's schema and its versioned migrations.
 //!
-//! The schema version lives in `PRAGMA user_version`. Each migration is one
-//! script that takes the database from version `n` to `n + 1`; they run in
-//! order inside one transaction, so a failed upgrade leaves the file as it was.
+//! Each migration takes the database from version `n` to `n + 1`.
+//! [`versioned_sqlite`] records the version and runs the migrations a file
+//! lacks, in order and in one transaction.
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::Connection;
+use versioned_sqlite::Migration;
 
-use super::error::{Operation, StoreError};
 use super::lookup::title_key;
 
 /// Version 1: sources, current page revisions and their chunks.
@@ -155,10 +155,7 @@ SELECT chunk.id, page.title, replace(chunk.section_path, char(10), ' '), chunk.t
 FROM chunk JOIN page ON page.source_id = chunk.source_id AND page.page_id = chunk.page_id;
 ";
 
-/// One step from schema version `n` to `n + 1`.
-type Migration = fn(&Connection) -> rusqlite::Result<()>;
-
-const MIGRATIONS: [Migration; 3] = [
+pub(super) const MIGRATIONS: [Migration; 3] = [
     |connection| connection.execute_batch(V1),
     v2,
     |connection| connection.execute_batch(V3),
@@ -168,113 +165,23 @@ const MIGRATIONS: [Migration; 3] = [
 pub(super) const LATEST: i64 = 3;
 
 /// Tables a store at [`LATEST`] must have; `chunk_fts` is the search index.
-const REQUIRED_TABLES: [&str; 4] = ["source", "page", "chunk", "chunk_fts"];
-
-/// Checks that an existing database is at [`LATEST`] and has the store's
-/// tables, without changing it.
-///
-/// # Errors
-///
-/// Fails if the version is newer or older than [`LATEST`] (version 0 is a file
-/// that was never initialised), if a table is missing, or on a database error.
-pub(super) fn validate(connection: &Connection) -> Result<(), StoreError> {
-    let found: i64 = connection
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(StoreError::database(Operation::Read))?;
-    if found > LATEST {
-        return Err(StoreError::UnsupportedSchema {
-            found,
-            supported: LATEST,
-        });
-    }
-    if found < LATEST {
-        return Err(StoreError::NotCurrentSchema {
-            found,
-            required: LATEST,
-        });
-    }
-    for table in REQUIRED_TABLES {
-        let exists: bool = connection
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
-                [table],
-                |row| row.get(0),
-            )
-            .map_err(StoreError::database(Operation::Read))?;
-        if !exists {
-            return Err(StoreError::Corrupt { what: "schema" });
-        }
-    }
-    Ok(())
-}
-
-/// Whether the database holds any table, index, view or trigger of its own.
-///
-/// `GLOB` rather than `LIKE`: in `LIKE` the `_` of `sqlite_` is a wildcard, so a
-/// table named `sqliteNotes` would be mistaken for SQLite's own.
-///
-/// Version 0 is what every database that never set a version reports, so it
-/// does not by itself mean the file is new.
-fn holds_objects(connection: &Connection) -> Result<bool, StoreError> {
-    connection
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(StoreError::database(Operation::Migrate))
-}
-
-/// Brings the database to [`LATEST`], creating it if it is new.
-///
-/// # Errors
-///
-/// Fails if the file was written by a newer version, or on a database error.
-pub(super) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
-    // The write lock comes before the version is read: with a deferred
-    // transaction two first opens can both read version 0, and the second then
-    // fails to upgrade its read lock instead of waiting its turn.
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(StoreError::database(Operation::Migrate))?;
-    let found: i64 = transaction
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(StoreError::database(Operation::Migrate))?;
-    if found > LATEST {
-        return Err(StoreError::UnsupportedSchema {
-            found,
-            supported: LATEST,
-        });
-    }
-    if found < 0 || (found == 0 && holds_objects(&transaction)?) {
-        // Versions 1 and later are databases this program made and migrates.
-        // Version 0 is also what every database that never set a version
-        // reports, and SQLite accepts negative versions, so a negative one or
-        // a version-0 database that holds objects of its own is not a Wiki
-        // database and must not be adopted.
-        return Err(StoreError::NotCurrentSchema {
-            found,
-            required: LATEST,
-        });
-    }
-    let applied = usize::try_from(found).map_err(|_| StoreError::Corrupt {
-        what: "schema version",
-    })?;
-    for migration in &MIGRATIONS[applied..] {
-        migration(&transaction).map_err(StoreError::database(Operation::Migrate))?;
-    }
-    transaction
-        .pragma_update(None, "user_version", LATEST)
-        .map_err(StoreError::database(Operation::Migrate))?;
-    transaction
-        .commit()
-        .map_err(StoreError::database(Operation::Migrate))
-}
+pub(super) const REQUIRED_TABLES: [&str; 4] = ["source", "page", "chunk", "chunk_fts"];
 
 #[cfg(test)]
 mod tests {
     use super::super::Store;
     use super::*;
+
+    /// Runs the migrations an in-memory database lacks.
+    fn migrate(connection: &mut Connection) -> rusqlite::Result<()> {
+        let transaction = connection.transaction()?;
+        let applied: u16 =
+            transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        for migration in &MIGRATIONS[usize::from(applied)..] {
+            migration(&transaction)?;
+        }
+        transaction.commit()
+    }
 
     #[test]
     fn the_latest_version_is_the_number_of_migrations() {
