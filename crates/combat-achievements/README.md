@@ -1,7 +1,7 @@
 # Combat achievements
 
 The combat achievement task catalogue, with the points and tiers of completed
-tasks. The source is [`src/lib.rs`](src/lib.rs); the executable contract is
+tasks. The source is [`src/catalogue.rs`](src/catalogue.rs); the executable contract is
 [`tests/contracts.rs`](tests/contracts.rs).
 
 ## Public contract
@@ -13,7 +13,7 @@ The crate provides `Catalogue`, `CombatTier`, `TierAssessment` and
   tier's list. A task is worth its tier's points: 1 for Easy to 6 for
   Grandmaster.
 - `Catalogue::embedded` is the catalogue compiled into the crate. Its sources
-  and how far they were checked are in [`src/tasks.rs`](src/tasks.rs).
+  and how far they were checked are in [`src/catalogue/tasks.rs`](src/catalogue/tasks.rs).
   `Catalogue::from_tiers` builds another one.
 - `assess` takes distinct IDs. IDs the catalogue does not list are returned,
   ascending, and count for no tier and no points. While there are any, the

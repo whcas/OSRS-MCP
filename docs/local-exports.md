@@ -143,7 +143,7 @@ Read-only, no input. Reads OSRS Data Sync's `progress.json` (not the Character E
 - `tiers`: per tier (`easy` to `grandmaster`) `points_per_task` (1 to 6), `completed`, `catalogue_tasks` and `remaining`. `points` is the sum over resolved tasks.
 - **Coverage gaps.** IDs the built-in catalogue does not list, such as tasks the game added later, are returned in `unresolved_task_ids` (at most 64, with `unresolved_count` and `unresolved_truncated`). They count for no tier and no points, so `points` is only a lower bound and `points_exact` is false; `remaining` ignores tasks the catalogue lacks. `catalogue` reports its size, highest ID and retrieval date.
 - Unavailable progress is a failure, never zero: a missing file is `file_not_found`, and a file without a `ca` list is `invalid_export`. An empty `ca` list is a valid zero.
-- The tool names no tasks and checks no requirements. The catalogue holds only IDs and tiers; its provenance and how far it was checked are in `crates/combat-achievements/src/tasks.rs`. It comes from community datasets, not the game, and the smoke test below checks it against your own account.
+- The tool names no tasks and checks no requirements. The catalogue holds only IDs and tiers; its provenance and how far it was checked are in `crates/combat-achievements/src/catalogue/tasks.rs`. It comes from community datasets, not the game, and the smoke test below checks it against your own account.
 
 ### Smoke test for combat achievements
 
