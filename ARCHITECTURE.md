@@ -8,6 +8,7 @@ plan; ordinary work still targets `main`.
 | --- | --- | --- |
 | `osrs-mcp` (repository root) | Existing CLI, application composition, MCP server and tool families, domain/data-access implementations | [Library](src/lib.rs), [MCP server](src/mcp/mod.rs), [application tests](tests/) |
 | `mcp-tool-contract` | Typed MCP endpoint interface and common route adaptation | [README](crates/mcp-tool-contract/README.md), [public API](crates/mcp-tool-contract/src/lib.rs), [contract tests](crates/mcp-tool-contract/tests/contracts.rs) |
+| `mcp-tool-contract-testkit` | Shared checks for contract endpoints through a real SDK client. A development dependency only | [README](crates/mcp-tool-contract-testkit/README.md), [public API](crates/mcp-tool-contract-testkit/src/lib.rs), [contract tests](crates/mcp-tool-contract-testkit/tests/contracts.rs) |
 | `osrs-types` | Shared value types: money, quantities, item identifiers and times. Pure data, no I/O | [README](crates/osrs-types/README.md), [public API](crates/osrs-types/src/lib.rs), [contract tests](crates/osrs-types/tests/contracts.rs) |
 | `profit` | Deterministic profit arithmetic for trades and recipes. Pure, takes plain values | [README](crates/profit/README.md), [public API](crates/profit/src/lib.rs), [contract tests](crates/profit/tests/contracts.rs) |
 | `versioned-sqlite` | Safely opening, checking and migrating a versioned SQLite file | [README](crates/versioned-sqlite/README.md), [public API](crates/versioned-sqlite/src/lib.rs), [contract tests](crates/versioned-sqlite/tests/contracts.rs) |
@@ -21,6 +22,10 @@ persistence, and its tests use the SDK client.
 `osrs-mcp` also depends on `versioned-sqlite`, never the reverse. The Wiki
 database, request queue and gap reports open their files through it. Each keeps
 its own file, schema, migrations and errors. Usage metrics do not use it.
+
+`mcp-tool-contract-testkit` depends on the contract and rmcp. Only test targets
+use it: `osrs-mcp` has it as a dev-dependency. It depends on no endpoint or
+application, and the contract does not depend on it.
 
 All 17 tools are endpoint types that implement the contract and do not depend on
 the server:

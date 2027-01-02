@@ -421,10 +421,200 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::error::Error;
+    use std::fs;
+    use std::path::Path;
+
+    use mcp_tool_contract_testkit::{VERSIONS, call_tool, check_all_tools_called, connect};
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
 
     use super::availability::ReportKinds;
+    use super::test_support::{FakeMarket, provenance};
     use super::*;
+    use crate::gaps::GapReportSetting;
+    use crate::market::{Endpoint, Observed};
+    use crate::runelite::{
+        BANK_FILE_NAME, CHARACTER_FILE_NAME, DATA_SYNC_PROGRESS_FILE_NAME, DIARY_FILE_NAME,
+        EQUIPMENT_FILE_NAME, INVENTORY_FILE_NAME, QUEST_FILE_NAME,
+    };
+    use crate::wiki::QueueWriteSetting;
+    use crate::wiki::commands::{Corpus, ImportRequest, import};
+    use crate::wiki::queue_commands::{self, AddRequest, Motive, QueueTarget};
+
+    const WIKI_EXPORT: &str = r#"<mediawiki xmlns="http://www.mediawiki.org/xml/export-0.11/"
+        version="0.11" xml:lang="en"><siteinfo><sitename>Example Wiki</sitename>
+        <dbname>examplewiki</dbname><base>https://wiki.example/w/Main_Page</base>
+        <generator>MediaWiki 1.45.3</generator><case>first-letter</case><namespaces>
+        <namespace key="0" case="first-letter" /></namespaces></siteinfo>
+        <page><title>Workshop</title><ns>0</ns><id>1</id><revision><id>11</id>
+        <timestamp>2026-03-04T05:06:07Z</timestamp><model>wikitext</model>
+        <format>text/x-wiki</format><text bytes="27" xml:space="preserve">The workshop opens at dawn.</text>
+        </revision></page></mediawiki>"#;
+
+    /// Every local file a tool reads, all synthetic.
+    fn synthetic_files() -> TempDir {
+        let directory = TempDir::with_prefix("osrs-mcp-coverage-").unwrap();
+        for (file, content) in [
+            (
+                CHARACTER_FILE_NAME,
+                include_str!("../../tests/fixtures/runelite_export/character.synthetic.json"),
+            ),
+            (
+                BANK_FILE_NAME,
+                include_str!("../../tests/fixtures/runelite_export/bank.synthetic.json"),
+            ),
+            (
+                EQUIPMENT_FILE_NAME,
+                include_str!("../../tests/fixtures/runelite_export/equipment.synthetic.json"),
+            ),
+            (
+                INVENTORY_FILE_NAME,
+                include_str!("../../tests/fixtures/runelite_export/inventory.synthetic.json"),
+            ),
+            (
+                QUEST_FILE_NAME,
+                include_str!("../../tests/fixtures/runelite_export/quests.synthetic.json"),
+            ),
+            (
+                DIARY_FILE_NAME,
+                include_str!("../../tests/fixtures/runelite_export/diaries.synthetic.json"),
+            ),
+            (
+                DATA_SYNC_PROGRESS_FILE_NAME,
+                include_str!("../../tests/fixtures/data_sync/progress.synthetic.json"),
+            ),
+            ("export.xml", WIKI_EXPORT),
+        ] {
+            fs::write(directory.path().join(file), content).unwrap();
+        }
+        import(&ImportRequest {
+            export: directory.path().join("export.xml"),
+            database: directory.path().join("wiki.sqlite"),
+        })
+        .expect("synthetic import");
+        // The queue exists, so that it can be read where writes to it are off.
+        queue_commands::add(&AddRequest {
+            target: QueueTarget {
+                queue: directory.path().join("queue.sqlite"),
+                corpus: Corpus {
+                    database: directory.path().join("wiki.sqlite"),
+                    site: None,
+                },
+            },
+            titles: vec!["Forge".to_owned()],
+            motive: Motive {
+                reason: "seeded".to_owned(),
+                priority: None,
+            },
+        })
+        .expect("request added");
+        directory
+    }
+
+    /// One successful call for each tool that every configuration lists.
+    fn read_calls() -> [(&'static str, Value); 15] {
+        let trade = json!({ "buy_price_gp": 1, "sell_price_gp": 2, "quantity": 1 });
+        [
+            ("bank_contents", json!({})),
+            (
+                "calculate_profit",
+                json!({ "trade": trade, "fees": { "kind": "none" } }),
+            ),
+            ("character_summary", json!({})),
+            ("combat_achievements", json!({})),
+            ("diary_status", json!({})),
+            ("equipment_contents", json!({})),
+            ("inventory_contents", json!({})),
+            ("item_prices", json!({ "item_id": 1 })),
+            ("item_search", json!({ "item_id": 1 })),
+            ("quest_status", json!({})),
+            ("server_info", json!({})),
+            ("wiki_page", json!({ "title": "Workshop" })),
+            ("wiki_requests", json!({})),
+            ("wiki_search", json!({ "query": "dawn" })),
+            ("wiki_status", json!({})),
+        ]
+    }
+
+    type Calls = Vec<(&'static str, Value)>;
+
+    /// The sources of each write configuration, with one successful call for
+    /// each write tool it offers.
+    fn write_configurations(directory: &Path) -> [(ServerSources, Calls); 5] {
+        let wiki = LocalWikiSource::new(directory.join("wiki.sqlite"))
+            .with_queue(directory.join("queue.sqlite"));
+        let read_only_wiki = wiki.clone().with_queue_writes(QueueWriteSetting::Off);
+        let reports = GapReportSource::new(directory.join("gaps.sqlite"));
+        let no_reports = reports.clone().with_writes(GapReportSetting::Off);
+        let sources = |wiki: &LocalWikiSource, gaps: &GapReportSource| ServerSources {
+            export: LocalExportSource::new(directory.to_path_buf()),
+            data_sync: DataSyncSource::new(directory.to_path_buf()),
+            wiki: wiki.clone(),
+            gaps: gaps.clone(),
+        };
+        let request_pages = || {
+            let arguments = json!({ "titles": ["Bank"], "reason": "needed" });
+            (wiki_request_pages::TOOL_NAME, arguments)
+        };
+        let report_capability = || {
+            let arguments = json!({ "kind": "missing_capability", "task": "t", "needed": "n" });
+            (gap_report::TOOL_NAME, arguments)
+        };
+        let report_page = || {
+            let arguments = json!({ "kind": "missing_page", "page": "Anvil", "task": "t" });
+            (gap_report::TOOL_NAME, arguments)
+        };
+        let unconfigured = GapReportSource::unconfigured();
+        [
+            (sources(&read_only_wiki, &unconfigured), vec![]),
+            (sources(&wiki, &no_reports), vec![request_pages()]),
+            (
+                sources(&read_only_wiki, &reports),
+                vec![report_capability()],
+            ),
+            (
+                sources(&wiki, &unconfigured),
+                vec![request_pages(), report_page()],
+            ),
+            (
+                sources(&wiki, &reports),
+                vec![request_pages(), report_capability()],
+            ),
+        ]
+    }
+
+    // The names compared come from discovery, so a tool added to the server
+    // fails here until it has a call.
+    #[tokio::test]
+    async fn every_listed_tool_is_called_successfully_in_each_write_configuration() {
+        for version in VERSIONS {
+            let files = synthetic_files();
+            for (sources, writes) in write_configurations(files.path()) {
+                let market = FakeMarket::with_mapping_and_latest(
+                    Ok(Observed {
+                        value: Vec::new(),
+                        provenance: provenance(Endpoint::Mapping, 0),
+                    }),
+                    Ok(Observed {
+                        value: BTreeMap::new(),
+                        provenance: provenance(Endpoint::Latest, 0),
+                    }),
+                );
+                let server = OsrsMcpServer::with_market(market, sources).unwrap();
+                let client = connect(server, &version).await.unwrap();
+
+                for (tool, arguments) in read_calls().into_iter().chain(writes) {
+                    let result = call_tool(&client, tool, Some(&arguments)).await.unwrap();
+                    assert_ne!(result.is_error, Some(true), "{version} {tool}: {result:?}");
+                }
+
+                check_all_tools_called(&client).await.unwrap();
+                client.close().await.unwrap();
+            }
+        }
+    }
 
     fn cause() -> Cause {
         Box::new(std::io::Error::other("pipe closed"))

@@ -10,14 +10,15 @@
 use std::fs;
 
 use jiff::Timestamp;
+use mcp_tool_contract_testkit::{
+    VERSIONS, check_malformed, negotiated, protocol_error, success, tool_error, wire_result,
+};
 use osrs_mcp::gaps::{GapReport, GapReportSource, GapStore, MAX_OPEN_REPORTS, MissingCapability};
 use osrs_mcp::mcp::ServerSources;
 use osrs_mcp::wiki::LocalWikiSource;
 use serde_json::{Value, json};
 
-use crate::fixture::{Config, REPORTING, Stores, connect, shut_down};
-use crate::protocol_error::protocol_error;
-use crate::wire::{self, VERSIONS, negotiated, tool_error, wire_result};
+use crate::fixture::{Config, REPORTING, Stores, connect};
 
 const TOOL: &str = "report_gap";
 
@@ -33,10 +34,10 @@ it. Carry on answering the person's question; do not report the same gap again i
 pub(crate) const NOT_CONFIGURED: &str = r#"{"status":"not_configured","message":"No gap report file is configured. Set OSRS_MCP_GAP_REPORTS to the file reports should be kept in; it is created if it does not exist. Carry on answering without it."}"#;
 
 fn recorded(kind: &str, is_new: bool, times: u64) -> Value {
-    wire::success(&format!(
+    success(&format!(
         r#"{{"is_new":{is_new},"kind":"{kind}","next_steps":{},"status":"ok","times_reported":{times}}}"#,
         json!(NEXT_STEPS),
-    ))
+    )).unwrap()
 }
 
 fn queued(title: &str) -> Value {
@@ -44,13 +45,13 @@ fn queued(title: &str) -> Value {
 }
 
 fn queued_for(site: &str, base: &str, title: &str) -> Value {
-    wire::success(&format!(
+    success(&format!(
         r#"{{"kind":"missing_page","next_steps":{},"requested_page":{},"source":{{"base_url":{},"site_name":{}}},"status":"ok"}}"#,
         json!(PAGE_NEXT_STEPS),
         json!(title),
         json!(base),
         json!(site),
-    ))
+    )).unwrap()
 }
 
 /// A typed failure: its JSON text, in the order the fields are serialised.
@@ -80,15 +81,15 @@ fn missing_page(page: &str) -> Value {
 
 async fn assert_calls(stores: &Stores, config: Config, cases: &[(Value, Value)]) {
     for version in VERSIONS {
-        let (client, server) = connect(stores.sources(config), &version).await;
+        let client = connect(stores.sources(config), &version).await;
         for (arguments, expected) in cases {
             assert_eq!(
-                wire_result(&client, TOOL, Some(arguments)).await,
+                wire_result(&client, TOOL, Some(arguments)).await.unwrap(),
                 negotiated(expected.clone(), &version),
                 "{config:?} {version:?} {arguments}"
             );
         }
-        shut_down(client, server).await;
+        client.close().await.unwrap();
     }
 }
 
@@ -96,7 +97,7 @@ async fn assert_calls(stores: &Stores, config: Config, cases: &[(Value, Value)])
 async fn capability_and_retrieval_reports_are_counted_in_the_report_file() {
     for version in VERSIONS {
         let stores = Stores::new();
-        let (client, server) = connect(stores.sources(Config::Both), &version).await;
+        let client = connect(stores.sources(Config::Both), &version).await;
         let cases = [
             (
                 capability("Screen by volume"),
@@ -115,7 +116,7 @@ async fn capability_and_retrieval_reports_are_counted_in_the_report_file() {
         ];
         for (arguments, expected) in cases {
             assert_eq!(
-                wire_result(&client, TOOL, Some(&arguments)).await,
+                wire_result(&client, TOOL, Some(&arguments)).await.unwrap(),
                 negotiated(expected, &version),
                 "{version:?} {arguments}"
             );
@@ -123,7 +124,7 @@ async fn capability_and_retrieval_reports_are_counted_in_the_report_file() {
 
         assert_eq!(stores.reported().len(), 2);
         assert!(!stores.queue().exists());
-        shut_down(client, server).await;
+        client.close().await.unwrap();
     }
 }
 
@@ -131,7 +132,7 @@ async fn capability_and_retrieval_reports_are_counted_in_the_report_file() {
 async fn missing_pages_are_queued_and_no_report_is_written() {
     for version in VERSIONS {
         let stores = Stores::new();
-        let (client, server) = connect(stores.sources(Config::Both), &version).await;
+        let client = connect(stores.sources(Config::Both), &version).await;
         let cases = [
             ("fairy_rings", "Fairy rings"),
             ("Shed", "Garden shed"),
@@ -140,7 +141,9 @@ async fn missing_pages_are_queued_and_no_report_is_written() {
         ];
         for (page, title) in cases {
             assert_eq!(
-                wire_result(&client, TOOL, Some(&missing_page(page))).await,
+                wire_result(&client, TOOL, Some(&missing_page(page)))
+                    .await
+                    .unwrap(),
                 negotiated(queued(title), &version),
                 "{version:?} {page}"
             );
@@ -155,7 +158,7 @@ async fn missing_pages_are_queued_and_no_report_is_written() {
             ]
         );
         assert!(!stores.reports().exists());
-        shut_down(client, server).await;
+        client.close().await.unwrap();
     }
 }
 
@@ -180,12 +183,12 @@ async fn a_missing_page_is_looked_up_and_queued_at_the_named_site() {
         for (site, base, _) in SITES {
             stores.import_site(site, base);
         }
-        let (client, server) = connect(stores.sources(Config::Queue), &version).await;
+        let client = connect(stores.sources(Config::Queue), &version).await;
         for (site, base, title) in SITES {
             let mut arguments = missing_page(title);
             arguments["site"] = json!(site);
             assert_eq!(
-                wire_result(&client, TOOL, Some(&arguments)).await,
+                wire_result(&client, TOOL, Some(&arguments)).await.unwrap(),
                 negotiated(queued_for(site, base, title), &version),
                 "{version:?} {site}"
             );
@@ -199,7 +202,7 @@ async fn a_missing_page_is_looked_up_and_queued_at_the_named_site() {
                 "{site}"
             );
         }
-        shut_down(client, server).await;
+        client.close().await.unwrap();
     }
 }
 
@@ -218,13 +221,13 @@ async fn leniently_decoded_arguments_stay_accepted() {
     no_tools["tools"] = json!([]);
 
     for (count, arguments) in (2..).zip([nulls, unit_as_map, no_tools]) {
-        let (client, server) = connect(stores.sources(Config::ReportFile), &VERSIONS[0]).await;
+        let client = connect(stores.sources(Config::ReportFile), &VERSIONS[0]).await;
         assert_eq!(
-            wire_result(&client, TOOL, Some(&arguments)).await,
+            wire_result(&client, TOOL, Some(&arguments)).await.unwrap(),
             recorded("missing_capability", false, count),
             "{arguments}"
         );
-        shut_down(client, server).await;
+        client.close().await.unwrap();
     }
 
     let mut page_as_map = missing_page("Fairy rings");
@@ -248,15 +251,15 @@ async fn assert_failure(
     expected: &Value,
 ) {
     for version in VERSIONS {
-        let (client, server) = connect(sources.clone(), &version).await;
+        let client = connect(sources.clone(), &version).await;
         let before = stores.snapshot();
         assert_eq!(
-            wire_result(&client, TOOL, Some(arguments)).await,
+            wire_result(&client, TOOL, Some(arguments)).await.unwrap(),
             negotiated(expected.clone(), &version),
             "{version:?} {arguments}"
         );
         assert_eq!(stores.snapshot(), before, "{arguments}");
-        shut_down(client, server).await;
+        client.close().await.unwrap();
     }
 }
 
@@ -671,17 +674,19 @@ async fn invalid_values_are_protocol_errors_that_write_nothing() {
             stores.sources(Config::Both),
             stores.queue_writes_off(),
         ] {
-            let (client, server) = connect(sources, &version).await;
+            let client = connect(sources, &version).await;
             let before = stores.snapshot();
             for (arguments, message) in &cases {
                 assert_eq!(
-                    protocol_error(&client, TOOL, Some(arguments)).await,
+                    protocol_error(&client, TOOL, Some(arguments))
+                        .await
+                        .unwrap(),
                     json!({ "code": -32602, "message": message }),
                     "{version:?} {arguments}"
                 );
             }
             assert_eq!(stores.snapshot(), before);
-            shut_down(client, server).await;
+            client.close().await.unwrap();
         }
     }
 }
@@ -706,11 +711,11 @@ async fn malformed_arguments_are_one_text_tool_error_that_writes_nothing() {
     let stores = Stores::new();
     for version in VERSIONS {
         for config in REPORTING {
-            let (client, server) = connect(stores.sources(config), &version).await;
+            let client = connect(stores.sources(config), &version).await;
             let before = stores.snapshot();
-            wire::assert_malformed(&client, TOOL, &cases).await;
+            check_malformed(&client, TOOL, &cases).await.unwrap();
             assert_eq!(stores.snapshot(), before);
-            shut_down(client, server).await;
+            client.close().await.unwrap();
         }
     }
 }
@@ -737,17 +742,19 @@ async fn where_it_is_not_offered_every_call_is_refused_and_writes_nothing() {
     ];
     for version in VERSIONS {
         for sources in &unoffered {
-            let (client, server) = connect(sources.clone(), &version).await;
+            let client = connect(sources.clone(), &version).await;
             let before = stores.snapshot();
             for arguments in &calls {
                 assert_eq!(
-                    protocol_error(&client, TOOL, arguments.as_ref()).await,
+                    protocol_error(&client, TOOL, arguments.as_ref())
+                        .await
+                        .unwrap(),
                     json!({ "code": -32602, "message": "tool not found" }),
                     "{version:?} {arguments:?}"
                 );
             }
             assert_eq!(stores.snapshot(), before);
-            shut_down(client, server).await;
+            client.close().await.unwrap();
         }
     }
 }

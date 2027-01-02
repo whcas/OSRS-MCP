@@ -217,11 +217,11 @@ impl McpTool for ItemPrices {
 
 #[cfg(test)]
 mod tests {
+    use mcp_tool_contract_testkit::{call_tool, error_text, success, tool_error};
     use serde_json::{Value, json};
 
     use super::super::test_support::{
-        FakeMarket, assert_calls, assert_discovery_entry, assert_malformed, call_tool, connect,
-        error_text, provenance, success, tool_error,
+        FakeMarket, assert_calls, assert_discovery_entry, assert_malformed, connect, provenance,
     };
     use super::*;
     use crate::market::{Endpoint, MarketDataError, TimedPrice};
@@ -425,7 +425,9 @@ mod tests {
         let market = FakeMarket::with_latest(Ok(latest_with(Some(entry))));
         let client = connect(&market).await;
 
-        let result = call_tool(&client, "item_prices", json!({ "item_id": 2 })).await;
+        let result = call_tool(&client, "item_prices", Some(&json!({ "item_id": 2 })))
+            .await
+            .unwrap();
         drop(client);
 
         assert_ne!(result.is_error, Some(true), "result: {result:?}");
@@ -446,7 +448,9 @@ mod tests {
             json!({ "item_id": -1 }),
             json!({ "item_id": 2, "extra": true }),
         ] {
-            let result = call_tool(&client, "item_prices", arguments).await;
+            let result = call_tool(&client, "item_prices", Some(&arguments))
+                .await
+                .unwrap();
             assert_eq!(result.is_error, Some(true), "result: {result:?}");
         }
         drop(client);
@@ -463,11 +467,13 @@ mod tests {
         let market = FakeMarket::with_latest(Err(failure));
         let client = connect(&market).await;
 
-        let result = call_tool(&client, "item_prices", json!({ "item_id": 2 })).await;
+        let result = call_tool(&client, "item_prices", Some(&json!({ "item_id": 2 })))
+            .await
+            .unwrap();
         drop(client);
 
         assert_eq!(
-            error_text(&result),
+            error_text(&result).unwrap(),
             "Hardcore latest response exceeded 1024 bytes"
         );
         assert_eq!(market.requests(), 1, "no retry");
@@ -503,11 +509,11 @@ mod tests {
                 low: Some(timed(140, RETRIEVED_AT - 120)),
             }),
             &[
-                (json!({ "item_id": 2 }), success(FRESH)),
+                (json!({ "item_id": 2 }), success(FRESH).unwrap()),
                 // An explicit null is an omitted argument.
                 (
                     json!({ "item_id": 2, "max_age_seconds": null }),
-                    success(FRESH),
+                    success(FRESH).unwrap(),
                 ),
             ],
         )
@@ -517,7 +523,7 @@ mod tests {
                 high: Some(timed(150, RETRIEVED_AT - 7_200)),
                 low: Some(timed(140, RETRIEVED_AT + 90)),
             }),
-            &[(json!({ "item_id": 2 }), success(STALE_AND_FUTURE))],
+            &[(json!({ "item_id": 2 }), success(STALE_AND_FUTURE).unwrap())],
         )
         .await;
     }
@@ -535,7 +541,7 @@ mod tests {
             }),
             &[(
                 json!({ "item_id": 2, "max_age_seconds": 0 }),
-                success(CROSSED),
+                success(CROSSED).unwrap(),
             )],
         )
         .await;
@@ -546,11 +552,15 @@ mod tests {
             }),
             &[(
                 json!({ "item_id": 2, "max_age_seconds": 2_592_000 }),
-                success(ONE_SIDE),
+                success(ONE_SIDE).unwrap(),
             )],
         )
         .await;
-        assert_observed(None, &[(json!({ "item_id": 2 }), success(OMITTED))]).await;
+        assert_observed(
+            None,
+            &[(json!({ "item_id": 2 }), success(OMITTED).unwrap())],
+        )
+        .await;
     }
 
     #[tokio::test]

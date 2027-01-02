@@ -1,0 +1,22 @@
+[package]
+name = "mcp-tool-contract-testkit"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Shared contract checks for OSRS MCP endpoints; a development dependency only"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+mcp-tool-contract = { path = "../mcp-tool-contract" }
+rmcp = { workspace = true, features = ["client", "server", "macros"] }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "io-util"] }
+
+[dev-dependencies]
+serde.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "time"] }
+
+[lints]
+workspace = true

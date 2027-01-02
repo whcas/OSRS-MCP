@@ -13,4 +13,4 @@ Follow the root [AGENTS.md](../../AGENTS.md) and
   replace endpoint validation. Do not change public guarantees without the
   architect/maintainer's agreement and consumer verification.
 - Keep fixtures/test wiring in tests. The contract must not depend on its own
-  future testkit. Run the named public contract suite and workspace checks.
+  [testkit](../mcp-tool-contract-testkit/README.md). Run the named public contract suite and workspace checks.

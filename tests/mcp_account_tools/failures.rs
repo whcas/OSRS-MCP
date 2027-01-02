@@ -5,12 +5,12 @@
 use std::fs;
 use std::path::PathBuf;
 
+use mcp_tool_contract_testkit::{VERSIONS, negotiated, tool_error, wire_result};
 use osrs_mcp::mcp::ServerSources;
 use osrs_mcp::runelite::{DataSyncSource, LocalExportSource};
 use serde_json::{Value, json};
 
-use super::wire::{self, negotiated, tool_error};
-use super::{Directories, VERSIONS, close, connect};
+use super::{Directories, connect};
 
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * KIB;
@@ -97,18 +97,20 @@ async fn assert_failures(
     expected: impl Fn(&Reader) -> String,
 ) {
     for version in VERSIONS {
-        let (client, server) = connect(sources(), &version).await;
+        let client = connect(sources(), &version).await;
         for reader in readers {
             let arguments = reader.arguments();
             assert_eq!(
-                wire::wire_result(&client, reader.tool, arguments.as_ref()).await,
+                wire_result(&client, reader.tool, arguments.as_ref())
+                    .await
+                    .unwrap(),
                 negotiated(tool_error(&expected(reader)), &version),
                 "{version:?} {} {}",
                 reader.tool,
                 reader.file
             );
         }
-        close(client, server).await;
+        client.close().await.unwrap();
     }
 }
 

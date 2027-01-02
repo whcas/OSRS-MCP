@@ -3,13 +3,14 @@
 
 use std::fs;
 
+use mcp_tool_contract_testkit::{
+    VERSIONS, check_malformed, negotiated, protocol_error, success, tool_error, wire_result,
+};
 use osrs_mcp::mcp::ServerSources;
 use osrs_mcp::wiki::LocalWikiSource;
 use serde_json::{Value, json};
 
-use crate::fixture::{Config, Stores, connect, shut_down};
-use crate::protocol_error::protocol_error;
-use crate::wire::{self, VERSIONS, negotiated, tool_error, wire_result};
+use crate::fixture::{Config, Stores, connect};
 
 const TOOL: &str = "request_wiki_pages";
 
@@ -20,12 +21,12 @@ Special:Export on the Wiki, imports the XML with `osrs-mcp wiki import`, then ru
 
 /// The whole successful result for `requested`.
 fn requested(titles: &[&str]) -> Value {
-    wire::success(&format!(
+    success(&format!(
         r#"{{"next_steps":{},"requested":{},"requested_count":{},"source":{{"base_url":"https://wiki.example/w/Main_Page","site_name":"Example Wiki"}},"status":"ok"}}"#,
         json!(NEXT_STEPS),
         json!(titles),
         titles.len(),
-    ))
+    )).unwrap()
 }
 
 /// A typed failure: its JSON text, in the order the fields are serialised.
@@ -44,7 +45,7 @@ fn request(titles: &[&str], reason: &str) -> Value {
 async fn successful_results_keep_their_content_and_write_the_queue() {
     for version in VERSIONS {
         let stores = Stores::new();
-        let (client, server) = connect(stores.sources(Config::PageRequests), &version).await;
+        let client = connect(stores.sources(Config::PageRequests), &version).await;
         let cases = [
             (
                 json!({
@@ -67,7 +68,7 @@ async fn successful_results_keep_their_content_and_write_the_queue() {
         ];
         for (arguments, expected) in cases {
             assert_eq!(
-                wire_result(&client, TOOL, Some(&arguments)).await,
+                wire_result(&client, TOOL, Some(&arguments)).await.unwrap(),
                 negotiated(expected, &version),
                 "{version:?} {arguments}"
             );
@@ -89,7 +90,7 @@ async fn successful_results_keep_their_content_and_write_the_queue() {
             ]
         );
         assert!(!stores.reports().exists());
-        shut_down(client, server).await;
+        client.close().await.unwrap();
     }
 }
 
@@ -118,15 +119,15 @@ async fn assert_failure_with(
     expected: &Value,
 ) {
     for version in VERSIONS {
-        let (client, server) = connect(sources.clone(), &version).await;
+        let client = connect(sources.clone(), &version).await;
         let before = stores.snapshot();
         assert_eq!(
-            wire_result(&client, TOOL, Some(arguments)).await,
+            wire_result(&client, TOOL, Some(arguments)).await.unwrap(),
             negotiated(expected.clone(), &version),
             "{version:?} {arguments}"
         );
         assert_eq!(stores.snapshot(), before, "{arguments}");
-        shut_down(client, server).await;
+        client.close().await.unwrap();
     }
 }
 
@@ -274,17 +275,19 @@ async fn invalid_values_are_protocol_errors_that_write_nothing() {
                 ..ServerSources::default()
             },
         ] {
-            let (client, server) = connect(sources, &version).await;
+            let client = connect(sources, &version).await;
             let before = stores.snapshot();
             for (arguments, message) in &cases {
                 assert_eq!(
-                    protocol_error(&client, TOOL, Some(arguments)).await,
+                    protocol_error(&client, TOOL, Some(arguments))
+                        .await
+                        .unwrap(),
                     json!({ "code": -32602, "message": message }),
                     "{version:?} {arguments}"
                 );
             }
             assert_eq!(stores.snapshot(), before);
-            shut_down(client, server).await;
+            client.close().await.unwrap();
         }
     }
 }
@@ -308,11 +311,11 @@ async fn malformed_arguments_are_one_text_tool_error_that_writes_nothing() {
     ];
     let stores = Stores::new();
     for version in VERSIONS {
-        let (client, server) = connect(stores.sources(Config::Both), &version).await;
+        let client = connect(stores.sources(Config::Both), &version).await;
         let before = stores.snapshot();
-        wire::assert_malformed(&client, TOOL, &cases).await;
+        check_malformed(&client, TOOL, &cases).await.unwrap();
         assert_eq!(stores.snapshot(), before);
-        shut_down(client, server).await;
+        client.close().await.unwrap();
     }
 }
 
@@ -333,17 +336,19 @@ async fn where_it_is_not_offered_every_call_is_refused_and_writes_nothing() {
     ];
     for version in VERSIONS {
         for sources in &unoffered {
-            let (client, server) = connect(sources.clone(), &version).await;
+            let client = connect(sources.clone(), &version).await;
             let before = stores.snapshot();
             for arguments in &calls {
                 assert_eq!(
-                    protocol_error(&client, TOOL, arguments.as_ref()).await,
+                    protocol_error(&client, TOOL, arguments.as_ref())
+                        .await
+                        .unwrap(),
                     json!({ "code": -32602, "message": "tool not found" }),
                     "{version:?} {arguments:?}"
                 );
             }
             assert_eq!(stores.snapshot(), before);
-            shut_down(client, server).await;
+            client.close().await.unwrap();
         }
     }
 }

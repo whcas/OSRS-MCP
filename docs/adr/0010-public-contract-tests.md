@@ -42,6 +42,10 @@ endpoint-crate -------------> mcp-tool-contract
 
 The first MCP tool contract design must specify what the shared contract guarantees, what is endpoint-specific, how cases are applied to each implementation and how coverage of the actual registry is checked. The exact trait shape, testkit API, and coverage mechanism are reserved for that design/implementation work.
 
+### The MCP tool testkit
+
+[`mcp-tool-contract-testkit`](../../crates/mcp-tool-contract-testkit/README.md) is that library for the MCP tool contract, added (#237) when a second crate needed the same checks. It returns failures instead of panicking. Its registry coverage compares discovery with the calls that succeeded on one connection, so a consumer calls every tool it lists on the connection it checks. The contract's own suite keeps its local helpers.
+
 ### Execution
 
 When the Cargo workspace is introduced, update the existing shared check script and CI as needed so they run all intended members and contract/conformance suites with locked dependencies. Preserve current formatting, lint, build, unit, regression and end-to-end guarantees. The same checks must be runnable locally; externally dependent verification remains explicitly opt-in. This ADR records the policy, not the creation of crates, test libraries or new CI jobs.

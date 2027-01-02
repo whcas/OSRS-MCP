@@ -8,12 +8,12 @@
 //! is compared exactly.
 
 use jiff::Timestamp;
+use mcp_tool_contract_testkit::{Client, VERSIONS, negotiated, success, wire_result};
 use osrs_mcp::mcp::ServerSources;
 use rmcp::model::ProtocolVersion;
 use serde_json::{Value, json};
 
-use super::wire::{self, negotiated, success};
-use super::{Client, Directories, VERSIONS, close, connect};
+use super::{Directories, connect};
 
 const EXPORTER_MEANING: &str = "Time of the last change to the exported data. It is not when this \
     file was read and does not show whether the player is online.";
@@ -71,7 +71,7 @@ async fn assert_results(
         .expect("timestamp");
     for arguments in arguments {
         let before = Timestamp::now();
-        let actual = wire::wire_result(client, tool, arguments.as_ref()).await;
+        let actual = wire_result(client, tool, arguments.as_ref()).await.unwrap();
         let after = Timestamp::now();
 
         let context = format!("{version:?} {tool} {arguments:?}");
@@ -88,7 +88,7 @@ async fn assert_results(
         expected["exported_at_in_future"] = json!(exported_at > read);
         assert_eq!(
             actual,
-            negotiated(success(&expected.to_string()), version),
+            negotiated(success(&expected.to_string()).unwrap(), version),
             "{context}"
         );
     }
@@ -141,7 +141,7 @@ async fn character_summary_reports_skills_and_ignores_arguments() {
     );
 
     for version in VERSIONS {
-        let (client, server) = connect(directories.sources(), &version).await;
+        let client = connect(directories.sources(), &version).await;
         assert_results(
             &client,
             &version,
@@ -150,7 +150,7 @@ async fn character_summary_reports_skills_and_ignores_arguments() {
             &expected,
         )
         .await;
-        close(client, server).await;
+        client.close().await.unwrap();
     }
 }
 
@@ -193,14 +193,14 @@ async fn equipment_and_inventory_are_returned_whole_and_ignore_arguments() {
     );
 
     for version in VERSIONS {
-        let (client, server) = connect(directories.sources(), &version).await;
+        let client = connect(directories.sources(), &version).await;
         for (tool, expected) in [
             ("equipment_contents", &equipment),
             ("inventory_contents", &inventory),
         ] {
             assert_results(&client, &version, tool, &ignored_arguments(), expected).await;
         }
-        close(client, server).await;
+        client.close().await.unwrap();
     }
 }
 
@@ -245,7 +245,7 @@ async fn bank_contents_browses_and_filters() {
     }));
 
     for version in VERSIONS {
-        let (client, server) = connect(directories.sources(), &version).await;
+        let client = connect(directories.sources(), &version).await;
         let browse = [
             None,
             Some(json!({})),
@@ -258,7 +258,7 @@ async fn bank_contents_browses_and_filters() {
             Some(json!({ "item_ids": [4151, 4151, 7, 4151], "offset": 1, "limit": 1 })),
         ];
         assert_results(&client, &version, "bank_contents", &filter, &filtered).await;
-        close(client, server).await;
+        client.close().await.unwrap();
     }
 }
 
@@ -299,7 +299,7 @@ async fn quest_status_filters_and_pages() {
     }));
 
     for version in VERSIONS {
-        let (client, server) = connect(directories.sources(), &version).await;
+        let client = connect(directories.sources(), &version).await;
         let browse = [
             None,
             Some(json!({})),
@@ -311,7 +311,7 @@ async fn quest_status_filters_and_pages() {
             Some(json!({ "state": { "in_progress": null }, "limit": 1 })),
         ];
         assert_results(&client, &version, "quest_status", &filter, &in_progress).await;
-        close(client, server).await;
+        client.close().await.unwrap();
     }
 }
 
@@ -398,7 +398,7 @@ async fn diary_status_reads_the_character_exporter() {
             export: directories.export_source(),
             ..ServerSources::default()
         };
-        let (client, server) = connect(sources, &version).await;
+        let client = connect(sources, &version).await;
         let browse = [
             None,
             Some(json!({})),
@@ -410,16 +410,16 @@ async fn diary_status_reads_the_character_exporter() {
         ];
         assert_results(&client, &version, "diary_status", &browse, &everything).await;
         assert_results(&client, &version, "diary_status", &named_arguments, &named).await;
-        close(client, server).await;
+        client.close().await.unwrap();
 
         // With it, the exporter is read only on request.
-        let (client, server) = connect(directories.sources(), &version).await;
+        let client = connect(directories.sources(), &version).await;
         let explicit = [
             Some(json!({ "source": "character_exporter" })),
             Some(json!({ "source": { "character_exporter": null } })),
         ];
         assert_results(&client, &version, "diary_status", &explicit, &everything).await;
-        close(client, server).await;
+        client.close().await.unwrap();
     }
 }
 
@@ -451,14 +451,14 @@ async fn diary_status_reads_data_sync_by_default_when_it_is_configured() {
     }));
 
     for version in VERSIONS {
-        let (client, server) = connect(directories.sources(), &version).await;
+        let client = connect(directories.sources(), &version).await;
         let arguments = [
             None,
             Some(json!({})),
             Some(json!({ "source": "osrs_data_sync" })),
         ];
         assert_results(&client, &version, "diary_status", &arguments, &expected).await;
-        close(client, server).await;
+        client.close().await.unwrap();
     }
 }
 
@@ -496,7 +496,7 @@ async fn combat_achievements_resolves_ids_and_ignores_arguments() {
     }));
 
     for version in VERSIONS {
-        let (client, server) = connect(directories.sources(), &version).await;
+        let client = connect(directories.sources(), &version).await;
         assert_results(
             &client,
             &version,
@@ -505,6 +505,6 @@ async fn combat_achievements_resolves_ids_and_ignores_arguments() {
             &expected,
         )
         .await;
-        close(client, server).await;
+        client.close().await.unwrap();
     }
 }

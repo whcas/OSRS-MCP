@@ -237,11 +237,12 @@ impl McpTool for ItemSearch {
 
 #[cfg(test)]
 mod tests {
+    use mcp_tool_contract_testkit::{Client, call_tool, error_text, success, tool_error};
+    use rmcp::model::CallToolResult;
     use serde_json::{Value, json};
 
     use super::super::test_support::{
-        FakeMarket, assert_calls, assert_discovery_entry, assert_malformed, call_tool, connect,
-        error_text, provenance, success, tool_error,
+        FakeMarket, assert_calls, assert_discovery_entry, assert_malformed, connect, provenance,
     };
     use super::*;
     use crate::market::{Endpoint, MarketDataError, TransportKind};
@@ -282,11 +283,10 @@ mod tests {
         ])
     }
 
-    async fn call_item_search(
-        client: &rmcp::service::RunningService<rmcp::service::RoleClient, ()>,
-        arguments: Value,
-    ) -> rmcp::model::CallToolResult {
-        call_tool(client, "item_search", arguments).await
+    async fn call_item_search(client: &Client, arguments: Value) -> CallToolResult {
+        call_tool(client, "item_search", Some(&arguments))
+            .await
+            .unwrap()
     }
 
     #[test]
@@ -483,7 +483,7 @@ mod tests {
         let result = call_item_search(&client, json!({"item_id": 3})).await;
         drop(client);
         assert_eq!(
-            error_text(&result),
+            error_text(&result).unwrap(),
             "An item name selected by item_search exceeds 256 UTF-8 bytes"
         );
         assert_eq!(market.requests(), 3);
@@ -521,7 +521,7 @@ mod tests {
         drop(client);
 
         assert_eq!(
-            error_text(&result),
+            error_text(&result).unwrap(),
             "Hardcore mapping endpoint returned HTTP 429"
         );
         assert_eq!(market.requests(), 1, "no retry");
@@ -564,18 +564,24 @@ mod tests {
             "item_search",
             1,
             &[
-                (json!({ "name": "cannonball" }), success(BOTH)),
-                (json!({ "name": "cannonball", "limit": 1 }), success(FIRST)),
-                (json!({ "item_id": 3 }), success(BY_ID)),
-                (json!({ "name": "zzzz" }), success(EMPTY)),
+                (json!({ "name": "cannonball" }), success(BOTH).unwrap()),
+                (
+                    json!({ "name": "cannonball", "limit": 1 }),
+                    success(FIRST).unwrap(),
+                ),
+                (json!({ "item_id": 3 }), success(BY_ID).unwrap()),
+                (json!({ "name": "zzzz" }), success(EMPTY).unwrap()),
                 // An explicit null is an omitted argument.
                 (
                     json!({ "item_id": null, "name": "cannonball", "limit": null }),
-                    success(BOTH),
+                    success(BOTH).unwrap(),
                 ),
-                (json!({ "item_id": 3, "name": null }), success(BY_ID)),
+                (
+                    json!({ "item_id": 3, "name": null }),
+                    success(BY_ID).unwrap(),
+                ),
                 // The length limit applies after trimming.
-                (json!({ "name": padded }), success(BOTH)),
+                (json!({ "name": padded }), success(BOTH).unwrap()),
             ],
         )
         .await;
