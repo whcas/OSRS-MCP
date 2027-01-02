@@ -29,26 +29,6 @@ its own file, schema, migrations and errors. Usage metrics do not use it.
 use it: `osrs-mcp` and `profit-tools` have it as a dev-dependency. It depends on
 no endpoint or application, and the contract does not depend on it.
 
-## Dependency rules
-
-`tests/workspace_boundaries.rs` checks these rules from `cargo metadata` on every
-`cargo test`, so a wrong dependency fails `scripts/check.sh` and CI. Its `LAYERS`
-table gives each workspace crate one layer. A crate missing from the table, a
-table line naming no crate, and a crate listed twice all fail. Add a line when
-adding a crate.
-
-| Layer | Crates | May depend on, in normal and build dependencies |
-| --- | --- | --- |
-| Library | `osrs-types`, `profit`, `versioned-sqlite` | Libraries only. Never `rmcp`. |
-| Tool contract | `mcp-tool-contract` | No workspace crate |
-| Tool | `profit-tools` | Libraries and the tool contract |
-| Server | none yet | Libraries and the tool contract |
-| Application | `osrs-mcp` | Libraries, the tool contract, tools and the server |
-| Testkit | `mcp-tool-contract-testkit` | The tool contract. Development dependencies only. |
-
-Development dependencies must not reach the application, the server or a tool
-crate. Any crate may have a testkit as a development dependency.
-
 All 17 tools are endpoint types that implement the contract and do not depend on
 the server:
 
@@ -103,12 +83,35 @@ server will own registration and dispatch; endpoint families will depend on the
 contract and relevant domain/data libraries, not the server. These are target
 responsibilities, not current crate boundaries.
 
+## Dependency rules
+
+[`tests/workspace_boundaries.rs`](tests/workspace_boundaries.rs) checks these on
+every `cargo test`, so a wrong dependency fails `scripts/check.sh` and CI. Its
+`LAYERS` table gives each workspace crate its layer. A new crate fails the test
+until it is added there.
+
+| Layer | May depend on, in normal and build dependencies |
+| --- | --- |
+| Library | Libraries only, and never `rmcp` |
+| Tool contract | No workspace crate |
+| Tool | Libraries and the tool contract |
+| Server | Libraries and the tool contract |
+| Application | Libraries, the tool contract, tools and the server |
+| Testkit | The tool contract |
+
+A testkit may only be a development dependency. Only the application's
+development dependencies may reach a tool crate or the server.
+
+## Decisions
+
 - [ADR-0010](docs/adr/0010-public-contract-tests.md): public contracts and reusable
   conformance suites.
 - [ADR-0011](docs/adr/0011-typed-mcp-tool-contract.md): typed instance-based
   endpoint contract.
 - [ADR-0012](docs/adr/0012-versioned-sqlite-files.md): how versioned SQLite files
   are opened.
+
+## Verification
 
 Run `scripts/check.sh` and `scripts/check.sh audit` from the root to verify the
 workspace. The default Cargo member remains `osrs-mcp` for existing developer
