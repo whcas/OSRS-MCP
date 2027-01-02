@@ -1,10 +1,12 @@
 //! Public contract tests for local usage metrics, through the crate API only.
 //! Each test uses its own temporary files.
 
-use std::time::{Duration, SystemTime};
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant, SystemTime};
 
 use rusqlite::Connection;
-use usage_metrics::{Outcome, RETENTION_DAYS, clear, record, summary};
+use usage_metrics::{MetricsError, Outcome, RETENTION_DAYS, clear, record, summary};
 
 const DAY: Duration = Duration::from_hours(24);
 
@@ -96,6 +98,66 @@ fn refuses_to_adopt_or_clear_an_unrelated_database() {
             .unwrap(),
         1
     );
+}
+
+/// Creates a closed database holding what `sql` makes.
+fn database(path: &Path, sql: &str) -> rusqlite::Result<()> {
+    Connection::open(path)?.execute_batch(sql)
+}
+
+#[test]
+fn a_file_with_another_purpose_is_refused_and_left_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, sql) in [
+        ("other table", "CREATE TABLE notes(text)"),
+        ("other application", "PRAGMA application_id = 1"),
+        (
+            "other application at the same version",
+            "PRAGMA application_id = 1; PRAGMA user_version = 1",
+        ),
+        ("no application, same version", "PRAGMA user_version = 1"),
+    ] {
+        let path = dir.path().join(name);
+        database(&path, sql).unwrap();
+        let before = fs::read(&path).unwrap();
+
+        for outcome in [
+            record(&path, instant(), "a", Outcome::Success, DAY, None),
+            clear(&path),
+            summary(&path, instant(), 1).map(drop),
+        ] {
+            assert!(matches!(outcome, Err(MetricsError::Schema)), "{name}");
+        }
+        assert_eq!(fs::read(&path).unwrap(), before, "{name}");
+    }
+}
+
+#[test]
+fn clearing_neither_creates_a_file_nor_adopts_an_empty_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.sqlite3");
+    clear(&missing).unwrap();
+    assert!(!missing.exists());
+
+    let empty = dir.path().join("empty.sqlite3");
+    fs::write(&empty, "").unwrap();
+    assert!(matches!(clear(&empty), Err(MetricsError::Schema)));
+    assert_eq!(fs::read(&empty).unwrap(), b"");
+}
+
+#[test]
+fn a_busy_file_is_an_error_without_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("metrics.sqlite3");
+    record(&path, instant(), "a", Outcome::Success, DAY, None).unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let start = Instant::now();
+    assert!(record(&path, instant(), "a", Outcome::Success, DAY, None).is_err());
+    assert!(clear(&path).is_err());
+    // SQLite's own default here is to wait five seconds for each.
+    assert!(start.elapsed() < Duration::from_secs(4));
 }
 
 #[test]

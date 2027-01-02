@@ -31,7 +31,8 @@ The crate provides `record`, `summary` and `clear`, the types `Outcome`,
   clear, and `clear` never creates one.
 - **Stored fields.** Completion time, tool name or a fixed label, outcome,
   elapsed microseconds and an optional result size. Nothing else is stored.
-- **Errors** hold no path and no file content.
+- **Errors.** The message names no path and no file content. The underlying error,
+  through `source` or `Debug`, can name both, so callers show only the message.
 
 ## Not in this crate
 

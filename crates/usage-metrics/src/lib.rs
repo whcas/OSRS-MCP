@@ -54,7 +54,8 @@ pub struct ToolSummary {
     pub mean_bytes: Option<f64>,
 }
 
-/// Diagnostics omit local paths and database contents.
+/// Messages omit local paths and database contents. The source error, and so
+/// `Debug`, can include them.
 #[derive(Debug, Error)]
 pub enum MetricsError {
     /// The parent directory is inaccessible.

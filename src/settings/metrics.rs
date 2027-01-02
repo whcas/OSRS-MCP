@@ -20,7 +20,7 @@ pub fn default_path() -> Option<PathBuf> {
 /// Whether the server records completed tool calls. The CLI reads and clears
 /// history whatever this says.
 #[must_use]
-pub fn recording_enabled() -> bool {
+pub(crate) fn recording_enabled() -> bool {
     is_enabled(std::env::var_os(DISABLE_VARIABLE).as_deref())
 }
 

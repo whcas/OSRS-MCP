@@ -13,6 +13,7 @@ Follow the root [AGENTS.md](../../AGENTS.md) and the
   contract.
 - Store only what ADR-0009 allows. Do not add arguments, result content, error
   text or client identifiers without a decision in the ADR.
-- Errors and `Debug` output must not carry paths or file contents.
+- Error messages must not carry paths or file contents. `source` and `Debug` can,
+  so do not print them.
 - For a change to recording or reports, also run the application's
   [metrics CLI](../../tests/metrics_cli.rs) and [stdio](../../tests/stdio_server.rs) tests.
