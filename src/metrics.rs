@@ -1,6 +1,6 @@
 //! Local tool usage history in a dedicated SQLite database.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
@@ -11,14 +11,6 @@ pub const RETENTION_DAYS: u32 = 90;
 const DAY_MS: i64 = 86_400_000;
 const APPLICATION_ID: i64 = 0x4F53_4D54; // OSMT
 const SCHEMA_VERSION: i64 = 1;
-
-/// Shared by the CLI and server. Never fall back to the working directory.
-#[must_use]
-pub fn default_path() -> Option<PathBuf> {
-    std::env::home_dir()
-        .filter(|home| home.is_absolute())
-        .map(|home| home.join(".osrs-mcp/metrics.sqlite3"))
-}
 
 /// How dispatch completed, independent of whether the task was solved.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

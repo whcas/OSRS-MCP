@@ -11,6 +11,7 @@ use clap::Parser;
 use osrs_mcp::BuildInfo;
 use osrs_mcp::gaps::commands as gap_commands;
 use osrs_mcp::metrics;
+use osrs_mcp::settings;
 use osrs_mcp::wiki::commands::{self, CommandError};
 use osrs_mcp::wiki::queue_commands;
 
@@ -130,7 +131,7 @@ fn run_wiki(command: WikiCommand) -> ExitCode {
 }
 
 fn run_metrics(command: MetricsCommand) -> ExitCode {
-    let Some(path) = metrics::default_path() else {
+    let Some(path) = settings::metrics::default_path() else {
         return report_failure(&io::Error::other("metrics home directory unavailable"));
     };
     let result = match command {
