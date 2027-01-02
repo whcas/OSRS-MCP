@@ -3,6 +3,7 @@ members = [
     "crates/mcp-tool-contract",
     "crates/mcp-tool-contract-testkit",
     "crates/market-data",
+    "crates/market-tools",
     "crates/osrs-types",
     "crates/profit",
     "crates/profit-tools",
@@ -52,6 +53,8 @@ clap = { version = "4", default-features = false, features = ["std", "derive", "
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 # Hardcore market data: the prices API client, parsing, search and freshness.
 market-data = { path = "crates/market-data" }
+# The `item_search` and `item_prices` endpoints and the source they read.
+market-tools = { path = "crates/market-tools" }
 # The typed endpoint contract. It never depends on this crate.
 mcp-tool-contract = { path = "crates/mcp-tool-contract" }
 # Shared value types (money, quantities, item ids, times). Pure data; see its README.
@@ -86,7 +89,7 @@ rmcp = { workspace = true, features = ["client", "server", "macros"] }
 # Throwaway directories for the Git hook, local export reader and Wiki store
 # tests; no optional features needed.
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt", "macros", "io-util", "sync", "time"] }
+tokio = { workspace = true, features = ["rt", "macros", "io-util"] }
 
 # Lint baseline: see "Lints" in README.md. CI runs Clippy with `-D warnings`,
 # so every `warn` below fails the build. Group levels use priority -1 so the

@@ -179,9 +179,8 @@ mod tests {
     use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
 
     use super::super::ServerSources;
-    use super::super::test_support::{FakeMarket, provenance};
+    use super::super::test_support::EmptyMarket;
     use super::*;
-    use market_data::{Endpoint, Observed};
 
     #[test]
     fn empty_success_and_tool_errors_include_serialised_result_size() {
@@ -232,16 +231,7 @@ mod tests {
 
     #[tokio::test]
     async fn endpoint_calls_are_recorded_under_their_name_and_outcome() {
-        let market = FakeMarket::with_mapping_and_latest(
-            Ok(Observed {
-                value: Vec::new(),
-                provenance: provenance(Endpoint::Mapping, 0),
-            }),
-            Ok(Observed {
-                value: std::collections::BTreeMap::new(),
-                provenance: provenance(Endpoint::Latest, 0),
-            }),
-        );
+        let market = Arc::new(EmptyMarket);
         let (sender, receiver) = mpsc::sync_channel(1);
         let queue = Arc::new(sender);
         let service = MeasuredServer {

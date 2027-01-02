@@ -38,6 +38,7 @@ impl Layer {
 /// twice all fail the test.
 const LAYERS: &[(&str, Layer)] = &[
     ("market-data", Layer::Library),
+    ("market-tools", Layer::Tool),
     ("mcp-tool-contract", Layer::ToolContract),
     ("mcp-tool-contract-testkit", Layer::Testkit),
     ("osrs-mcp", Layer::Application),

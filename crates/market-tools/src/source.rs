@@ -8,15 +8,15 @@ use market_data::{HardcoreClient, ItemInfo, LatestPrices, MarketDataError, Obser
 use osrs_types::ItemId;
 
 /// A boxed future, so the trait can be used as `dyn` without an extra crate.
-pub(super) type MarketFuture<'a, T> =
+pub type MarketFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<Observed<T>, MarketDataError>> + Send + 'a>>;
 
-/// The Hardcore market data the MCP tools read.
+/// The Hardcore market data the market tools read.
 ///
 /// This is deliberately narrow: one method per upstream request a tool makes,
 /// each performing exactly one request. [`HardcoreClient`] is the production
 /// implementation; tests supply their own fakes.
-pub(super) trait MarketData: std::fmt::Debug + Send + Sync {
+pub trait MarketData: std::fmt::Debug + Send + Sync {
     /// Item metadata for every Hardcore item. IDs are unique.
     fn mapping(&self) -> MarketFuture<'_, Vec<ItemInfo>>;
 

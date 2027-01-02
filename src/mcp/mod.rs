@@ -8,7 +8,8 @@
 //! The stdio service separately records local usage metrics by default.
 //!
 //! Each tool family lives in its own submodule, except `calculate_profit`, which
-//! is in the `profit-tools` crate. [`OsrsMcpServer::new`] takes every local
+//! is in the `profit-tools` crate, and the two market tools, which are in
+//! `market-tools`. [`OsrsMcpServer::new`] takes every local
 //! source as one [`ServerSources`] and builds the server once: no route is
 //! added, removed or replaced afterwards.
 //!
@@ -33,10 +34,6 @@ mod diaries;
 mod export_output;
 mod gap_report;
 mod info;
-mod market;
-mod market_data;
-mod prices;
-mod provenance;
 mod quests;
 mod sources;
 #[cfg(test)]
@@ -50,6 +47,7 @@ mod wiki_requests;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use market_tools::{ItemPrices, ItemSearch, MarketData};
 use mcp_tool_contract::{RegistrationError, into_route};
 use profit_tools::CalculateProfit;
 use rmcp::{
@@ -65,7 +63,6 @@ use crate::build_info;
 use crate::gaps::GapReportSource;
 use crate::runelite::{DataSyncSource, LocalExportSource};
 use crate::wiki::LocalWikiSource;
-use ::market_data::{ClientConfig, ConfigError, HardcoreClient};
 use availability::{ReportKinds, WriteTools};
 use character::CharacterSummaryTool;
 use combat_achievements::CombatAchievementsTool;
@@ -73,9 +70,7 @@ use containers::{BankContentsTool, EquipmentContentsTool, InventoryContentsTool}
 use diaries::DiaryStatusTool;
 use gap_report::ReportGap;
 use info::ServerInfo;
-use market::ItemSearch;
-use market_data::MarketData;
-use prices::ItemPrices;
+use market_data::{ClientConfig, ConfigError, HardcoreClient};
 use quests::QuestStatusTool;
 use wiki::{WikiSearchEndpoint, WikiStatusEndpoint};
 use wiki_page::WikiPageEndpoint;
@@ -212,11 +207,9 @@ impl OsrsMcpServer {
         market: Arc<dyn MarketData>,
     ) -> Result<(), ConstructionError> {
         insert_route(router, into_route(CalculateProfit)?)?;
-        let item_search = ItemSearch {
-            market: Arc::clone(&market),
-        };
+        let item_search = ItemSearch::new(Arc::clone(&market));
         insert_route(router, into_route(item_search)?)?;
-        insert_route(router, into_route(ItemPrices { market })?)
+        insert_route(router, into_route(ItemPrices::new(market))?)
     }
 
     /// The account tools, each given only the sources it reads.
@@ -421,7 +414,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::error::Error;
     use std::fs;
     use std::path::Path;
@@ -431,7 +423,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::availability::ReportKinds;
-    use super::test_support::{FakeMarket, provenance};
+    use super::test_support::EmptyMarket;
     use super::*;
     use crate::gaps::GapReportSetting;
     use crate::runelite::{
@@ -441,7 +433,6 @@ mod tests {
     use crate::wiki::QueueWriteSetting;
     use crate::wiki::commands::{Corpus, ImportRequest, import};
     use crate::wiki::queue_commands::{self, AddRequest, Motive, QueueTarget};
-    use ::market_data::{Endpoint, Observed};
 
     const WIKI_EXPORT: &str = r#"<mediawiki xmlns="http://www.mediawiki.org/xml/export-0.11/"
         version="0.11" xml:lang="en"><siteinfo><sitename>Example Wiki</sitename>
@@ -592,16 +583,7 @@ mod tests {
         for version in VERSIONS {
             let files = synthetic_files();
             for (sources, writes) in write_configurations(files.path()) {
-                let market = FakeMarket::with_mapping_and_latest(
-                    Ok(Observed {
-                        value: Vec::new(),
-                        provenance: provenance(Endpoint::Mapping, 0),
-                    }),
-                    Ok(Observed {
-                        value: BTreeMap::new(),
-                        provenance: provenance(Endpoint::Latest, 0),
-                    }),
-                );
+                let market = Arc::new(EmptyMarket);
                 let server = OsrsMcpServer::with_market(market, sources).unwrap();
                 let client = connect(server, &version).await.unwrap();
 
