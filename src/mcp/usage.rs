@@ -181,7 +181,7 @@ mod tests {
     use super::super::ServerSources;
     use super::super::test_support::{FakeMarket, provenance};
     use super::*;
-    use crate::market::{Endpoint, Observed};
+    use market_data::{Endpoint, Observed};
 
     #[test]
     fn empty_success_and_tool_errors_include_serialised_result_size() {

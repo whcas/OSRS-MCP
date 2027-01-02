@@ -22,8 +22,8 @@ use serde_json::value::RawValue;
 
 use osrs_types::{AveragePrice, ItemId, Price, UnixSeconds};
 
-use super::error::MarketDataError;
-use super::model::{
+use crate::error::MarketDataError;
+use crate::model::{
     Endpoint, ItemInfo, LatestPrices, PriceWindow, Series, SeriesPoint, SideStats, TimedPrice,
     WindowStats,
 };

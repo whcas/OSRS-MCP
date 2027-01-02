@@ -12,12 +12,13 @@ use thiserror::Error;
 
 use osrs_types::{ItemId, UnixSeconds};
 
-use super::error::{MarketDataError, TransportKind};
-use super::model::{
+use crate::error::{MarketDataError, TransportKind};
+use crate::model::{
     Endpoint, ItemInfo, LatestPrices, Lookback, Observed, PriceWindow, Provenance, Series,
     WindowLength, WorldType,
 };
-use super::parse;
+
+mod parse;
 
 /// Base URL of the Hardcore Worlds endpoint set. The path segment `osrs-hc`
 /// is what selects Hardcore data; the standard-world path is `osrs`.
@@ -53,9 +54,10 @@ pub struct ClientConfig {
 impl Default for ClientConfig {
     fn default() -> Self {
         Self {
+            // The application's name, not this crate's: it is what the API
+            // operator sees. The version is the shared workspace one.
             user_agent: format!(
-                "{}/{} (+https://github.com/whcas/OSRS-MCP)",
-                env!("CARGO_PKG_NAME"),
+                "osrs-mcp/{} (+https://github.com/whcas/OSRS-MCP)",
                 env!("CARGO_PKG_VERSION")
             ),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
@@ -91,7 +93,7 @@ pub enum ConfigError {
 /// ```no_run
 /// # async fn demo() -> Result<(), Box<dyn std::error::Error>> {
 /// use osrs_types::ItemId;
-/// use osrs_mcp::market::{ClientConfig, HardcoreClient};
+/// use market_data::{ClientConfig, HardcoreClient};
 ///
 /// let client = HardcoreClient::new(ClientConfig::default())?;
 /// let latest = client.latest(Some(ItemId(4151))).await?;
@@ -434,10 +436,10 @@ mod tests {
     // the private `with_base_url` constructor; no test touches the network
     // beyond loopback.
 
-    const LATEST: &str = include_str!("../../tests/fixtures/hardcore_ge/latest.json");
-    const FIVE_MINUTE: &str = include_str!("../../tests/fixtures/hardcore_ge/five_minute.json");
-    const TIMESERIES: &str = include_str!("../../tests/fixtures/hardcore_ge/timeseries_24h.json");
-    const MAPPING: &str = include_str!("../../tests/fixtures/hardcore_ge/mapping.json");
+    const LATEST: &str = include_str!("../tests/fixtures/hardcore_ge/latest.json");
+    const FIVE_MINUTE: &str = include_str!("../tests/fixtures/hardcore_ge/five_minute.json");
+    const TIMESERIES: &str = include_str!("../tests/fixtures/hardcore_ge/timeseries_24h.json");
+    const MAPPING: &str = include_str!("../tests/fixtures/hardcore_ge/mapping.json");
 
     /// A frozen clock so `retrieved_at` is deterministic.
     fn fixed_now() -> SystemTime {

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 
-use crate::market::{HardcoreClient, ItemInfo, LatestPrices, MarketDataError, Observed};
+use market_data::{HardcoreClient, ItemInfo, LatestPrices, MarketDataError, Observed};
 use osrs_types::ItemId;
 
 /// A boxed future, so the trait can be used as `dyn` without an extra crate.

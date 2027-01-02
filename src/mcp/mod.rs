@@ -63,9 +63,9 @@ use rmcp::{
 
 use crate::build_info;
 use crate::gaps::GapReportSource;
-use crate::market::{ClientConfig, ConfigError, HardcoreClient};
 use crate::runelite::{DataSyncSource, LocalExportSource};
 use crate::wiki::LocalWikiSource;
+use ::market_data::{ClientConfig, ConfigError, HardcoreClient};
 use availability::{ReportKinds, WriteTools};
 use character::CharacterSummaryTool;
 use combat_achievements::CombatAchievementsTool;
@@ -434,7 +434,6 @@ mod tests {
     use super::test_support::{FakeMarket, provenance};
     use super::*;
     use crate::gaps::GapReportSetting;
-    use crate::market::{Endpoint, Observed};
     use crate::runelite::{
         BANK_FILE_NAME, CHARACTER_FILE_NAME, DATA_SYNC_PROGRESS_FILE_NAME, DIARY_FILE_NAME,
         EQUIPMENT_FILE_NAME, INVENTORY_FILE_NAME, QUEST_FILE_NAME,
@@ -442,6 +441,7 @@ mod tests {
     use crate::wiki::QueueWriteSetting;
     use crate::wiki::commands::{Corpus, ImportRequest, import};
     use crate::wiki::queue_commands::{self, AddRequest, Motive, QueueTarget};
+    use ::market_data::{Endpoint, Observed};
 
     const WIKI_EXPORT: &str = r#"<mediawiki xmlns="http://www.mediawiki.org/xml/export-0.11/"
         version="0.11" xml:lang="en"><siteinfo><sitename>Example Wiki</sitename>

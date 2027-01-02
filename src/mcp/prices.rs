@@ -3,7 +3,7 @@
 //! [`ItemPrices`] implements the shared [`McpTool`] contract and depends only
 //! on the market source. It validates input, makes at most one `latest` request
 //! through [`MarketData`], and converts the pure assessment from
-//! [`crate::market`] into tool output. Missing, stale, future-dated and crossed
+//! [`market_data`] into tool output. Missing, stale, future-dated and crossed
 //! data are reported, not hidden; only failures to obtain data are errors.
 
 use std::collections::BTreeMap;
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::market_data::MarketData;
 use super::provenance::SourceOutput;
-use crate::market::{
+use market_data::{
     LatestAssessment, LatestPrices, MaxAge, MaxAgeError, ObservationAge, Observed, SideAssessment,
     assess_latest,
 };
@@ -224,7 +224,7 @@ mod tests {
         FakeMarket, assert_calls, assert_discovery_entry, assert_malformed, connect, provenance,
     };
     use super::*;
-    use crate::market::{Endpoint, MarketDataError, TimedPrice};
+    use market_data::{Endpoint, MarketDataError, TimedPrice};
     use osrs_types::{Price, UnixSeconds};
 
     const RETRIEVED_AT: u64 = 1_700_000_000;

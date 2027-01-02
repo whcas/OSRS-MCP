@@ -7,7 +7,7 @@
 //! # Layout
 //!
 //! - `model`: typed results with explicit units, provenance and [`classify_age`].
-//! - `parse`: pure functions from response bytes to model types.
+//! - `client::parse`: pure functions from response bytes to model types.
 //! - `assess`: pure freshness and crossing assessment of latest prices.
 //! - `search`: pure item lookup over a mapping.
 //! - `client`: the only network code, [`HardcoreClient`].
@@ -33,6 +33,7 @@
 //!
 //! # Dependencies
 //!
+//! - [`osrs_types`] for money, item ids and times.
 //! - `reqwest` with `default-features = false` and `rustls`: an async HTTPS
 //!   client with explicit timeouts and no system TLS dependency. Redirects are
 //!   disabled and bodies are read in bounded chunks, so the JSON, query-string
@@ -42,13 +43,14 @@
 //!   response parsing. Bodies are
 //!   parsed by this crate from already-bounded bytes rather than by `reqwest`.
 //! - `tokio` is a dev-dependency only, for the loopback server used by the
-//!   unit tests in `client.rs`.
+//!   unit tests in `client.rs` and for the opt-in live tests.
+//!
+//! It never depends on MCP or on the application.
 
 mod assess;
 mod client;
 mod error;
 mod model;
-mod parse;
 mod search;
 
 pub use assess::{
