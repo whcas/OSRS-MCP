@@ -132,7 +132,7 @@ Aligned with the maintainer's clarifications on #15 and #19.
 
 ## Fixtures
 
-`tests/fixtures/runelite_export/character.synthetic.json` is a **synthetic** document following the shape above. It holds no real account data; its README states the provenance. No authentic export is committed or will be.
+`crates/character-data/tests/fixtures/runelite_export/character.synthetic.json` is a **synthetic** document following the shape above. It holds no real account data; its README states the provenance. No authentic export is committed or will be.
 
 ## Remaining gaps
 

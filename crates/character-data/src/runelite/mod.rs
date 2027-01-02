@@ -1,17 +1,4 @@
-//! Import of `RuneLite` account exports.
-//!
-//! Supports `character.json` ([`parse_character_export`]), bank, inventory and
-//! equipment exports ([`parse_container_export`]), `quests.json`
-//! ([`parse_quest_export`]) and diary progress ([`parse_diary_export`]) from the
-//! Character State Exporter plugin. The formats are recorded in `docs/research/`.
-//! The OSRS Data Sync plugin's `progress.json` is read separately
-//! ([`DataSyncSource`], [`parse_data_sync_diaries`]); its format is described in
-//! `docs/local-exports.md`.
-//!
-//! The parser reads bytes it is given. It performs no file or network I/O and
-//! has no knowledge of where exports live, so it works on synthetic fixtures
-//! and on authentic exports alike. [`LocalExportSource`] is the separate,
-//! bounded reader that supplies those bytes from a configured directory.
+//! The parsers and readers, by export.
 
 mod character;
 mod container;
@@ -41,7 +28,6 @@ pub use diary::{
     DiaryArea, DiaryParseError, DiaryProgress, DiaryTask, DiaryTier, DiaryTierProgress,
     DiaryWarning, MAX_DIARY_EXPORT_BYTES, parse_diary_export,
 };
-pub use experience::{MAX_EXPERIENCE, MAX_LEVEL, level_for_experience};
 pub use quest::{
     MAX_QUEST_EXPORT_BYTES, MAX_QUEST_ROWS, QuestParseError, QuestProgress, QuestRecord,
     QuestState, QuestWarning, RuneLiteQuestId, parse_quest_export,

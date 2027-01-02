@@ -1,8 +1,8 @@
 //! The local files the server is built to use.
 
 use crate::gaps::GapReportSource;
-use crate::runelite::{DataSyncSource, LocalExportSource};
 use crate::wiki::LocalWikiSource;
+use character_data::{DataSyncSource, LocalExportSource};
 
 /// Every local source, supplied to [`OsrsMcpServer::new`](super::OsrsMcpServer::new).
 ///

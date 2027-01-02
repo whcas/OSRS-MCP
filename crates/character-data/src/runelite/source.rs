@@ -1,8 +1,7 @@
 //! Reading Character Exporter and OSRS Data Sync files from user-configured
 //! local directories.
 //!
-//! This is the only place in the `runelite` module that touches the file
-//! system. [`LocalExportSource`] reads fixed Character Exporter file names from
+//! This is the only place in the crate that touches the file system. [`LocalExportSource`] reads fixed Character Exporter file names from
 //! one configured directory and [`DataSyncSource`] reads `progress.json` from
 //! another, each file with its own byte limit, and hands the bytes to the
 //! matching parser. Callers cannot supply a path, and nothing here discovers,

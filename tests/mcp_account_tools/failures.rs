@@ -5,9 +5,9 @@
 use std::fs;
 use std::path::PathBuf;
 
+use character_data::{DataSyncSource, LocalExportSource};
 use mcp_tool_contract_testkit::{VERSIONS, negotiated, tool_error, wire_result};
 use osrs_mcp::mcp::ServerSources;
-use osrs_mcp::runelite::{DataSyncSource, LocalExportSource};
 use serde_json::{Value, json};
 
 use super::{Directories, connect};

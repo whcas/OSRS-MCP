@@ -12,8 +12,8 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use character_data::LocalExportSource;
 use osrs_mcp::mcp::{OsrsMcpServer, ServerSources};
-use osrs_mcp::runelite::LocalExportSource;
 use osrs_mcp::wiki::commands::{ImportRequest, import};
 use osrs_mcp::wiki::{ExcerptSetting, LocalWikiSource};
 use rmcp::{

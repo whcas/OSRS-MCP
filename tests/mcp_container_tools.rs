@@ -4,10 +4,8 @@
 
 mod common;
 
+use character_data::{BANK_FILE_NAME, EQUIPMENT_FILE_NAME, INVENTORY_FILE_NAME, LocalExportSource};
 use common::{Client, connect, failure_json, source_in};
-use osrs_mcp::runelite::{
-    BANK_FILE_NAME, EQUIPMENT_FILE_NAME, INVENTORY_FILE_NAME, LocalExportSource,
-};
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use serde_json::{Value, json};
 use tempfile::TempDir;

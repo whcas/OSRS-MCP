@@ -405,13 +405,15 @@ fn account_directories_are_read_from_the_environment() {
     let export = tempfile::tempdir().unwrap();
     std::fs::write(
         export.path().join("character.json"),
-        include_str!("fixtures/runelite_export/character.synthetic.json"),
+        include_str!(
+            "../crates/character-data/tests/fixtures/runelite_export/character.synthetic.json"
+        ),
     )
     .unwrap();
     let data_sync = tempfile::tempdir().unwrap();
     std::fs::write(
         data_sync.path().join("progress.json"),
-        include_str!("fixtures/data_sync/progress.synthetic.json"),
+        include_str!("../crates/character-data/tests/fixtures/data_sync/progress.synthetic.json"),
     )
     .unwrap();
     let mut server = ServerProcess::spawn(

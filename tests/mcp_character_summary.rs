@@ -4,12 +4,14 @@
 
 mod common;
 
+use character_data::{CHARACTER_FILE_NAME, LocalExportSource};
 use common::{Client, connect, failure_json, source_in};
-use osrs_mcp::runelite::{CHARACTER_FILE_NAME, LocalExportSource};
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use tempfile::TempDir;
 
-const SYNTHETIC_EXPORT: &[u8] = include_bytes!("fixtures/runelite_export/character.synthetic.json");
+const SYNTHETIC_EXPORT: &[u8] = include_bytes!(
+    "../crates/character-data/tests/fixtures/runelite_export/character.synthetic.json"
+);
 
 /// A directory holding `content` as `character.json`, with a source reading it.
 fn source_with(content: &[u8]) -> (TempDir, LocalExportSource) {

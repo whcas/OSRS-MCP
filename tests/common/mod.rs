@@ -12,8 +12,8 @@
 
 use std::fs;
 
+use character_data::LocalExportSource;
 use osrs_mcp::mcp::{OsrsMcpServer, ServerSources};
-use osrs_mcp::runelite::LocalExportSource;
 use rmcp::{
     ServiceExt,
     model::CallToolResult,

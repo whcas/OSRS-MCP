@@ -4,8 +4,8 @@
 
 use std::fs;
 
+use character_data::{DATA_SYNC_PROGRESS_FILE_NAME, DataSyncSource};
 use osrs_mcp::mcp::{OsrsMcpServer, ServerSources};
-use osrs_mcp::runelite::{DATA_SYNC_PROGRESS_FILE_NAME, DataSyncSource};
 use rmcp::{
     ServiceExt,
     model::{CallToolRequestParams, CallToolResult},
@@ -19,7 +19,8 @@ type Client = RunningService<RoleClient, ()>;
 
 /// Completed IDs 0 (easy), 7 (hard), 640 (grandmaster), 654 (elite) and 9999,
 /// which no catalogue lists. 640 and 654 are above 639.
-const PROGRESS: &str = include_str!("fixtures/data_sync/progress.synthetic.json");
+const PROGRESS: &str =
+    include_str!("../crates/character-data/tests/fixtures/data_sync/progress.synthetic.json");
 
 async fn connect(source: DataSyncSource) -> (Client, JoinHandle<()>) {
     let (client_io, server_io) = tokio::io::duplex(65536);

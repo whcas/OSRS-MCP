@@ -5,13 +5,13 @@
 //!
 //! ```sh
 //! OSRS_MCP_RUNELITE_CHARACTER_JSON=/path/to/character.json \
-//!     cargo test --locked --test runelite_local_export -- --ignored --nocapture
+//!     cargo test --locked -p character-data --test local_export -- --ignored --nocapture
 //! ```
 //!
 //! The file is only read. The output is limited to counts, so no account
 //! name, path or experience value is printed.
 
-use osrs_mcp::runelite::parse_character_export;
+use character_data::parse_character_export;
 
 const PATH_VAR: &str = "OSRS_MCP_RUNELITE_CHARACTER_JSON";
 
