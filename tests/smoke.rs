@@ -58,3 +58,17 @@ fn non_unicode_argument_fails_with_usage_instead_of_panicking() {
 
     assert_usage_error(&output);
 }
+
+// The market client lives in its own crate but names the application.
+#[test]
+fn the_market_client_identifies_this_application_and_version() {
+    let build = osrs_mcp::build_info();
+
+    assert_eq!(
+        market_data::ClientConfig::default().user_agent,
+        format!(
+            "{}/{} (+https://github.com/whcas/OSRS-MCP)",
+            build.name, build.version
+        )
+    );
+}

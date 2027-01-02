@@ -1,0 +1,28 @@
+[package]
+name = "market-data"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Hardcore Grand Exchange data: client, parsing, item search and price freshness"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+osrs-types = { path = "../osrs-types" }
+# HTTP client for the Hardcore prices API. Only the rustls TLS backend is
+# needed, and bodies are parsed by this crate.
+reqwest = { workspace = true, features = ["rustls"] }
+serde.workspace = true
+# `raw_value` only adds the `RawValue` type: the market client reads average
+# prices from their exact text. It changes no existing behaviour, unlike
+# `arbitrary_precision`, which is global.
+serde_json = { workspace = true, features = ["raw_value"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+# `net` and `io-util` are for the loopback HTTP server in the client's unit
+# tests, and `time` for its stalled replies and the pauses of the live tests.
+tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "time"] }
+
+[lints]
+workspace = true

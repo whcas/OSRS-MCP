@@ -7,6 +7,7 @@ plan; ordinary work still targets `main`.
 | Crate | Responsibility | Contract and entry points |
 | --- | --- | --- |
 | `osrs-mcp` (repository root) | Existing CLI, application composition, MCP server and tool families, domain/data-access implementations | [Library](src/lib.rs), [MCP server](src/mcp/mod.rs), [application tests](tests/) |
+| `market-data` | Hardcore Grand Exchange data: the prices API client, parsing, item search and price freshness | [README](crates/market-data/README.md), [public API](crates/market-data/src/lib.rs), [contract tests](crates/market-data/tests/contracts.rs) |
 | `mcp-tool-contract` | Typed MCP endpoint interface and common route adaptation | [README](crates/mcp-tool-contract/README.md), [public API](crates/mcp-tool-contract/src/lib.rs), [contract tests](crates/mcp-tool-contract/tests/contracts.rs) |
 | `mcp-tool-contract-testkit` | Shared checks for contract endpoints through a real SDK client. A development dependency only | [README](crates/mcp-tool-contract-testkit/README.md), [public API](crates/mcp-tool-contract-testkit/src/lib.rs), [contract tests](crates/mcp-tool-contract-testkit/tests/contracts.rs) |
 | `osrs-types` | Shared value types: money, quantities, item identifiers and times. Pure data, no I/O | [README](crates/osrs-types/README.md), [public API](crates/osrs-types/src/lib.rs), [contract tests](crates/osrs-types/tests/contracts.rs) |
@@ -14,8 +15,9 @@ plan; ordinary work still targets `main`.
 | `profit-tools` | The `calculate_profit` MCP endpoint: request and response shapes, metadata, integer limits and error text | [README](crates/profit-tools/README.md), [public API](crates/profit-tools/src/lib.rs), [contract tests](crates/profit-tools/tests/contracts.rs) |
 | `versioned-sqlite` | Safely opening, checking and migrating a versioned SQLite file | [README](crates/versioned-sqlite/README.md), [public API](crates/versioned-sqlite/src/lib.rs), [contract tests](crates/versioned-sqlite/tests/contracts.rs) |
 
-`osrs-mcp` depends on `mcp-tool-contract`, `profit-tools` and `osrs-types`. No
-library depends on `osrs-mcp`. `profit-tools` depends on the contract, `profit`,
+`osrs-mcp` depends on `mcp-tool-contract`, `profit-tools`, `market-data` and
+`osrs-types`. No library depends on `osrs-mcp`. `market-data` depends on
+`osrs-types` and its HTTP and JSON crates, never on MCP. `profit-tools` depends on the contract, `profit`,
 `osrs-types`, rmcp, serde and `thiserror`. `profit` depends on `osrs-types`, and
 `osrs-types` depends only on `thiserror`. The contract depends on the public rmcp
 SDK and serialization types, not on application code, domain services or

@@ -54,10 +54,10 @@ The Hardcore `latest` price for item 4151 (8,000,000, last high seen about 12 da
 One procedure, run by a maintainer from a normal machine. Nothing here is run by CI or `scripts/check.sh`.
 
 ```sh
-OSRS_MCP_LIVE_API=1 cargo test --locked --test live_hardcore_api -- --ignored --nocapture
+OSRS_MCP_LIVE_API=1 cargo test --locked -p market-data --test live_hardcore_api -- --ignored --nocapture
 ```
 
-- `tests/live_hardcore_api.rs` is `#[ignore]`d and also needs `OSRS_MCP_LIVE_API=1`, so it cannot run by accident.
+- `crates/market-data/tests/live_hardcore_api.rs` is `#[ignore]`d and also needs `OSRS_MCP_LIVE_API=1`, so it cannot run by accident.
 - It uses `ClientConfig::default()` (the project User-Agent `osrs-mcp/<Cargo version> (+https://github.com/whcas/OSRS-MCP)`, a 30 s timeout and an 8 MiB body cap), makes six sequential requests two seconds apart (`mapping`, `latest?id=4151`, `5m`, `5m` scoped to the start it just returned, `1h`, `timeseries` 24h) and never retries.
 - A second ignored test, `the_real_bulk_latest_response_satisfies_the_required_field_rule`, makes one bulk `latest` request (run it alone, once, by name). Both assert structural facts only (Hardcore provenance, source URL, boundaries of the `5m` and `1h` timestamps, the sample item present, a positive timestep) and prints counts, never bodies. It writes nothing to disk.
 - Last run 2026-11-26, with the object-only parser: passed (mapping 4682 items, `5m` 450, scoped `5m` 450, `1h` 1182, `timeseries` 65 points).
@@ -65,7 +65,7 @@ OSRS_MCP_LIVE_API=1 cargo test --locked --test live_hardcore_api -- --ignored --
 
 The first live check used a throwaway Python script (`scripts/verify_hardcore_api.py`, since retired, see the git history of PR #24) that also printed response headers and compared one standard-world request. Its findings are recorded below. If header-level checks are needed again, expose them from the client instead of keeping a parallel script. This procedure does not settle whether volume counts items or transactions, or the side semantics of the aggregates; those need a source statement or a controlled observation.
 
-Refreshing fixtures in `tests/fixtures/hardcore_ge/` (PR #29) is manual and small, after step 3 shows the schema holds:
+Refreshing fixtures in `crates/market-data/tests/fixtures/hardcore_ge/` (PR #29) is manual and small, after step 3 shows the schema holds:
 
 ```sh
 UA="osrs-mcp/0.1.0 (+https://github.com/whcas/OSRS-MCP)"   # match Cargo.toml's version
@@ -135,22 +135,22 @@ Still **inferred or unknown**, not settled by this run: item versus transaction 
 
 ## Client design (implemented in #18)
 
-The proposal made during the investigation is implemented in `src/market`, whose module and type documentation is now the reference for the types, the error model and the dependencies; the earlier sketch is not repeated here because it no longer matches the code. The constraints it set still hold: independent of MCP and persistence, one GET per call with bounded size and explicit timeouts, results always labelled Hardcore with provenance, no variant or code path for falling back to standard-world data, and missing or stale data reported as such rather than as an error.
+The proposal made during the investigation is implemented in the [`market-data`](../../crates/market-data/README.md) crate, whose module and type documentation is now the reference for the types, the error model and the dependencies; the earlier sketch is not repeated here because it no longer matches the code. The constraints it set still hold: independent of MCP and persistence, one GET per call with bounded size and explicit timeouts, results always labelled Hardcore with provenance, no variant or code path for falling back to standard-world data, and missing or stale data reported as such rather than as an error.
 
 ## Fixture strategy
 
-- Small hand-trimmed JSON bodies under `tests/fixtures/hardcore_ge/`, derived from the samples above and then replaced with `curl`-captured bodies: a `latest` with a one-sided price, a `latest` for a never-traded item (absent key), a `5m` with `null` averages and zero volume, a `timeseries` with a null side, and a malformed body. No full dumps.
+- Small hand-trimmed JSON bodies under `crates/market-data/tests/fixtures/hardcore_ge/`, derived from the samples above and then replaced with `curl`-captured bodies: a `latest` with a one-sided price, a `latest` for a never-traded item (absent key), a `5m` with `null` averages and zero volume, a `timeseries` with a null side, and a malformed body. No full dumps.
 - Parsing tested directly against fixtures; client behaviour tested against a local in-process HTTP server (status errors, timeouts, oversized body, wrong world path). CI makes no live requests.
 - An ignored, manually run test may hit the live API for contract drift checks; it is never part of `scripts/check.sh`.
 
 ## Implementation notes (#18)
 
-The client in `src/market/` follows the sketch above with these differences:
+The client in `crates/market-data` follows the sketch above with these differences:
 
 - Item ids, prices, average prices and timestamps use the shared `domain` types (`ItemId`, `Price`, `AveragePrice`, `UnixSeconds`, from #39), not definitions of this module. The client does not convert prices to the signed `Gp` used by the profit primitives; `AveragePrice` has no conversion to a whole-GP price because rounding an average is an analysis decision.
 - `reqwest` 0.13 puts query-string support behind a feature, so query parameters are built with `Url::query_pairs_mut`.
 - The mapping response is parsed with only `id` and `name` required; the live check showed `limit`, `value`, `highalch` and `lowalch` can be absent, so the parser's choice is confirmed.
-- Fixtures in `tests/fixtures/hardcore_ge/` are partly synthetic; see the README there.
+- Fixtures in `crates/market-data/tests/fixtures/hardcore_ge/` are partly synthetic; see the README there.
 - The client's endpoint is fixed to the real `osrs-hc` base URL, with no public way to change it, and it records the exact source URL in provenance, validates scoped responses against the request, and reports observations dated in the future as such. These follow review feedback and are covered by regression tests.
 - The client was checked against the live API on 2026-11-26 with the opt-in test in "Local verification procedure". Only HTTP 400 for bad window timestamps has been observed among error responses; 403, 429 and 5xx remain unobserved.
 

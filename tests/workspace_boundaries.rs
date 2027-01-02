@@ -37,6 +37,7 @@ impl Layer {
 /// A crate missing from this table, a line naming no crate, and a crate listed
 /// twice all fail the test.
 const LAYERS: &[(&str, Layer)] = &[
+    ("market-data", Layer::Library),
     ("mcp-tool-contract", Layer::ToolContract),
     ("mcp-tool-contract-testkit", Layer::Testkit),
     ("osrs-mcp", Layer::Application),

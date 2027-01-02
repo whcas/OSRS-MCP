@@ -9,7 +9,7 @@
 //! Run it deliberately and by hand:
 //!
 //! ```sh
-//! OSRS_MCP_LIVE_API=1 cargo test --locked --test live_hardcore_api -- --ignored --nocapture
+//! OSRS_MCP_LIVE_API=1 cargo test --locked -p market-data --test live_hardcore_api -- --ignored --nocapture
 //! ```
 //!
 //! It uses the client's default configuration (the project `User-Agent`, the
@@ -20,7 +20,7 @@
 
 use std::time::Duration;
 
-use osrs_mcp::market::{
+use market_data::{
     ClientConfig, Endpoint, HARDCORE_BASE_URL, HardcoreClient, Lookback, Observed, WindowLength,
     WorldType,
 };
@@ -132,7 +132,7 @@ async fn the_real_hardcore_api_matches_the_typed_client() {
 /// real bulk response. Run it alone, once:
 ///
 /// ```sh
-/// OSRS_MCP_LIVE_API=1 cargo test --locked --test live_hardcore_api bulk_latest -- --ignored --nocapture
+/// OSRS_MCP_LIVE_API=1 cargo test --locked -p market-data --test live_hardcore_api bulk_latest -- --ignored --nocapture
 /// ```
 #[tokio::test]
 #[ignore = "makes a real network request; run with OSRS_MCP_LIVE_API=1 and --ignored"]

@@ -15,7 +15,7 @@ use tokio::sync::watch;
 
 use super::market_data::{MarketData, MarketFuture};
 use super::{OsrsMcpServer, ServerSources};
-use crate::market::{
+use market_data::{
     Endpoint, ItemInfo, LatestPrices, MarketDataError, Observed, Provenance, WorldType,
 };
 use osrs_types::{ItemId, UnixSeconds};

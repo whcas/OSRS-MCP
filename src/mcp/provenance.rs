@@ -3,7 +3,7 @@
 use rmcp::schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::market::{Provenance, WorldType};
+use market_data::{Provenance, WorldType};
 
 /// Where and when the data came from.
 #[derive(Debug, Serialize, JsonSchema)]

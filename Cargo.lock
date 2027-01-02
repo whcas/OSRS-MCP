@@ -890,6 +890,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
+name = "market-data"
+version = "0.1.0"
+dependencies = [
+ "osrs-types",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "mcp-tool-contract"
 version = "0.1.0"
 dependencies = [
@@ -956,6 +968,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "jiff",
+ "market-data",
  "mcp-tool-contract",
  "mcp-tool-contract-testkit",
  "osrs-types",

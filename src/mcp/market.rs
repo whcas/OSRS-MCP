@@ -3,7 +3,7 @@
 //! [`ItemSearch`] implements the shared [`McpTool`] contract and depends only
 //! on the market source. It validates input, makes at most one `mapping` request
 //! through [`MarketData`], and converts typed library results into tool output.
-//! The lookup and ranking rules live in [`crate::market`].
+//! The lookup and ranking rules live in [`market_data`].
 
 use std::sync::Arc;
 
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::market_data::MarketData;
 use super::provenance::SourceOutput;
-use crate::market::{
+use market_data::{
     ItemInfo, ItemMatch, ItemQuery, MatchKind, Observed, Provenance, QueryError, ResultLimit,
     SearchOutcome, search,
 };
@@ -245,7 +245,7 @@ mod tests {
         FakeMarket, assert_calls, assert_discovery_entry, assert_malformed, connect, provenance,
     };
     use super::*;
-    use crate::market::{Endpoint, MarketDataError, TransportKind};
+    use market_data::{Endpoint, MarketDataError, TransportKind};
 
     const RETRIEVED_AT: u64 = 1_700_000_000;
     const SOURCE_URL: &str = "https://example.invalid/mapping";
