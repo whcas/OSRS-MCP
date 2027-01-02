@@ -3,6 +3,7 @@
 //! The contract owns representation conversion only. The server owns the router
 //! and the composition root decides which configured instances to register.
 
+use std::any::{Any, TypeId};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -10,9 +11,12 @@ use std::sync::Arc;
 
 use rmcp::{
     Json,
-    handler::server::tool::{
-        IntoCallToolResult, ToolCallContext, ToolRoute, parse_json_object, schema_for_input,
-        schema_for_output,
+    handler::server::{
+        common::schema_for_empty_input,
+        tool::{
+            IntoCallToolResult, ToolCallContext, ToolRoute, parse_json_object, schema_for_input,
+            schema_for_output,
+        },
     },
     model::{
         CallToolResponse, CallToolResult, ContentBlock, ErrorCode, ErrorData, JsonObject, Tool,
@@ -64,8 +68,11 @@ pub trait McpTool: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Self::Response, ToolFailure<Self::Failure>>> + Send;
 }
 
-/// Arguments for tools that need none. Omitted arguments and an empty object
-/// are equivalent; unknown fields are ignored, as for an argumentless SDK tool.
+/// Arguments for tools that need none.
+///
+/// Omitted arguments and an empty object are equivalent; unknown fields are
+/// ignored, as for an argumentless SDK tool. The published input schema is the
+/// SDK's own empty schema.
 #[derive(Debug, Default, Deserialize)]
 pub struct NoArgs {}
 
@@ -187,8 +194,7 @@ where
 {
     let metadata = tool.metadata();
     metadata.validate()?;
-    let mut input =
-        schema_for_input::<T::Request>().map_err(|_| RegistrationError::InvalidInputSchema)?;
+    let mut input = request_input_schema::<T::Request>()?;
     tool.refine_input_schema(Arc::make_mut(&mut input))?;
     if !is_object_schema(&input) {
         return Err(RegistrationError::InvalidInputSchema);
@@ -213,6 +219,17 @@ where
             })
         },
     ))
+}
+
+/// Generates the input schema for a request type before refinement.
+///
+/// `NoArgs` is matched by type, not by the shape of its schema, so no other
+/// request type can lose its generated `$schema` by accident.
+fn request_input_schema<R: JsonSchema + Any>() -> Result<Arc<JsonObject>, RegistrationError> {
+    if TypeId::of::<R>() == TypeId::of::<NoArgs>() {
+        return Ok(schema_for_empty_input());
+    }
+    schema_for_input::<R>().map_err(|_| RegistrationError::InvalidInputSchema)
 }
 
 /// Checks the shape of the root keywords that describe an object's fields.

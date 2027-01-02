@@ -12,16 +12,13 @@
 //! name, world, session id, path or raw JSON is returned.
 
 use jiff::Timestamp;
-use mcp_tool_contract::{McpTool, NoArgs, RegistrationError, ToolFailure, ToolMetadata};
-use rmcp::{
-    model::{JsonObject, ToolAnnotations},
-    schemars::JsonSchema,
-};
+use mcp_tool_contract::{McpTool, NoArgs, ToolFailure, ToolMetadata};
+use rmcp::{model::ToolAnnotations, schemars::JsonSchema};
 use serde::{Deserialize, Serialize};
 
 use super::export_output::{
-    ExportFailure, ObservationTime, Page, bounded, bounded_name, invalid_value,
-    omit_schema_dialect, oversized_snapshot, read_export, read_export_checked,
+    ExportFailure, ObservationTime, Page, bounded, bounded_name, invalid_value, oversized_snapshot,
+    read_export, read_export_checked,
 };
 use crate::runelite::{
     ContainerKind, ContainerRow, ContainerSnapshot, ContainerWarning, LocalExportSource,
@@ -283,11 +280,6 @@ impl McpTool for EquipmentContentsTool {
         )
     }
 
-    fn refine_input_schema(&self, schema: &mut JsonObject) -> Result<(), RegistrationError> {
-        omit_schema_dialect(schema);
-        Ok(())
-    }
-
     async fn execute(
         &self,
         _: Self::Request,
@@ -329,11 +321,6 @@ impl McpTool for InventoryContentsTool {
                 .idempotent(true)
                 .open_world(false),
         )
-    }
-
-    fn refine_input_schema(&self, schema: &mut JsonObject) -> Result<(), RegistrationError> {
-        omit_schema_dialect(schema);
-        Ok(())
     }
 
     async fn execute(

@@ -16,14 +16,14 @@
 //! notice that says the terms are unverified. With [`ExcerptSetting::Off`],
 //! results still carry titles, section paths, chunk kinds and citations.
 
-use mcp_tool_contract::{McpTool, NoArgs, RegistrationError, ToolFailure, ToolMetadata};
+use mcp_tool_contract::{McpTool, NoArgs, ToolFailure, ToolMetadata};
 use rmcp::{
-    model::{ErrorData, JsonObject, ToolAnnotations},
+    model::{ErrorData, ToolAnnotations},
     schemars::JsonSchema,
 };
 use serde::{Deserialize, Serialize};
 
-use super::export_output::{bounded_name_to, omit_schema_dialect};
+use super::export_output::bounded_name_to;
 use super::gap_report::with_retrieval_hint;
 use crate::wiki::commands::{self, CommandError, SearchReport, SearchRequest, StatusReport};
 use crate::wiki::{
@@ -522,11 +522,6 @@ impl McpTool for WikiStatusEndpoint {
                 .idempotent(true)
                 .open_world(false),
         )
-    }
-
-    fn refine_input_schema(&self, schema: &mut JsonObject) -> Result<(), RegistrationError> {
-        omit_schema_dialect(schema);
-        Ok(())
     }
 
     async fn execute(

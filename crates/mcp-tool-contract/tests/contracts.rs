@@ -592,6 +592,10 @@ async fn check_registry(client: &Client, cases: &[ConformanceCase]) -> Result<()
 )]
 fn check_scale_schemas(tool: &Tool) {
     let properties = &tool.input_schema["properties"];
+    assert_eq!(
+        tool.input_schema["$schema"],
+        "https://json-schema.org/draft/2020-12/schema"
+    );
     assert_eq!(properties["amount"]["minimum"], 1);
     assert_eq!(properties["amount"]["maximum"], 10);
     assert_eq!(tool.input_schema["required"], json!(["amount"]));
@@ -603,8 +607,12 @@ fn check_scale_schemas(tool: &Tool) {
     );
 }
 
+// The SDK's own empty input schema, which it publishes for an argumentless tool.
 fn check_status_schemas(tool: &Tool) {
-    assert_eq!(tool.input_schema["properties"], json!({}));
+    assert_eq!(
+        Value::Object(tool.input_schema.as_ref().clone()),
+        json!({"type": "object", "properties": {}})
+    );
 }
 
 #[expect(
@@ -957,6 +965,51 @@ fn registration_propagates_refinement_failure_even_with_a_valid_schema() {
         refinement: Err(RegistrationError::InvalidInputSchema),
     });
     assert!(matches!(route, Err(RegistrationError::InvalidInputSchema)));
+}
+
+// A request type with only optional fields is not `NoArgs`, so it keeps the
+// dialect key its generated schema carries.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+struct OptionalRequest {
+    #[serde(default)]
+    limit: u32,
+}
+
+struct OptionalArguments;
+
+impl McpTool for OptionalArguments {
+    type Request = OptionalRequest;
+    type Response = u32;
+    type Failure = ();
+
+    fn metadata(&self) -> ToolMetadata {
+        ToolMetadata::new(
+            "optional_arguments",
+            "Synthetic optional arguments",
+            annotations("Optional", true),
+        )
+    }
+
+    fn execute(
+        &self,
+        request: Self::Request,
+    ) -> impl Future<Output = Result<u32, ToolFailure<()>>> + Send {
+        ready(Ok(request.limit))
+    }
+}
+
+#[test]
+fn request_without_required_fields_keeps_its_generated_dialect_key() {
+    let route = into_route::<Harness, _>(OptionalArguments).unwrap();
+    assert_eq!(
+        route.attr.input_schema.get("$schema"),
+        Some(&json!("https://json-schema.org/draft/2020-12/schema"))
+    );
+    assert_eq!(
+        route.attr.input_schema["properties"]["limit"]["type"],
+        "integer"
+    );
 }
 
 #[test]

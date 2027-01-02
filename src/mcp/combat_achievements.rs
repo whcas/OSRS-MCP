@@ -14,17 +14,13 @@
 //! does not list are returned, and points computed without them say so.
 
 use jiff::Timestamp;
-use mcp_tool_contract::{McpTool, NoArgs, RegistrationError, ToolFailure, ToolMetadata};
-use rmcp::{
-    model::{JsonObject, ToolAnnotations},
-    schemars::JsonSchema,
-};
+use mcp_tool_contract::{McpTool, NoArgs, ToolFailure, ToolMetadata};
+use rmcp::{model::ToolAnnotations, schemars::JsonSchema};
 use serde::Serialize;
 
 use super::containers::ContentsStatus;
 use super::export_output::{
-    DATA_SYNC_UPDATED_MEANING, ExportFailure, ObservationTime, bounded, omit_schema_dialect,
-    read_data_sync,
+    DATA_SYNC_UPDATED_MEANING, ExportFailure, ObservationTime, bounded, read_data_sync,
 };
 use crate::combat_achievements::{Catalogue, CombatAssessment, CombatTier, TierAssessment};
 use crate::runelite::{DATA_SYNC_PROGRESS_FILE_NAME, DataSyncCombatAchievements, DataSyncSource};
@@ -177,11 +173,6 @@ impl McpTool for CombatAchievementsTool {
                 .idempotent(true)
                 .open_world(false),
         )
-    }
-
-    fn refine_input_schema(&self, schema: &mut JsonObject) -> Result<(), RegistrationError> {
-        omit_schema_dialect(schema);
-        Ok(())
     }
 
     async fn execute(
