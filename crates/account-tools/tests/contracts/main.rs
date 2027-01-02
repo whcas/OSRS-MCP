@@ -19,6 +19,7 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 mod arguments;
+mod bounds;
 mod character_summary;
 mod combat_achievements;
 mod containers;
