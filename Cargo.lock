@@ -902,6 +902,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "market-tools"
+version = "0.1.0"
+dependencies = [
+ "market-data",
+ "mcp-tool-contract",
+ "mcp-tool-contract-testkit",
+ "osrs-types",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "mcp-tool-contract"
 version = "0.1.0"
 dependencies = [
@@ -969,6 +983,7 @@ dependencies = [
  "clap",
  "jiff",
  "market-data",
+ "market-tools",
  "mcp-tool-contract",
  "mcp-tool-contract-testkit",
  "osrs-types",

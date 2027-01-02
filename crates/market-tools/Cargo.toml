@@ -1,0 +1,24 @@
+[package]
+name = "market-tools"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "The item_search and item_prices MCP endpoints"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+market-data = { path = "../market-data" }
+mcp-tool-contract = { path = "../mcp-tool-contract" }
+osrs-types = { path = "../osrs-types" }
+rmcp = { workspace = true, features = ["server"] }
+serde.workspace = true
+
+[dev-dependencies]
+mcp-tool-contract-testkit = { path = "../mcp-tool-contract-testkit" }
+serde_json.workspace = true
+# `sync` and `time` let the fake market end a server and bound the wait for it.
+tokio = { workspace = true, features = ["rt", "macros", "sync", "time"] }
+
+[lints]
+workspace = true
