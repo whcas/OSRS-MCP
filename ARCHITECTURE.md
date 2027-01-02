@@ -92,15 +92,16 @@ until it is added there.
 
 | Layer | May depend on, in normal and build dependencies |
 | --- | --- |
-| Library | Libraries only, and never `rmcp` |
+| Library | Libraries only. Never `rmcp`, even in tests |
 | Tool contract | No workspace crate |
 | Tool | Libraries and the tool contract |
 | Server | Libraries and the tool contract |
 | Application | Libraries, the tool contract, tools and the server |
 | Testkit | The tool contract |
 
-A testkit may only be a development dependency. Only the application's
-development dependencies may reach a tool crate or the server.
+A testkit may only be a development dependency, and the tool contract may not
+use its own. Among development dependencies, only the application's may reach a
+tool crate or the server, and nothing may reach the application.
 
 ## Decisions
 

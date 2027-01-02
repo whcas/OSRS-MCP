@@ -49,6 +49,7 @@ const LAYERS: &[(&str, Layer)] = &[
 const TESTKIT_RULE: &str = "testkits are development dependencies only";
 const DEV_RULE: &str =
     "development dependencies must not reach the application, the server or a tool crate";
+const OWN_TESTKIT_RULE: &str = "the tool contract must not depend on its own testkit";
 const RMCP_RULE: &str = "libraries must not depend on rmcp";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,12 +152,9 @@ fn dependency_violation(
 }
 
 /// Only rmcp is checked among external crates: the libraries must not depend on
-/// the MCP SDK, in normal or build dependencies.
+/// the MCP SDK, even in their tests.
 fn external_violation(from_name: &str, from: Layer, dependency: &Dependency) -> Option<String> {
-    let breaks_rule = from == Layer::Library
-        && dependency.kind != DependencyKind::Dev
-        && dependency.name == "rmcp";
-    if !breaks_rule {
+    if from != Layer::Library || dependency.name != "rmcp" {
         return None;
     }
     Some(format!(
@@ -212,8 +210,12 @@ fn layer_rule(from: Layer) -> &'static str {
 }
 
 fn dev_breach(from: Layer, to: Layer) -> Option<&'static str> {
-    let reaches_product_code = matches!(to, Layer::Tool | Layer::Server | Layer::Application);
-    (reaches_product_code && from != Layer::Application).then_some(DEV_RULE)
+    match to {
+        Layer::Application => Some(DEV_RULE),
+        Layer::Tool | Layer::Server if from != Layer::Application => Some(DEV_RULE),
+        Layer::Testkit if from == Layer::ToolContract => Some(OWN_TESTKIT_RULE),
+        _ => None,
+    }
 }
 
 fn layer_of(layers: &[(&str, Layer)], name: &str) -> Option<Layer> {
@@ -359,9 +361,13 @@ fn assert_one_violation(packages: &[Package], layers: &[(&str, Layer)], expected
 }
 
 #[test]
-fn library_must_not_depend_on_rmcp_in_normal_or_build_dependencies() {
+fn library_must_not_depend_on_rmcp_in_any_section() {
     let layers = [("profit", Layer::Library)];
-    for kind in [DependencyKind::Normal, DependencyKind::Build] {
+    for kind in [
+        DependencyKind::Normal,
+        DependencyKind::Build,
+        DependencyKind::Dev,
+    ] {
         let packages = [package("profit", &[("rmcp", kind)])];
 
         assert_one_violation(
@@ -369,6 +375,48 @@ fn library_must_not_depend_on_rmcp_in_normal_or_build_dependencies() {
             &layers,
             &["profit", "rmcp", "libraries must not depend on rmcp"],
         );
+    }
+}
+
+/// Every pair of layers, written out so that loosening any rule fails here.
+/// Each row is a dependent and each column what it depends on, in the order of
+/// `ORDER`: `x` is allowed and `.` is not.
+#[test]
+fn every_pair_of_layers_is_allowed_or_refused_as_stated() {
+    const ORDER: [Layer; 6] = [
+        Layer::Library,
+        Layer::ToolContract,
+        Layer::Tool,
+        Layer::Server,
+        Layer::Application,
+        Layer::Testkit,
+    ];
+    const NORMAL: [&str; 6] = ["x.....", "......", "xx....", "xx....", "xxxx..", ".x...."];
+    const DEV: [&str; 6] = ["xx...x", "xx....", "xx...x", "xx...x", "xxxx.x", "xx...x"];
+
+    for (kind, grid) in [
+        (DependencyKind::Normal, NORMAL),
+        (DependencyKind::Build, NORMAL),
+        (DependencyKind::Dev, DEV),
+    ] {
+        for (from, row) in ORDER.into_iter().zip(grid) {
+            for (to, cell) in ORDER.into_iter().zip(row.chars()) {
+                let layers = [("dependent", from), ("dependency", to)];
+                let packages = [
+                    package("dependent", &[("dependency", kind)]),
+                    package("dependency", &[]),
+                ];
+
+                let found = violations(&packages, &layers);
+
+                let allowed = cell == 'x';
+                assert_eq!(
+                    found.is_empty(),
+                    allowed,
+                    "{kind:?} {from:?} -> {to:?}: {found:?}"
+                );
+            }
+        }
     }
 }
 
