@@ -10,6 +10,7 @@ pub mod gaps;
 pub mod market;
 pub mod mcp;
 pub mod metrics;
+pub mod settings;
 pub mod wiki;
 
 /// Static build metadata for this crate.

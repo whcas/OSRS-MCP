@@ -14,8 +14,8 @@ Two sources read from a directory the caller configures:
 - `DataSyncSource` reads the diary and combat achievement datasets of OSRS Data
   Sync's `progress.json`.
 
-Each has `new`, `unconfigured` and `from_env` (`OSRS_MCP_RUNELITE_EXPORT_DIR`
-and `OSRS_MCP_DATA_SYNC_DIR`; unset or empty means not configured).
+Each is built with `new` or `unconfigured`. The crate reads no environment
+variable or other setting: the application passes the directory.
 
 - **Read-only and bounded.** Only those fixed file names are opened, and only if
   they are regular files within their byte limit (the `MAX_*_BYTES` constants).
