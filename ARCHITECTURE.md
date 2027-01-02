@@ -6,16 +6,20 @@ plan; ordinary work still targets `main`.
 
 | Crate | Responsibility | Contract and entry points |
 | --- | --- | --- |
-| `osrs-mcp` (repository root) | Existing CLI, application composition, MCP server and tool families, domain/data-access implementations | [Library](src/lib.rs), [MCP server](src/mcp/mod.rs), [application tests](tests/) |
+| `osrs-mcp` (repository root) | Existing CLI, settings, application composition, MCP server and tool families, domain/data-access implementations | [Library](src/lib.rs), [settings](src/settings/mod.rs), [MCP server](src/mcp/mod.rs), [application tests](tests/) |
 | `mcp-tool-contract` | Typed MCP endpoint interface and common route adaptation | [README](crates/mcp-tool-contract/README.md), [public API](crates/mcp-tool-contract/src/lib.rs), [contract tests](crates/mcp-tool-contract/tests/contracts.rs) |
 | `mcp-tool-contract-testkit` | Shared checks for contract endpoints through a real SDK client. A development dependency only | [README](crates/mcp-tool-contract-testkit/README.md), [public API](crates/mcp-tool-contract-testkit/src/lib.rs), [contract tests](crates/mcp-tool-contract-testkit/tests/contracts.rs) |
 | `osrs-types` | Shared value types: money, quantities, item identifiers and times. Pure data, no I/O | [README](crates/osrs-types/README.md), [public API](crates/osrs-types/src/lib.rs), [contract tests](crates/osrs-types/tests/contracts.rs) |
 | `profit` | Deterministic profit arithmetic for trades and recipes. Pure, takes plain values | [README](crates/profit/README.md), [public API](crates/profit/src/lib.rs), [contract tests](crates/profit/tests/contracts.rs) |
 | `profit-tools` | The `calculate_profit` MCP endpoint: request and response shapes, metadata, integer limits and error text | [README](crates/profit-tools/README.md), [public API](crates/profit-tools/src/lib.rs), [contract tests](crates/profit-tools/tests/contracts.rs) |
+| `usage-metrics` | Local history of completed tool calls in its own SQLite file: recording, summary and clearing. The caller gives the path. No settings or workspace dependencies | [README](crates/usage-metrics/README.md), [public API](crates/usage-metrics/src/lib.rs), [contract tests](crates/usage-metrics/tests/contracts.rs) |
 | `versioned-sqlite` | Safely opening, checking and migrating a versioned SQLite file | [README](crates/versioned-sqlite/README.md), [public API](crates/versioned-sqlite/src/lib.rs), [contract tests](crates/versioned-sqlite/tests/contracts.rs) |
 
-`osrs-mcp` depends on `mcp-tool-contract`, `profit-tools` and `osrs-types`. No
-library depends on `osrs-mcp`. `profit-tools` depends on the contract, `profit`,
+`osrs-mcp` depends on `mcp-tool-contract`, `profit-tools`, `osrs-types` and
+`usage-metrics`. It alone decides where usage metrics live and whether they are
+recorded, from [`settings`](src/settings/metrics.rs). No library depends on
+`osrs-mcp`. `usage-metrics` depends only on `rusqlite` and `thiserror`.
+`profit-tools` depends on the contract, `profit`,
 `osrs-types`, rmcp, serde and `thiserror`. `profit` depends on `osrs-types`, and
 `osrs-types` depends only on `thiserror`. The contract depends on the public rmcp
 SDK and serialization types, not on application code, domain services or
