@@ -32,6 +32,8 @@ The server can maintain its own local files while remaining advisory in game. A 
 
 ## Contributing
 
+Use a Conventional Commit title for each PR. [Release Please](docs/releases.md) proposes version and changelog updates from squash commits on `main`. The maintainer reviews and merges each release PR before GitHub publishes the tag and release notes.
+
 Read [AGENTS.md](AGENTS.md) for engineering conventions. Use a scoped [GitHub issue](https://github.com/whcas/OSRS-MCP/issues), a short-lived branch and a pull request into `main`. Human review and passing applicable checks are expected before merging. Record significant architectural decisions under [docs/adr](docs/adr/).
 
 ## Local Wiki commands
