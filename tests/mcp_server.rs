@@ -1,6 +1,7 @@
 //! In-process MCP protocol tests: a real rmcp client talks to the server over
 //! an in-memory duplex pipe. No process is spawned and no network is used.
 
+use mcp_tool_contract_testkit::{VERSIONS, call_tool};
 use osrs_mcp::mcp::{OsrsMcpServer, ServerSources};
 use rmcp::{
     ServiceExt,
@@ -177,4 +178,33 @@ async fn server_info_capabilities_match_the_initialize_response() {
         .collect();
 
     assert_eq!(reported, declared);
+}
+
+// The endpoint's own contract is tested in the `profit-tools` crate.
+#[tokio::test]
+async fn the_assembled_server_offers_calculate_profit_and_routes_calls_to_it() {
+    let arguments = json!({
+        "trade": { "buy_price_gp": 100, "sell_price_gp": 150, "quantity": 10 },
+        "fees": { "kind": "none" }
+    });
+
+    for version in VERSIONS {
+        let server =
+            OsrsMcpServer::new(ServerSources::default()).expect("server should be configured");
+        let client = mcp_tool_contract_testkit::connect(server, &version)
+            .await
+            .unwrap();
+
+        let tools = client.list_all_tools().await.expect("tools/list");
+        assert!(tools.iter().any(|tool| tool.name == "calculate_profit"));
+        let result = call_tool(&client, "calculate_profit", Some(&arguments))
+            .await
+            .unwrap();
+        client.close().await.unwrap();
+
+        assert_eq!(result.is_error, Some(false), "{version}: {result:?}");
+        let structured = result.structured_content.expect("structured content");
+        assert_eq!(structured["net_profit_gp"], 500, "{version}");
+        assert_eq!(structured["roi_basis_points"], 5_000, "{version}");
+    }
 }

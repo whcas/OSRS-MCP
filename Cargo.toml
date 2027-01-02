@@ -4,6 +4,7 @@ members = [
     "crates/mcp-tool-contract-testkit",
     "crates/osrs-types",
     "crates/profit",
+    "crates/profit-tools",
     "crates/versioned-sqlite",
 ]
 default-members = ["."]
@@ -47,8 +48,8 @@ jiff = { version = "0.2", default-features = false, features = ["std"] }
 mcp-tool-contract = { path = "crates/mcp-tool-contract" }
 # Shared value types (money, quantities, item ids, times). Pure data; see its README.
 osrs-types = { path = "crates/osrs-types" }
-# Deterministic profit arithmetic for trades and recipes. It takes plain values only.
-profit = { path = "crates/profit" }
+# The `calculate_profit` endpoint. It never depends on this crate.
+profit-tools = { path = "crates/profit-tools" }
 quick-xml = "0.42"
 # HTTP client for the Hardcore prices API. Default features are disabled: only
 # the rustls TLS backend is needed, and bodies are parsed by this crate.
