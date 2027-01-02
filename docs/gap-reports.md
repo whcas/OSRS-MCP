@@ -6,20 +6,29 @@ gaps can guide what to import, fix or build next. Nothing is sent anywhere,
 filed as an issue or fetched: you read the list and decide
 ([ADR-0007](adr/0007-gap-report-store.md), #153).
 
-A client records reports with the opt-in `report_gap` tool; you triage them with
+A client records reports with `report_gap`. Triage saved reports with
 the `osrs-mcp gaps` commands.
 
 ## Recording: the `report_gap` tool
 
-Off by default. The tool is only listed, and can only be called, when the server
-is started with `OSRS_MCP_GAP_REPORT_WRITES=1` (`true`, `on` or `yes`). That
-switch alone lists it; it also needs `OSRS_MCP_GAP_REPORTS` to name the file, and
-without one a call fails with `not_configured` and writes nothing. `server_info`
-names it in `write_tools` and reports `read_only: false` whenever the switch is
-on, and discovery marks it as not read-only, not destructive and not idempotent
-(a repeat adds to a count). Setting the file path alone changes nothing, and no
-other tool ever writes the file. The file is created if it does not exist; a
-database that is not a gap store is refused and left untouched.
+The server lists `report_gap` when at least one destination is configured.
+
+- Set `OSRS_MCP_GAP_REPORTS` to a file for `missing_capability` and
+  `retrieval_problem`. The first report creates the file. The server refuses
+  to use an unrelated database.
+- A writable [Wiki queue](wiki-queue.md) enables `missing_page` on its own.
+  With only that destination, the server cannot save other report kinds.
+- Configure both destinations to use all three kinds.
+
+Set `OSRS_MCP_GAP_REPORT_WRITES=0` to disable the entire tool, including
+`missing_page`. This leaves direct Wiki requests and CLI triage unchanged.
+Existing affirmative values (`1`, `true`, `on`, `yes`) still work. An explicit
+empty or unrecognised value disables reporting. Restart the server after
+changing these settings.
+
+When listed, the tool appears in `server_info.write_tools` and makes
+`read_only` false. Repeating a report increments its count. This example
+enables the two kinds saved to the report file.
 
 ```json
 {
@@ -28,8 +37,7 @@ database that is not a gap store is refused and left untouched.
       "command": "/path/to/osrs-mcp",
       "args": ["serve"],
       "env": {
-        "OSRS_MCP_GAP_REPORTS": "/path/to/data/gaps.sqlite",
-        "OSRS_MCP_GAP_REPORT_WRITES": "1"
+        "OSRS_MCP_GAP_REPORTS": "/path/to/data/gaps.sqlite"
       }
     }
   }
@@ -40,7 +48,7 @@ database that is not a gap store is refused and left untouched.
 | --- | --- | --- |
 | `missing_capability` | `task`, `needed`, optional `tools` (at most 8, each a tool this server lists) | No tool could do something the task needed, and the agent had to use another source. |
 | `retrieval_problem` | `query`, `page`, optional `section` | An imported page held the answer but the search did not surface it. This is a candidate regression case for #130. |
-| `missing_page` | `page`, `task` (why it is wanted), optional `site` | `wiki_page` said an exact title is not imported and the answer came from another source. Needs Wiki queue writes on as well. |
+| `missing_page` | `page`, `task` (why it is wanted), optional `site` | `wiki_page` said an exact title is not imported and the answer came from another source. Requires a writable Wiki queue. |
 
 ### Missing pages use the Wiki request queue
 
@@ -63,10 +71,9 @@ operation as `request_wiki_pages` and `osrs-mcp wiki queue add`:
   `reported by an agent: <task>`, merging with any earlier request for the same
   page like every queue request, and is exported and imported by hand as in
   [wiki-queue.md](wiki-queue.md). Nothing is fetched.
-- It also needs `OSRS_MCP_WIKI_QUEUE_WRITES` on, with the database and queue
-  configured. With queue writes off the call is refused
-  (`queue_writes_disabled`) and nothing is recorded anywhere: the report file is
-  not used instead. It does not need `OSRS_MCP_GAP_REPORTS`.
+- Set `OSRS_MCP_WIKI_QUEUE_WRITES=0` to disable queue writes. This also
+  disables `missing_page`. The server never saves a missing page to the gap
+  report file.
 
 When `report_gap` and queue writes are on and the database and queue are
 configured, `wiki_page` adds a `hint` to an exact-title miss

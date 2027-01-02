@@ -108,6 +108,8 @@ async fn server_info_returns_version_and_capabilities_as_structured_content() {
         json!({
             "name": "osrs-mcp",
             "version": env!("CARGO_PKG_VERSION"),
+            "commit": osrs_mcp::build_info().commit,
+            "dirty": osrs_mcp::build_info().dirty,
             "read_only": true,
             "write_tools": [],
             "capabilities": ["tools"],

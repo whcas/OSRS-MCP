@@ -58,7 +58,11 @@ fn drain_to_eof(lines: &Receiver<io::Result<String>>, name: &str) -> Vec<String>
 
 impl ServerProcess {
     fn start() -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_osrs-mcp"))
+        Self::spawn(Command::new(env!("CARGO_BIN_EXE_osrs-mcp")).env("OSRS_MCP_METRICS", "0"))
+    }
+
+    fn spawn(command: &mut Command) -> Self {
+        let mut child = command
             .arg("serve")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -251,4 +255,147 @@ fn malformed_input_is_skipped_without_polluting_stdout() {
         "exit status: {status:?}, stderr: {stderr}"
     );
     assert!(leftover.is_empty(), "unexpected stdout: {leftover:?}");
+}
+
+#[cfg(unix)]
+mod metrics {
+    use super::*;
+    use std::path::Path;
+
+    fn client(home: &Path) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_osrs-mcp"));
+        command
+            .env("HOME", home)
+            .env_remove("OSRS_MCP_METRICS")
+            .env_remove("OSRS_MCP_WIKI_DB")
+            .env_remove("OSRS_MCP_WIKI_QUEUE_WRITES")
+            .env_remove("OSRS_MCP_GAP_REPORTS")
+            .env_remove("OSRS_MCP_GAP_REPORT_WRITES");
+        command
+    }
+
+    fn exercise(command: &mut Command) {
+        let mut server = ServerProcess::spawn(command);
+        server.send(&initialize_request());
+        assert_eq!(server.receive()["id"], 1);
+        server.send(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+        server.send(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+        assert!(tool_names(&server.receive()).contains(&"server_info"));
+
+        for (id, name) in [(3, "server_info"), (4, "wiki_status"), (5, "private-tool")] {
+            let arguments = if id == 5 {
+                json!({"query":"private-query"})
+            } else {
+                json!({})
+            };
+            server.send(&json!({
+                "jsonrpc":"2.0", "id": id, "method":"tools/call",
+                "params":{"name":name,"arguments":arguments}
+            }));
+            let reply = server.receive();
+            assert_eq!(reply["id"], id);
+            match id {
+                3 => assert_eq!(reply["result"]["structuredContent"]["read_only"], true),
+                4 => assert_eq!(reply["result"]["isError"], true),
+                _ => assert!(reply["error"].is_object()),
+            }
+        }
+        let (status, remaining, stderr) = server.close_and_wait();
+        assert!(status.success() && remaining.is_empty());
+        assert!(!stderr.contains("private-tool"));
+    }
+
+    #[test]
+    fn calls_survive_restarts_and_are_visible_from_another_directory() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(".osrs-mcp/metrics.sqlite3");
+        exercise(&mut client(home.path()));
+        exercise(&mut client(home.path()));
+        exercise(client(home.path()).env("OSRS_MCP_METRICS", "0"));
+
+        let rows = osrs_mcp::metrics::summary(&path, std::time::SystemTime::now(), 30).unwrap();
+        assert_eq!(rows.len(), 3);
+        for row in rows {
+            assert_eq!(row.calls, 2);
+            match row.tool.as_str() {
+                "server_info" => assert_eq!(row.successes, 2),
+                "wiki_status" => assert_eq!(row.tool_errors, 2),
+                "<unknown>" => {
+                    assert_eq!(row.protocol_errors, 2);
+                    assert_eq!(row.mean_bytes, None);
+                }
+                _ => panic!("unexpected tool name"),
+            }
+        }
+        let output = client(home.path())
+            .current_dir(home.path())
+            .args(["metrics", "summary", "--since", "30d"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let report = String::from_utf8(output.stdout).unwrap();
+        assert!(report.contains("server_info") && report.contains("wiki_status"));
+        let data = std::fs::read(path).unwrap();
+        for secret in [
+            "private-tool",
+            "private-query",
+            "structuredContent",
+            "stdio-test",
+        ] {
+            assert!(!data.windows(secret.len()).any(|w| w == secret.as_bytes()));
+        }
+    }
+
+    #[test]
+    fn opting_out_creates_nothing_and_storage_failure_preserves_responses() {
+        let home = tempfile::tempdir().unwrap();
+        exercise(client(home.path()).env("OSRS_MCP_METRICS", "0"));
+        let directory = home.path().join(".osrs-mcp");
+        assert!(!directory.exists());
+        std::fs::write(&directory, "occupied").unwrap();
+        exercise(&mut client(home.path()));
+        assert_eq!(std::fs::read_to_string(directory).unwrap(), "occupied");
+    }
+}
+
+#[test]
+fn configured_gap_file_accepts_reports_until_explicitly_disabled() {
+    let directory = tempfile::tempdir().unwrap();
+    let reports = directory.path().join("gaps.sqlite");
+    for enabled in [true, false] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_osrs-mcp"));
+        command
+            .env("OSRS_MCP_METRICS", "0")
+            .env("OSRS_MCP_GAP_REPORTS", &reports)
+            .env_remove("OSRS_MCP_GAP_REPORT_WRITES")
+            .env_remove("OSRS_MCP_WIKI_DB")
+            .env_remove("OSRS_MCP_WIKI_QUEUE");
+        if !enabled {
+            command.env("OSRS_MCP_GAP_REPORT_WRITES", "0");
+        }
+        let mut server = ServerProcess::spawn(&mut command);
+        server.send(&initialize_request());
+        assert_eq!(server.receive()["id"], 1);
+        server.send(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+        server.send(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+        assert_eq!(
+            tool_names(&server.receive()).contains(&"report_gap"),
+            enabled
+        );
+        server.send(&json!({
+            "jsonrpc":"2.0","id":3,"method":"tools/call",
+            "params":{"name":"report_gap","arguments":{
+                "kind":"missing_capability","task":"plan a route","needed":"travel times"
+            }}
+        }));
+        let reply = server.receive();
+        if enabled {
+            assert_eq!(reply["result"]["structuredContent"]["times_reported"], 1);
+        } else {
+            assert!(reply["error"].is_object());
+        }
+        let (status, remaining, _) = server.close_and_wait();
+        assert!(status.success() && remaining.is_empty());
+        assert!(reports.is_file());
+    }
 }

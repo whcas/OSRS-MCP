@@ -1,4 +1,4 @@
-//! In-process MCP tests for the opt-in `report_gap` tool: a real rmcp client
+//! In-process MCP tests for the local `report_gap` tool: a real rmcp client
 //! talks to the server over an in-memory pipe, with a report file in a
 //! temporary directory and, where a test needs one, a database imported from a
 //! small synthetic export. No real Wiki content, network or local data is
@@ -107,7 +107,7 @@ impl Fixture {
     }
 
     fn enabled(&self) -> GapReportSource {
-        self.source(GapReportSetting::On)
+        GapReportSource::new(self.reports.clone())
     }
 
     fn wiki(&self) -> LocalWikiSource {
@@ -235,10 +235,11 @@ fn capability(needed: &str) -> Value {
 // ---- discovery ----
 
 #[tokio::test]
-async fn by_default_the_tool_is_not_listed_and_cannot_be_called() {
+async fn without_a_destination_or_when_disabled_the_tool_is_unavailable() {
     let fixture = Fixture::new();
     for source in [
         GapReportSource::unconfigured(),
+        GapReportSource::unconfigured().with_writes(GapReportSetting::On),
         fixture.source(GapReportSetting::Off),
     ] {
         let (client, server) = connect(source, fixture.wiki()).await;
@@ -251,7 +252,7 @@ async fn by_default_the_tool_is_not_listed_and_cannot_be_called() {
 }
 
 #[tokio::test]
-async fn by_default_every_tool_and_server_info_stay_read_only() {
+async fn opting_out_keeps_every_tool_and_server_info_read_only() {
     let fixture = Fixture::new();
     let (client, server) = connect(fixture.source(GapReportSetting::Off), fixture.wiki()).await;
     for tool in tools(&client).await {
@@ -335,10 +336,7 @@ async fn enabled_server_info_and_instructions_say_the_server_writes() {
 async fn with_queue_writes_too_server_info_names_both_write_tools_sorted() {
     let fixture = Fixture::new();
     let queue = fixture.directory().join("queue.sqlite");
-    let wiki = fixture
-        .wiki()
-        .with_queue(queue)
-        .with_queue_writes(QueueWriteSetting::On);
+    let wiki = fixture.wiki().with_queue(queue);
     let (client, server) = connect(fixture.enabled(), wiki).await;
     let info = call(&client, "server_info", json!({})).await;
     assert_eq!(
@@ -597,10 +595,13 @@ async fn refusals_do_not_quote_the_arguments() {
 }
 
 #[tokio::test]
-async fn enabled_without_a_file_the_call_fails_with_a_status_and_nothing_is_written() {
+async fn queue_only_server_refuses_capability_reports_without_writing() {
     let fixture = Fixture::new();
-    let source = GapReportSource::unconfigured().with_writes(GapReportSetting::On);
-    let (client, server) = connect(source, fixture.wiki()).await;
+    let (client, server) = connect(
+        GapReportSource::unconfigured(),
+        fixture.wiki_with_queue(QueueWriteSetting::On),
+    )
+    .await;
     let result = call(&client, TOOL, capability("anything")).await;
     let failed = failure(&result);
     assert_eq!(failed["status"], "not_configured");
@@ -813,7 +814,7 @@ async fn a_redirect_loop_is_refused_with_the_wiki_page_failure() {
 async fn without_queue_writes_a_missing_page_is_refused_clearly_and_recorded_nowhere() {
     let fixture = Fixture::new();
     for wiki in [
-        fixture.wiki(),
+        fixture.wiki().with_queue_writes(QueueWriteSetting::Off),
         fixture.wiki_with_queue(QueueWriteSetting::Off),
     ] {
         let (client, server) = connect(fixture.enabled(), wiki).await;
@@ -857,11 +858,13 @@ async fn a_missing_page_needs_a_database_and_a_queue() {
 #[tokio::test]
 async fn a_missing_page_needs_neither_the_report_file_path_nor_writes_to_it() {
     let fixture = Fixture::new();
-    let source = GapReportSource::unconfigured().with_writes(GapReportSetting::On);
+    let source = GapReportSource::unconfigured();
     let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
     let (client, server) = connect(source, wiki).await;
     let result = call(&client, TOOL, missing_page("Fairy rings", "travel")).await;
     assert_eq!(success(&result)["requested_page"], "Fairy rings");
+    assert_eq!(fixture.outstanding(), ["Fairy rings"]);
+    assert!(!fixture.reports.exists());
     shut_down(client, server).await;
 }
 
@@ -951,6 +954,9 @@ async fn no_hint_is_given_while_the_queue_path_is_unset() {
     // call the hint would suggest could only fail.
     let wiki = fixture.wiki().with_queue_writes(QueueWriteSetting::On);
     let (client, server) = connect(fixture.enabled(), wiki).await;
+    let info = client.peer_info().unwrap();
+    let instructions = info.instructions.as_deref().unwrap();
+    assert!(!instructions.contains("missing_page"));
     for title in ["Not there", "Shed"] {
         let lookup = call(&client, "wiki_page", json!({"title": title})).await;
         assert!(failure(&lookup).get("hint").is_none(), "{title}");
@@ -961,7 +967,7 @@ async fn no_hint_is_given_while_the_queue_path_is_unset() {
 #[tokio::test]
 async fn the_hint_says_to_carry_over_the_site_and_doing_so_works() {
     let fixture = Fixture::new();
-    let wiki = fixture.wiki_with_queue(QueueWriteSetting::On);
+    let wiki = fixture.wiki().with_queue(fixture.queue.clone());
     let (client, server) = connect(fixture.enabled(), wiki).await;
     let lookup = call(
         &client,
@@ -1118,6 +1124,57 @@ async fn with_queue_writes_the_instructions_name_the_missing_page_kind() {
             "{writes:?}"
         );
         assert!(instructions.contains("not evidence"), "{instructions}");
+        shut_down(client, server).await;
+    }
+}
+
+#[tokio::test]
+async fn discovery_advertises_only_kinds_with_an_available_destination() {
+    let fixture = Fixture::new();
+    for (gaps, writes, reports, pages) in [
+        (fixture.enabled(), QueueWriteSetting::Off, true, false),
+        (
+            GapReportSource::unconfigured(),
+            QueueWriteSetting::On,
+            false,
+            true,
+        ),
+        (fixture.enabled(), QueueWriteSetting::On, true, true),
+        (
+            fixture.source(GapReportSetting::Off),
+            QueueWriteSetting::On,
+            false,
+            false,
+        ),
+    ] {
+        let (client, server) = connect(gaps, fixture.wiki_with_queue(writes)).await;
+        let listed = tools(&client).await;
+        let info = client.peer_info().unwrap();
+        let instructions = info.instructions.as_deref().unwrap();
+        let tool = listed.iter().find(|t| t.name == TOOL);
+        let info = call(&client, "server_info", json!({})).await;
+        let write_tools = success(&info)["write_tools"].as_array().unwrap();
+        assert_eq!(write_tools.contains(&json!(TOOL)), reports || pages);
+        assert_eq!(tool.is_some(), reports || pages);
+        assert_eq!(instructions.contains(TOOL), reports || pages);
+        for (kind, expected) in [
+            ("missing_capability", reports),
+            ("retrieval_problem", reports),
+            ("missing_page", pages),
+        ] {
+            assert_eq!(instructions.contains(kind), expected, "{kind}");
+            if let Some(tool) = tool {
+                assert_eq!(
+                    tool.description.as_deref().unwrap().contains(kind),
+                    expected,
+                    "{kind}"
+                );
+                let kinds = tool.input_schema["$defs"]["GapKindInput"]["oneOf"]
+                    .as_array()
+                    .unwrap();
+                assert_eq!(kinds.iter().any(|v| v["const"] == kind), expected, "{kind}");
+            }
+        }
         shut_down(client, server).await;
     }
 }

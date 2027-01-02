@@ -9,28 +9,22 @@ use std::path::{Path, PathBuf};
 use super::commands::GAP_REPORTS_ENV;
 use crate::wiki::is_enabled;
 
-/// The environment variable that lets the MCP server offer `report_gap`, which
-/// writes the report file. Unset, empty and every value but `1`, `true`, `on` or
-/// `yes` (in any case) leave it off.
+/// Set to `0` to disable all MCP gap reports, including Wiki page requests.
 pub const GAP_REPORT_WRITES_ENV: &str = "OSRS_MCP_GAP_REPORT_WRITES";
 
-/// Whether the MCP server may record gap reports.
-///
-/// Off by default, and a separate decision from choosing the file: with it on
-/// the server offers the one tool that writes the report file, and
-/// `server_info` says so.
+/// Whether the MCP server may record reports with a configured destination.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum GapReportSetting {
-    /// No report is recorded and the tool is not offered. The default.
-    #[default]
+    /// No report is recorded and the tool is not offered.
     Off,
+    #[default]
     /// A client may record reports.
     On,
 }
 
 impl GapReportSetting {
     fn from_env_value(value: Option<&OsStr>) -> Self {
-        if is_enabled(value) {
+        if value.is_none() || is_enabled(value) {
             Self::On
         } else {
             Self::Off
@@ -63,23 +57,21 @@ impl fmt::Debug for GapReportSource {
 }
 
 impl GapReportSource {
-    /// A source with nothing configured and reporting off.
+    /// No report file. A configured Wiki queue may still accept missing pages.
     #[must_use]
     pub const fn unconfigured() -> Self {
         Self {
             reports: None,
-            writes: GapReportSetting::Off,
+            writes: GapReportSetting::On,
         }
     }
 
-    /// A source that keeps reports in `reports`. The path is not checked until
-    /// a report is recorded, and recording stays off until
-    /// [`with_writes`](Self::with_writes) allows it.
+    /// Use `reports` for local gap reports. The file is opened only on a write.
     #[must_use]
     pub const fn new(reports: PathBuf) -> Self {
         Self {
             reports: Some(reports),
-            writes: GapReportSetting::Off,
+            writes: GapReportSetting::On,
         }
     }
 
@@ -97,8 +89,8 @@ impl GapReportSource {
     }
 
     /// Builds the source from [`GAP_REPORTS_ENV`] (unset or empty means not
-    /// configured) and [`GAP_REPORT_WRITES_ENV`] (off unless set to a true
-    /// value).
+    /// configured). An absent [`GAP_REPORT_WRITES_ENV`] allows writes. When set,
+    /// only `1`, `true`, `on` or `yes` (case insensitive) allow them.
     #[must_use]
     pub fn from_env() -> Self {
         let source = match std::env::var_os(GAP_REPORTS_ENV) {
@@ -128,7 +120,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn writes_are_on_only_for_the_accepted_spellings() {
+    fn writes_default_on_and_reject_unknown_settings() {
         for on in ["1", "true", "TRUE", "on", "Yes", " yes "] {
             let setting = GapReportSetting::from_env_value(Some(OsStr::new(on)));
             assert_eq!(setting, GapReportSetting::On, "{on:?}");
@@ -137,19 +129,16 @@ mod tests {
             let setting = GapReportSetting::from_env_value(Some(OsStr::new(off)));
             assert_eq!(setting, GapReportSetting::Off, "{off:?}");
         }
-        assert_eq!(
-            GapReportSetting::from_env_value(None),
-            GapReportSetting::Off
-        );
+        assert_eq!(GapReportSetting::from_env_value(None), GapReportSetting::On);
     }
 
     #[test]
     fn a_file_is_writable_only_when_configured_and_enabled() {
         let file = PathBuf::from("gaps.sqlite");
         let configured = GapReportSource::new(file.clone());
-        assert_eq!(configured.writable_reports(), None);
-        let enabled = configured.with_writes(GapReportSetting::On);
-        assert_eq!(enabled.writable_reports(), Some(file.as_path()));
+        assert_eq!(configured.writable_reports(), Some(file.as_path()));
+        let disabled = configured.with_writes(GapReportSetting::Off);
+        assert_eq!(disabled.writable_reports(), None);
         assert_eq!(
             GapReportSource::unconfigured()
                 .with_writes(GapReportSetting::On)

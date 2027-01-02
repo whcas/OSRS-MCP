@@ -2,9 +2,10 @@
 //!
 //! This module is a thin transport layer. It holds no domain logic; tools
 //! translate library values into protocol responses. All tools are advisory and
-//! read-only, except two that each write one local file and exist only when the
-//! person enabled them, with `server_info` naming them: `request_wiki_pages`
-//! adds to the Wiki request queue and `report_gap` records a gap report.
+//! read-only except the local write tools listed by `server_info`.
+//! `request_wiki_pages` adds to the Wiki request queue. `report_gap` records
+//! a gap report or requests a missing page in that queue.
+//! The stdio service separately records local usage metrics by default.
 //!
 //! Each tool family lives in its own submodule with its own router, and
 //! [`OsrsMcpServer::new`] combines them. Adding a family is one module plus one
@@ -27,6 +28,7 @@ mod provenance;
 mod quests;
 #[cfg(test)]
 mod test_support;
+mod usage;
 mod wiki;
 mod wiki_page;
 mod wiki_request_pages;
@@ -100,21 +102,6 @@ const QUEUE_WRITE_INSTRUCTIONS: &str = " `request_wiki_pages` is enabled: it add
 local queue and nothing else. It exports, fetches and imports nothing, and a person still \
 exports the pages by hand. Use it only for pages the person wants.";
 
-/// Added to the instructions when `report_gap` is enabled.
-const GAP_REPORT_INSTRUCTIONS: &str = " `report_gap` is enabled: it records a short note in a \
-local file for the person to review and nothing else. Use it only after you fell back to another \
-source and know what this server was missing: `missing_capability` for something no tool could \
-do, `retrieval_problem` when an imported page held the answer but search did not surface it. \
-Report each gap at most once per task, with no names, account details or quoted chat, and keep \
-answering the person whether it succeeds or fails. A keyword search with no hits is not evidence \
-that anything is missing.";
-
-/// Added as well when queue writes are also enabled, so `report_gap` can
-/// request a page.
-const GAP_REPORT_PAGE_INSTRUCTIONS: &str = " `report_gap` can also take `missing_page`: after \
-`wiki_page` says an exact title is not imported and the answer came from another source, it \
-re-checks the title and adds it to the local request queue, once per page per task.";
-
 /// The OSRS MCP server.
 #[derive(Debug, Clone)]
 pub struct OsrsMcpServer {
@@ -179,31 +166,25 @@ impl OsrsMcpServer {
         self
     }
 
-    /// Sets which local Wiki database the Wiki tools read, and whether the
-    /// server also offers `request_wiki_pages`, the one tool that writes. The
-    /// tool is registered only if `source` allows queue writes, so a server
-    /// without the setting does not list it and cannot be asked to run it.
+    /// Registers `request_wiki_pages` only when the source has both paths
+    /// configured and permits queue writes.
     #[must_use]
     pub fn with_wiki_source(mut self, source: LocalWikiSource) -> Self {
         self.tool_router.remove_route(wiki_request_pages::TOOL_NAME);
-        if source.queue_writes().allows_requests() {
+        if source.can_add_requests() {
             self.tool_router.merge(Self::wiki_request_pages_router());
         }
         self.wiki_source = source;
+        self.refresh_gap_route();
         self
     }
 
-    /// Sets where gap reports are kept, and whether the server also offers
-    /// `report_gap`, the tool that writes them. The tool is registered only if
-    /// `source` allows reports, so a server without the setting does not list
-    /// it and cannot be asked to run it.
+    /// Set the gap report destination and opt-out. A writable Wiki queue
+    /// also qualifies as a destination for missing-page reports.
     #[must_use]
     pub fn with_gap_source(mut self, source: GapReportSource) -> Self {
-        self.tool_router.remove_route(gap_report::TOOL_NAME);
-        if source.writes().allows_reports() {
-            self.tool_router.merge(Self::gap_report_router());
-        }
         self.gap_source = source;
+        self.refresh_gap_route();
         self
     }
 
@@ -224,11 +205,13 @@ impl OsrsMcpServer {
         if self.tool_router.has_route(wiki_request_pages::TOOL_NAME) {
             instructions.push_str(QUEUE_WRITE_INSTRUCTIONS);
         }
-        if self.tool_router.has_route(gap_report::TOOL_NAME) {
-            instructions.push_str(GAP_REPORT_INSTRUCTIONS);
-            if self.wiki_source.queue_writes().allows_requests() {
-                instructions.push_str(GAP_REPORT_PAGE_INSTRUCTIONS);
-            }
+        if let Some(description) = self
+            .tool_router
+            .get(gap_report::TOOL_NAME)
+            .and_then(|tool| tool.description.as_deref())
+        {
+            instructions.push(' ');
+            instructions.push_str(description);
         }
         instructions
     }
@@ -260,6 +243,7 @@ impl ServerHandler for OsrsMcpServer {
 /// Serves MCP over the process's standard input and output until the client
 /// disconnects.
 ///
+/// Set `OSRS_MCP_METRICS=0` to disable local recording of tool usage.
 /// Stdout carries protocol messages only; callers must send diagnostics to
 /// stderr.
 ///
@@ -274,7 +258,7 @@ pub async fn serve_stdio() -> Result<(), ServeError> {
         .with_data_sync_source(DataSyncSource::from_env())
         .with_wiki_source(LocalWikiSource::from_env())
         .with_gap_source(GapReportSource::from_env());
-    serve(server, rmcp::transport::stdio()).await
+    usage::serve_stdio(server).await
 }
 
 /// A boxed underlying error, kept so callers can walk the source chain.
@@ -295,7 +279,10 @@ pub enum ServeError {
     Connection(#[source] Cause),
 }
 
-async fn serve<T, E, A>(server: OsrsMcpServer, transport: T) -> Result<(), ServeError>
+async fn serve<T, E, A>(
+    server: impl rmcp::Service<rmcp::RoleServer>,
+    transport: T,
+) -> Result<(), ServeError>
 where
     T: IntoTransport<rmcp::RoleServer, E, A>,
     E: std::error::Error + Send + Sync + 'static,
@@ -319,6 +306,26 @@ mod tests {
 
     fn cause() -> Cause {
         Box::new(std::io::Error::other("pipe closed"))
+    }
+
+    #[test]
+    fn changing_the_wiki_source_refreshes_the_gap_route_and_respects_opt_out() {
+        use crate::gaps::GapReportSetting;
+        use crate::wiki::QueueWriteSetting;
+        let wiki = LocalWikiSource::new("wiki.sqlite".into())
+            .with_queue("queue.sqlite".into())
+            .with_queue_writes(QueueWriteSetting::On);
+        let server = OsrsMcpServer::new()
+            .unwrap()
+            .with_gap_source(GapReportSource::unconfigured())
+            .with_wiki_source(wiki.clone());
+        assert!(server.tool_router.has_route(gap_report::TOOL_NAME));
+        let server = server.with_wiki_source(LocalWikiSource::unconfigured());
+        assert!(!server.tool_router.has_route(gap_report::TOOL_NAME));
+        let server = server
+            .with_gap_source(GapReportSource::unconfigured().with_writes(GapReportSetting::Off))
+            .with_wiki_source(wiki);
+        assert!(!server.tool_router.has_route(gap_report::TOOL_NAME));
     }
 
     #[test]

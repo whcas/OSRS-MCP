@@ -1,6 +1,6 @@
 # OSRS Hardcore Worlds Advisor MCP
 
-A model-agnostic, read-only (by default) advisory service for Old School RuneScape Hardcore worlds, built in Rust and exposed via the Model Context Protocol (MCP).
+A model-agnostic advisory service for Old School RuneScape Hardcore worlds, built in Rust and exposed via the Model Context Protocol (MCP).
 
 ## Purpose
 
@@ -24,9 +24,11 @@ Provide LLM clients with reliable, efficient access to game knowledge, live Hard
 - Keep personal data local and out of version control.
 - Start simple; measure retrieval quality before adding embeddings or more complex infrastructure.
 
-## Development status
+## Local feature defaults
 
-Early development. A minimal read-only MCP server (`osrs-mcp serve`, stdio transport) exposes `server_info` and the first market tools, `item_search` and `item_prices`; further OSRS functionality is not implemented yet. Initial milestones are Rust tooling and CI, a minimal MCP server, verification in Claude and ChatGPT, and investigation of Wiki acquisition and licensing. SQLite and local section-based retrieval are proposed directions, not settled implementation requirements.
+The maintainer is the sole intended user of OSRS-MCP. Design local features to work in the maintainer’s everyday workflow as soon as their prerequisites are available. For example, Wiki search needs the database location. Local usage metrics work without setup and can be disabled.
+
+The server can maintain its own local files while remaining advisory in game. A writable [Wiki queue](docs/wiki-tools.md) lets clients request pages directly or through `report_gap`. Configure a [gap report file](docs/gap-reports.md) to record missing capabilities and retrieval problems.
 
 ## Contributing
 
@@ -47,9 +49,34 @@ osrs-mcp wiki eval --dataset eval/wiki-retrieval/dataset.v1.json --corpus-kind r
 
 A manual page request queue (`osrs-mcp wiki queue add|list|titles|refresh|dismiss|reconcile`) keeps track of pages to export by hand and prints paste-ready titles for `Special:Export`; see [docs/wiki-queue.md](docs/wiki-queue.md).
 
-Gap reports (`osrs-mcp gaps list|dismiss`, and the opt-in `report_gap` tool that records them) are a local file of short notes about what a client could not get from the server, for triage; see [docs/gap-reports.md](docs/gap-reports.md).
+Gap reports (`osrs-mcp gaps list|dismiss`, and the `report_gap` tool that records them) are a local file of short notes about what a client could not get from the server, for triage; see [docs/gap-reports.md](docs/gap-reports.md).
 
 `search` and `page` open the database read-only and never create, initialise or upgrade it. The MCP server's [Wiki tools](docs/wiki-tools.md) read the same database through `OSRS_MCP_WIKI_DB`. See [ADR-0005](docs/adr/0005-wiki-command-line.md) and [ADR-0004](docs/adr/0004-wiki-store-sqlite.md).
+
+## Local usage metrics
+
+Run `osrs-mcp metrics summary --since 30d` to inspect tool usage in `~/.osrs-mcp/metrics.sqlite3` from any working directory. Missing or empty history reports no calls and creates no files.
+
+`osrs-mcp serve` records completed tool calls automatically. Set `OSRS_MCP_METRICS=0` in the server environment and restart it to stop collection without deleting history. The in-memory server used by library clients does not start a recorder.
+
+Each sample contains the completion time, registered tool name (or `<unknown>`), outcome, elapsed time and result size when available. No arguments, results, error messages or client identifiers are saved. Nothing is sent externally. Tool names and timestamps can still reveal activity patterns.
+
+Read-only tools also generate metrics. The `server_info` fields and tool annotations describe what the tool itself does. Discovery and handshakes are excluded. Recording runs in the background and may lose samples if storage is unavailable or busy, the queue fills or the process exits abruptly. For a clean reset, stop running servers before clearing history.
+
+Example with synthetic data:
+
+```text
+Tool usage over the last 30d
+Tool                    Calls  Success  Tool errors  Protocol errors  Median ms   P95 ms  Mean bytes
+wiki_page                   8        7            1                0      3.500    5.000       942.5
+```
+
+- `--since` accepts `1d` through `90d` and defaults to `30d`. The window includes both endpoints, from that many 24-hour periods ago through now. Recording a call removes entries older than 90 days.
+- Success, tool errors and protocol errors count completed calls. An empty successful search counts as a success. These counts cannot tell whether the player’s task was solved.
+- Dispatch latency includes every outcome. The median averages the two middle values for even counts. P95 uses nearest rank, rounding 95% of the count up to the next whole rank.
+- Mean bytes averages known UTF-8 sizes of serialised tool results, excluding transport framing. A dash means no sizes were available. Byte counts do not measure model tokens.
+
+`osrs-mcp metrics clear` permanently removes all recorded metrics, regardless of age. It leaves Wiki data, gap reports and account exports untouched.
 
 ## Running the MCP server
 
@@ -82,13 +109,13 @@ This pipes an initialise handshake and a `server_info` call into the server and 
   sleep 1; } | target/release/osrs-mcp serve
 ```
 
-The `sleep` keeps stdin open long enough for the server to answer before it sees end of input. The second response contains `"structuredContent":{"capabilities":["tools"],"name":"osrs-mcp","read_only":true,"version":"<version>","write_tools":[]}`.
+The `sleep` keeps stdin open long enough for the server to answer before it sees end of input. The second response includes the Cargo version, Git commit and tracked working tree state in `structuredContent`. Compare `commit` with `git rev-parse HEAD` to check which build the client started. A source archive without Git metadata reports `null` for both `commit` and `dirty`.
 
 ### Tools
 
 | Tool | Description |
 | --- | --- |
-| `server_info` | Read-only. Returns the server name, version, whether the server is read-only, any `write_tools` (empty unless a write tool is enabled) and MCP capabilities. Uses no external data. |
+| `server_info` | Read-only. Returns the server name, version, build commit, dirty state, whether the server is read-only, any `write_tools` (empty unless a write tool is enabled) and MCP capabilities. Uses no external data. |
 | `character_summary` | Read-only. Skill levels and experience from the local RuneLite Character Exporter file, with the exporter timestamp and import warnings. Needs `OSRS_MCP_RUNELITE_EXPORT_DIR`; see [docs/local-exports.md](docs/local-exports.md). |
 | `bank_contents` | Read-only. Bank rows (slot, item id, quantity, optional name) from the local RuneLite Character Exporter `bank.json`, paged with `offset` and `limit` or filtered with up to 50 exact `item_ids` (searched across the whole bank, with absent IDs reported), with the exporter timestamp and import warnings. No prices or totals. Needs `OSRS_MCP_RUNELITE_EXPORT_DIR`; see [docs/local-exports.md](docs/local-exports.md). |
 | `quest_status` | Read-only. Quest states (finished, in progress, not started) from the local RuneLite Character Exporter `quests.json`, with counts over the whole export, an optional state filter and offset/limit paging. IDs are RuneLite's own, not Wiki IDs. Needs `OSRS_MCP_RUNELITE_EXPORT_DIR`; see [docs/local-exports.md](docs/local-exports.md). |
@@ -97,11 +124,11 @@ The `sleep` keeps stdin open long enough for the server to answer before it sees
 | `equipment_contents` | Read-only. Equipped items (slot, item id, quantity, optional name) from the local RuneLite Character Exporter `equipment.json`, with the exporter timestamp and import warnings. No prices or totals. Needs `OSRS_MCP_RUNELITE_EXPORT_DIR`; see [docs/local-exports.md](docs/local-exports.md). |
 | `inventory_contents` | Read-only. Inventory rows (slot, item id, quantity, optional name), whole or a failure if the file lists more than 28, from the local RuneLite Character Exporter `inventory.json`, with the exporter timestamp and import warnings. The file can be one change behind. No prices or totals. Needs `OSRS_MCP_RUNELITE_EXPORT_DIR`; see [docs/local-exports.md](docs/local-exports.md). |
 | `wiki_status` | Read-only, local. What the local Wiki database holds: sources, page, redirect and chunk counts, and the dates of the oldest and newest imported revisions. Needs `OSRS_MCP_WIKI_DB`; see [docs/wiki-tools.md](docs/wiki-tools.md). |
-| `wiki_page` | Read-only, local. One imported page by exact title (redirects followed), or one of its sections (pass an outline entry, chunk or `wiki_search` hit as `section`): up to 5 chunks of wikitext per call with `next_offset` paging, a bounded response size, an outline of the sections that have text, and a citation read from one database snapshot. Text only when excerpts are on, like `wiki_search`. Needs `OSRS_MCP_WIKI_DB`; see [docs/wiki-tools.md](docs/wiki-tools.md). |
-| `wiki_requests` | Read-only, local. Which Wiki pages to export next, from the local request queue: a bounded list (at most 25), most urgent first, with `paste_text` (titles one per line, ready for `Special:Export`), why each is wanted, and `queue_state`/`truncated` to tell an empty queue from a finished one from a cut list. Never changes the queue (requests are made with `osrs-mcp wiki queue`, or with `request_wiki_pages` if you enable it). Needs `OSRS_MCP_WIKI_DB` and `OSRS_MCP_WIKI_QUEUE`; see [docs/wiki-tools.md](docs/wiki-tools.md). |
-| `request_wiki_pages` | **Writes the local request queue; off by default.** Listed only when the server is started with `OSRS_MCP_WIKI_QUEUE_WRITES=1`, and then named in `server_info`'s `write_tools`. Adds up to 25 page titles with a one-line reason and optional priority, with the same rules as `osrs-mcp wiki queue add` (repeats merge). Exports, fetches and imports nothing and contacts no site. Needs `OSRS_MCP_WIKI_DB` and `OSRS_MCP_WIKI_QUEUE`; see [docs/wiki-tools.md](docs/wiki-tools.md#request_wiki_pages-opt-in-writes). |
-| `report_gap` | **Writes a local gap-report file; off by default.** Listed only when the server is started with `OSRS_MCP_GAP_REPORT_WRITES=1`, and then named in `server_info`'s `write_tools`. Records one short note that a task needed something this server could not supply (`missing_capability`: task, needed, optional tools) or that search missed an answer on an imported page (`retrieval_problem`: query, page, optional section). The same gap is counted, not stored again. A third kind, `missing_page` (page, task), re-checks an exact title against the local database and, if it is really missing, adds it to the Wiki request queue like `request_wiki_pages` (needs `OSRS_MCP_WIKI_QUEUE_WRITES` too; writes no report). Sends nothing and files no issue. Needs `OSRS_MCP_GAP_REPORTS`; triage with `osrs-mcp gaps list`; see [docs/gap-reports.md](docs/gap-reports.md). |
-| `wiki_search` | Read-only, local. Strict keyword search over manually imported Wiki pages: up to 10 chunks with title, section path, chunk kind and a citation (page id, revision id, save date, permalink), plus a bounded wikitext excerpt only when the server is started with `OSRS_MCP_WIKI_EXCERPTS=1` (off by default). Excerpts are untrusted text; the licence terms are not verified; the copy is never checked against the live Wiki. Needs `OSRS_MCP_WIKI_DB`; see [docs/wiki-tools.md](docs/wiki-tools.md). |
+| `wiki_page` | Read-only, local. One imported page by exact title (redirects followed), or one of its sections (pass an outline entry, chunk or `wiki_search` hit as `section`): up to 5 chunks of wikitext per call with `next_offset` paging, a bounded response size, an outline of the sections that have text, and a citation read from one database snapshot. Text is included by default. Set `OSRS_MCP_WIKI_EXCERPTS=0` for metadata only. Needs `OSRS_MCP_WIKI_DB`; see [docs/wiki-tools.md](docs/wiki-tools.md). |
+| `wiki_requests` | Read-only, local. Which Wiki pages to export next, from the local request queue: a bounded list (at most 25), most urgent first, with `paste_text` (titles one per line, ready for `Special:Export`), why each is wanted, and `queue_state`/`truncated` to tell an empty queue from a finished one from a cut list. Never changes the queue (requests are made with `osrs-mcp wiki queue`, or with `request_wiki_pages` when available). Needs `OSRS_MCP_WIKI_DB` and `OSRS_MCP_WIKI_QUEUE`; see [docs/wiki-tools.md](docs/wiki-tools.md). |
+| `request_wiki_pages` | **Writes the local request queue.** Listed in discovery and `server_info.write_tools` when both paths are configured unless writes are disabled. Adds up to 25 page titles with a one-line reason and optional priority, with the same rules as `osrs-mcp wiki queue add` (repeats merge). Exports, fetches and imports nothing and contacts no site. Needs `OSRS_MCP_WIKI_DB` and `OSRS_MCP_WIKI_QUEUE`; see [docs/wiki-tools.md](docs/wiki-tools.md#request_wiki_pages). |
+| `report_gap` | **Writes to the configured local destination.** `OSRS_MCP_GAP_REPORTS` enables `missing_capability` and `retrieval_problem`. A writable Wiki queue enables `missing_page` even without a gap file. The server checks the exact title before queuing it. Set `OSRS_MCP_GAP_REPORT_WRITES=0` to disable all three kinds. Nothing is fetched or filed externally. See [gap reports and triage](docs/gap-reports.md). |
+| `wiki_search` | Read-only, local. Searches imported pages for all words, then retries with any word only on zero hits. Set `match_mode: "all_words"` to force strict matching. Returns up to 10 chunks with title, section path, chunk kind and a citation (page id, revision id, save date, permalink), plus a bounded wikitext excerpt by default. Set `OSRS_MCP_WIKI_EXCERPTS=0` for metadata only. Excerpts are untrusted text; the licence terms are not verified; the copy is never checked against the live Wiki. Needs `OSRS_MCP_WIKI_DB`; see [docs/wiki-tools.md](docs/wiki-tools.md). |
 | `item_search` | Read-only. Finds Hardcore items by id or name, with source and retrieval time. One request to the Hardcore prices API per call. See [docs/market-tools.md](docs/market-tools.md). |
 | `calculate_profit` | Read-only, no network. Deterministic profit, fees and ROI for a trade or processing recipe from explicit prices, quantities and an explicit fee policy. See [docs/calculate-profit.md](docs/calculate-profit.md). |
 | `item_prices` | Read-only. Latest observed Hardcore instant-buy and instant-sell trades for one item id, each with price, trade time, age and per-side freshness, plus source and retrieval time. One request per call. See [docs/market-tools.md](docs/market-tools.md). |

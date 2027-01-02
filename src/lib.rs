@@ -11,6 +11,7 @@ pub mod eval;
 pub mod gaps;
 pub mod market;
 pub mod mcp;
+pub mod metrics;
 pub mod profit;
 pub mod runelite;
 pub mod wiki;
@@ -22,14 +23,27 @@ pub struct BuildInfo {
     pub name: &'static str,
     /// Package version, as declared in `Cargo.toml`.
     pub version: &'static str,
+    /// Full Git commit at build time, if available.
+    pub commit: Option<&'static str>,
+    /// Whether tracked files had staged or unstaged changes, if known.
+    pub dirty: Option<bool>,
 }
 
-/// Returns build metadata taken from Cargo at compile time.
+/// Returns Cargo and Git metadata captured at build time.
 #[must_use]
 pub const fn build_info() -> BuildInfo {
     BuildInfo {
         name: env!("CARGO_PKG_NAME"),
         version: env!("CARGO_PKG_VERSION"),
+        commit: match env!("OSRS_BUILD_COMMIT") {
+            value if value.is_empty() => None,
+            value => Some(value),
+        },
+        dirty: match env!("OSRS_BUILD_DIRTY").as_bytes() {
+            b"true" => Some(true),
+            b"false" => Some(false),
+            _ => None,
+        },
     }
 }
 
