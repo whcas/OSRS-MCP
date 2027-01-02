@@ -58,8 +58,9 @@ fn queries_are_send_and_make_no_request_until_awaited() {
 
 #[test]
 fn a_lookup_ranks_exact_then_prefix_then_substring_and_reports_truncation() {
+    // The substring match sorts first by name, so kind has to decide.
     let items = [
-        item(3, "Granite cannonball"),
+        item(3, "Ammo cannonball"),
         item(2, "Cannonball"),
         item(1, "Cannonball mould"),
     ];
