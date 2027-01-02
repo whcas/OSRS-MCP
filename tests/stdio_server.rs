@@ -313,7 +313,7 @@ mod metrics {
         exercise(&mut client(home.path()));
         exercise(client(home.path()).env("OSRS_MCP_METRICS", "0"));
 
-        let rows = osrs_mcp::metrics::summary(&path, std::time::SystemTime::now(), 30).unwrap();
+        let rows = usage_metrics::summary(&path, std::time::SystemTime::now(), 30).unwrap();
         assert_eq!(rows.len(), 3);
         for row in rows {
             assert_eq!(row.calls, 2);

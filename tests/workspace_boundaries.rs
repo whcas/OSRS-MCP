@@ -43,6 +43,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("osrs-types", Layer::Library),
     ("profit", Layer::Library),
     ("profit-tools", Layer::Tool),
+    ("usage-metrics", Layer::Library),
     ("versioned-sqlite", Layer::Library),
 ];
 

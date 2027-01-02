@@ -15,7 +15,8 @@ use rmcp::{
 };
 
 use super::OsrsMcpServer;
-use crate::metrics::{self, Outcome};
+use crate::settings;
+use usage_metrics::Outcome;
 
 struct Sample {
     at: SystemTime,
@@ -32,10 +33,10 @@ struct Writer {
 
 impl Writer {
     fn start() -> Option<Self> {
-        if std::env::var_os("OSRS_MCP_METRICS").is_some_and(|value| value == "0") {
+        if !settings::metrics::recording_enabled() {
             return None;
         }
-        let path = metrics::default_path()?;
+        let path = settings::metrics::default_path()?;
         let (queue, receiver) = mpsc::sync_channel::<Sample>(128);
         let thread = thread::Builder::new()
             .name("local-metrics".into())
@@ -121,7 +122,7 @@ impl Service<RoleServer> for MeasuredServer {
 
 impl Sample {
     fn persist(self, path: &Path) {
-        let _ = metrics::record(
+        let _ = usage_metrics::record(
             path,
             self.at,
             &self.tool,

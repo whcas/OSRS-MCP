@@ -4,8 +4,8 @@
 use std::process::{Command, Output};
 use std::time::{Duration, SystemTime};
 
-use osrs_mcp::metrics::{Outcome, record};
 use tempfile::TempDir;
+use usage_metrics::{Outcome, record};
 
 fn run(home: &TempDir, args: &[&str]) -> Output {
     let cwd = TempDir::new().unwrap();

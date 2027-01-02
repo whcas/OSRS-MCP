@@ -75,7 +75,7 @@ pub enum MetricsCommand {
 }
 
 fn parse_days(value: &str) -> Result<u32, String> {
-    use crate::metrics::RETENTION_DAYS;
+    use usage_metrics::RETENTION_DAYS;
 
     value
         .strip_suffix('d')
