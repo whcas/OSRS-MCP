@@ -30,7 +30,7 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 
 use super::availability::ReportKinds;
-use super::export_output::bounded_name_to;
+use super::bounded_name::bounded_name_to;
 use super::wiki::{
     MAX_SITE_CHARS, MAX_TITLE_CHARS, WikiFailure, WikiFailureStatus, WikiSearch, WikiSourceOutput,
     source_output,

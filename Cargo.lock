@@ -3,6 +3,23 @@
 version = 4
 
 [[package]]
+name = "account-tools"
+version = "0.1.0"
+dependencies = [
+ "character-data",
+ "combat-achievements",
+ "jiff",
+ "mcp-tool-contract",
+ "mcp-tool-contract-testkit",
+ "osrs-types",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "android_system_properties"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -970,9 +987,9 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 name = "osrs-mcp"
 version = "0.1.0"
 dependencies = [
+ "account-tools",
  "character-data",
  "clap",
- "combat-achievements",
  "jiff",
  "mcp-tool-contract",
  "mcp-tool-contract-testkit",

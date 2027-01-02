@@ -51,7 +51,7 @@ const MAX_ITEM_IDS: usize = 50;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
-pub(super) struct BankInput {
+pub struct BankInput {
     /// Rows to skip, in the order the file lists them (after `item_ids` is
     /// applied, if given). Defaults to 0.
     offset: Option<u32>,
@@ -101,7 +101,7 @@ fn distinct_item_ids(requested: Vec<u32>) -> Result<Vec<ItemId>, String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
-pub enum ContentsStatus {
+pub(super) enum ContentsStatus {
     /// The file was read and imported. Warnings may be present.
     Ok,
 }
@@ -110,7 +110,7 @@ pub enum ContentsStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
-pub enum ContainerOutput {
+pub(super) enum ContainerOutput {
     /// Bank holdings as last observed by the exporter.
     Bank,
     /// The player's inventory.
@@ -122,25 +122,25 @@ pub enum ContainerOutput {
 /// One non-empty slot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
-pub struct ContainerRowOutput {
+pub(super) struct ContainerRowOutput {
     /// Zero-based index in the exported container.
-    pub slot: u16,
+    slot: u16,
     /// Canonical item identifier. Different slots can hold the same item.
-    pub item_id: u32,
+    item_id: u32,
     /// Number of items in this slot, as exported.
-    pub quantity: u64,
+    quantity: u64,
     /// Display name from the file, if it has one. Untrusted text: identify the
     /// item by `item_id`.
-    pub name: Option<String>,
+    name: Option<String>,
     /// True if `name` was cut short and is therefore not the full name.
-    pub name_truncated: bool,
+    name_truncated: bool,
 }
 
 /// A non-fatal finding from the import.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ContainerWarningOutput {
+pub(super) enum ContainerWarningOutput {
     /// The file's own `item_count` differs from the number of rows it lists.
     /// Rows are reported as listed.
     ItemCountMismatch,
@@ -154,12 +154,12 @@ pub enum ContainerWarningOutput {
 /// The outcome of an `item_ids` filter, computed over the whole snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
-pub struct ItemFilterOutput {
+pub(super) struct ItemFilterOutput {
     /// The requested item IDs, without repeats, in request order.
-    pub requested_item_ids: Vec<u32>,
+    requested_item_ids: Vec<u32>,
     /// Requested IDs with no row anywhere in the snapshot. An ID that matches
     /// a row on another page is not listed here.
-    pub unmatched_item_ids: Vec<u32>,
+    unmatched_item_ids: Vec<u32>,
 }
 
 /// Successful result of a container tool.
@@ -167,42 +167,50 @@ pub struct ItemFilterOutput {
 #[schemars(crate = "rmcp::schemars")]
 pub struct ContainerContents {
     /// Always `ok`.
-    pub status: ContentsStatus,
+    status: ContentsStatus,
     /// Which container the rows describe.
-    pub container: ContainerOutput,
+    container: ContainerOutput,
     /// Timing of this file only. Other files have their own timestamps and
     /// are not guaranteed to be consistent with this one.
     #[serde(flatten)]
-    pub observed: ObservationTime,
+    observed: ObservationTime,
     /// The requested page of matching rows, in the order the file lists them.
     /// Repeated item IDs are separate rows and are not merged.
-    pub rows: Vec<ContainerRowOutput>,
+    rows: Vec<ContainerRowOutput>,
     /// Rows the page is taken from: every row in the file, or with an
     /// `item_ids` filter every row holding a requested ID, counted before
     /// paging. An empty container reports 0 with status `ok`.
-    pub total_rows: usize,
+    total_rows: usize,
     /// Rows in the whole file, whatever the filter.
-    pub snapshot_rows: usize,
+    snapshot_rows: usize,
     /// Present with an `item_ids` filter, otherwise null.
-    pub item_filter: Option<ItemFilterOutput>,
+    item_filter: Option<ItemFilterOutput>,
     /// Rows skipped before this page.
-    pub offset: usize,
+    offset: usize,
     /// The page size applied.
-    pub limit: usize,
+    limit: usize,
     /// True if rows after this page exist (`offset + rows.len() < total_rows`).
-    pub truncated: bool,
+    truncated: bool,
     /// Non-fatal findings, at most 64.
-    pub warnings: Vec<ContainerWarningOutput>,
+    warnings: Vec<ContainerWarningOutput>,
     /// How many warnings the import produced.
-    pub warning_count: usize,
+    warning_count: usize,
     /// True if `warnings` omits some warnings.
-    pub warnings_truncated: bool,
+    warnings_truncated: bool,
 }
 
 /// The `bank_contents` endpoint.
 #[derive(Debug)]
-pub(super) struct BankContentsTool {
-    pub(super) export: LocalExportSource,
+pub struct BankContentsTool {
+    export: LocalExportSource,
+}
+
+impl BankContentsTool {
+    /// `bank_contents`, reading the Character Exporter source.
+    #[must_use]
+    pub const fn new(export: LocalExportSource) -> Self {
+        Self { export }
+    }
 }
 
 impl McpTool for BankContentsTool {
@@ -249,8 +257,16 @@ impl McpTool for BankContentsTool {
 
 /// The `equipment_contents` endpoint.
 #[derive(Debug)]
-pub(super) struct EquipmentContentsTool {
-    pub(super) export: LocalExportSource,
+pub struct EquipmentContentsTool {
+    export: LocalExportSource,
+}
+
+impl EquipmentContentsTool {
+    /// `equipment_contents`, reading the Character Exporter source.
+    #[must_use]
+    pub const fn new(export: LocalExportSource) -> Self {
+        Self { export }
+    }
 }
 
 impl McpTool for EquipmentContentsTool {
@@ -290,8 +306,16 @@ impl McpTool for EquipmentContentsTool {
 
 /// The `inventory_contents` endpoint.
 #[derive(Debug)]
-pub(super) struct InventoryContentsTool {
-    pub(super) export: LocalExportSource,
+pub struct InventoryContentsTool {
+    export: LocalExportSource,
+}
+
+impl InventoryContentsTool {
+    /// `inventory_contents`, reading the Character Exporter source.
+    #[must_use]
+    pub const fn new(export: LocalExportSource) -> Self {
+        Self { export }
+    }
 }
 
 impl McpTool for InventoryContentsTool {
@@ -470,7 +494,7 @@ mod tests {
     use character_data::{ExportReadError, parse_container_export};
 
     const BANK: &[u8] = include_bytes!(
-        "../../crates/character-data/tests/fixtures/runelite_export/bank.synthetic.json"
+        "../../../character-data/tests/fixtures/runelite_export/bank.synthetic.json"
     );
 
     fn ts(text: &str) -> Timestamp {

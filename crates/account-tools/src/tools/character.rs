@@ -32,7 +32,7 @@ const MAX_WARNINGS: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
-pub enum SummaryStatus {
+pub(super) enum SummaryStatus {
     /// The export was read and imported. Warnings may be present.
     Ok,
 }
@@ -40,26 +40,26 @@ pub enum SummaryStatus {
 /// One skill.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
-pub struct SkillOutput {
+pub(super) struct SkillOutput {
     /// The `RuneLite` skill name. For a skill this server does not recognise
     /// it is the name from the file, cut to 32 characters if longer (see
     /// `name_truncated`).
-    pub name: String,
+    name: String,
     /// True if `name` was cut short and is therefore not the skill's full name.
-    pub name_truncated: bool,
+    name_truncated: bool,
     /// False for a skill name this server does not recognise.
-    pub recognised: bool,
+    recognised: bool,
     /// Real (unboosted) level, 1 to 99.
-    pub real_level: u8,
+    real_level: u8,
     /// Total experience points, 0 to 200,000,000.
-    pub experience: u32,
+    experience: u32,
 }
 
 /// A non-fatal finding from the import.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum WarningOutput {
+pub(super) enum WarningOutput {
     /// The recorded level differs from the level the experience implies.
     LevelExperienceMismatch {
         /// The skill concerned (always a recognised skill).
@@ -86,44 +86,52 @@ pub enum WarningOutput {
 #[schemars(crate = "rmcp::schemars")]
 pub struct CharacterSummary {
     /// Always `ok`.
-    pub status: SummaryStatus,
+    status: SummaryStatus,
     /// When the exporter last changed the data.
-    pub exported_at: ExportedAtOutput,
+    exported_at: ExportedAtOutput,
     /// What `exported_at` does and does not mean.
-    pub exported_at_meaning: String,
+    exported_at_meaning: String,
     /// When this server read the file (its own clock, UTC, RFC 3339).
-    pub read_at: String,
+    read_at: String,
     /// Whole seconds from `exported_at` to `read_at`. Elapsed time since the
     /// last change, not staleness: an unchanged export is not rewritten. Null
     /// when `exported_at` is later than `read_at` (see `exported_at_in_future`).
-    pub seconds_since_last_change: Option<u64>,
+    seconds_since_last_change: Option<u64>,
     /// True if `exported_at` is later than `read_at`, for example because of
     /// clock differences. The age is then unknown rather than zero.
-    pub exported_at_in_future: bool,
+    exported_at_in_future: bool,
     /// The exporter plugin version, null if the file has none.
-    pub plugin_version: Option<String>,
+    plugin_version: Option<String>,
     /// True if the file has a `plugin_version` that is not shown because it
     /// does not look like a version number.
-    pub plugin_version_suppressed: bool,
+    plugin_version_suppressed: bool,
     /// Skills in the order the file lists them, at most 64.
-    pub skills: Vec<SkillOutput>,
+    skills: Vec<SkillOutput>,
     /// How many skills the export contains. Greater than `skills.len()` only
     /// if `skills_truncated`.
-    pub skill_count: usize,
+    skill_count: usize,
     /// True if `skills` omits some skills.
-    pub skills_truncated: bool,
+    skills_truncated: bool,
     /// Non-fatal findings, at most 64.
-    pub warnings: Vec<WarningOutput>,
+    warnings: Vec<WarningOutput>,
     /// How many warnings the import produced.
-    pub warning_count: usize,
+    warning_count: usize,
     /// True if `warnings` omits some warnings.
-    pub warnings_truncated: bool,
+    warnings_truncated: bool,
 }
 
 /// The `character_summary` endpoint.
 #[derive(Debug)]
-pub(super) struct CharacterSummaryTool {
-    pub(super) export: LocalExportSource,
+pub struct CharacterSummaryTool {
+    export: LocalExportSource,
+}
+
+impl CharacterSummaryTool {
+    /// `character_summary`, reading the Character Exporter source.
+    #[must_use]
+    pub const fn new(export: LocalExportSource) -> Self {
+        Self { export }
+    }
 }
 
 impl McpTool for CharacterSummaryTool {
@@ -236,7 +244,7 @@ mod tests {
     use character_data::{CharacterParseError, ExportReadError, parse_character_export};
 
     const SYNTHETIC_EXPORT: &[u8] = include_bytes!(
-        "../../crates/character-data/tests/fixtures/runelite_export/character.synthetic.json"
+        "../../../character-data/tests/fixtures/runelite_export/character.synthetic.json"
     );
 
     fn ts(text: &str) -> Timestamp {

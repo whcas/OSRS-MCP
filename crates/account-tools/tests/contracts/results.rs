@@ -7,13 +7,14 @@
 //! then put into the expected result, so everything else, including the text,
 //! is compared exactly.
 
+use std::error::Error;
+
 use jiff::Timestamp;
 use mcp_tool_contract_testkit::{Client, VERSIONS, negotiated, success, wire_result};
-use osrs_mcp::mcp::ServerSources;
 use rmcp::model::ProtocolVersion;
 use serde_json::{Value, json};
 
-use super::{Directories, connect};
+use super::{Directories, Sources, connect};
 
 const EXPORTER_MEANING: &str = "Time of the last change to the exported data. It is not when this \
     file was read and does not show whether the player is online.";
@@ -40,7 +41,7 @@ fn observed(
     exported_at: &str,
     meaning: &str,
     plugin_version: Option<&str>,
-    mut result: Value,
+    result: Value,
 ) -> Value {
     let timing = json!({
         "exported_at": { "text": exported_at, "utc": exported_at },
@@ -51,8 +52,15 @@ fn observed(
         "plugin_version": plugin_version,
         "plugin_version_suppressed": false,
     });
-    let fields = result.as_object_mut().expect("object");
-    fields.extend(timing.as_object().expect("object").clone());
+    merged(result, &timing)
+}
+
+/// `result` with the fields of the object `more`. A result or `more` of another
+/// shape is left for the whole-result comparison to reject.
+fn merged(mut result: Value, more: &Value) -> Value {
+    for (name, value) in more.as_object().into_iter().flatten() {
+        result[name.as_str()] = value.clone();
+    }
     result
 }
 
@@ -63,22 +71,21 @@ async fn assert_results(
     tool: &'static str,
     arguments: &[Option<Value>],
     expected: &Value,
-) {
+) -> Result<(), Box<dyn Error>> {
     let exported_at: Timestamp = expected["exported_at"]["utc"]
         .as_str()
-        .expect("exported_at")
-        .parse()
-        .expect("timestamp");
+        .ok_or("expected result has no exported_at")?
+        .parse()?;
     for arguments in arguments {
         let before = Timestamp::now();
-        let actual = wire_result(client, tool, arguments.as_ref()).await.unwrap();
+        let actual = wire_result(client, tool, arguments.as_ref()).await?;
         let after = Timestamp::now();
 
         let context = format!("{version:?} {tool} {arguments:?}");
         let read_at = actual["structuredContent"]["read_at"]
             .as_str()
-            .unwrap_or_else(|| panic!("{context}: {actual}"));
-        let read: Timestamp = read_at.parse().expect("read_at is a timestamp");
+            .ok_or_else(|| format!("{context}: {actual}"))?;
+        let read: Timestamp = read_at.parse()?;
         assert!(before <= read && read <= after, "{context}: {read_at}");
         let mut expected = expected.clone();
         expected["read_at"] = json!(read_at);
@@ -88,10 +95,11 @@ async fn assert_results(
         expected["exported_at_in_future"] = json!(exported_at > read);
         assert_eq!(
             actual,
-            negotiated(success(&expected.to_string()).unwrap(), version),
+            negotiated(success(&expected.to_string())?, version),
             "{context}"
         );
     }
+    Ok(())
 }
 
 /// Omitted arguments, an empty object and unknown fields are all accepted by
@@ -117,7 +125,7 @@ fn row(slot: u32, item_id: u32, quantity: u32, name: Option<&str>) -> Value {
 
 #[tokio::test]
 async fn character_summary_reports_skills_and_ignores_arguments() {
-    let directories = Directories::synthetic();
+    let directories = Directories::synthetic().unwrap();
     let expected = exporter(
         Some("0.6.0"),
         json!({
@@ -141,7 +149,7 @@ async fn character_summary_reports_skills_and_ignores_arguments() {
     );
 
     for version in VERSIONS {
-        let client = connect(directories.sources(), &version).await;
+        let client = connect(directories.sources(), &version).await.unwrap();
         assert_results(
             &client,
             &version,
@@ -149,14 +157,15 @@ async fn character_summary_reports_skills_and_ignores_arguments() {
             &ignored_arguments(),
             &expected,
         )
-        .await;
+        .await
+        .unwrap();
         client.close().await.unwrap();
     }
 }
 
 #[tokio::test]
 async fn equipment_and_inventory_are_returned_whole_and_ignore_arguments() {
-    let directories = Directories::synthetic();
+    let directories = Directories::synthetic().unwrap();
     let equipment = exporter(
         None,
         json!({
@@ -193,12 +202,14 @@ async fn equipment_and_inventory_are_returned_whole_and_ignore_arguments() {
     );
 
     for version in VERSIONS {
-        let client = connect(directories.sources(), &version).await;
+        let client = connect(directories.sources(), &version).await.unwrap();
         for (tool, expected) in [
             ("equipment_contents", &equipment),
             ("inventory_contents", &inventory),
         ] {
-            assert_results(&client, &version, tool, &ignored_arguments(), expected).await;
+            assert_results(&client, &version, tool, &ignored_arguments(), expected)
+                .await
+                .unwrap();
         }
         client.close().await.unwrap();
     }
@@ -206,9 +217,9 @@ async fn equipment_and_inventory_are_returned_whole_and_ignore_arguments() {
 
 #[tokio::test]
 async fn bank_contents_browses_and_filters() {
-    let directories = Directories::synthetic();
+    let directories = Directories::synthetic().unwrap();
     let bank = |page: Value| {
-        let mut expected = exporter(
+        let expected = exporter(
             Some("0.6.0"),
             json!({
                 "status": "ok",
@@ -219,9 +230,7 @@ async fn bank_contents_browses_and_filters() {
                 "warnings_truncated": false,
             }),
         );
-        let fields = expected.as_object_mut().unwrap();
-        fields.extend(page.as_object().unwrap().clone());
-        expected
+        merged(expected, &page)
     };
     let everything = bank(json!({
         "rows": [
@@ -245,29 +254,33 @@ async fn bank_contents_browses_and_filters() {
     }));
 
     for version in VERSIONS {
-        let client = connect(directories.sources(), &version).await;
+        let client = connect(directories.sources(), &version).await.unwrap();
         let browse = [
             None,
             Some(json!({})),
             Some(json!({ "offset": null, "limit": null, "item_ids": null })),
         ];
-        assert_results(&client, &version, "bank_contents", &browse, &everything).await;
+        assert_results(&client, &version, "bank_contents", &browse, &everything)
+            .await
+            .unwrap();
         let filter = [
             Some(json!({ "item_ids": [4151, 7], "offset": 1, "limit": 1 })),
             // Repeated ids are ignored.
             Some(json!({ "item_ids": [4151, 4151, 7, 4151], "offset": 1, "limit": 1 })),
         ];
-        assert_results(&client, &version, "bank_contents", &filter, &filtered).await;
+        assert_results(&client, &version, "bank_contents", &filter, &filtered)
+            .await
+            .unwrap();
         client.close().await.unwrap();
     }
 }
 
 #[tokio::test]
 async fn quest_status_filters_and_pages() {
-    let directories = Directories::synthetic();
+    let directories = Directories::synthetic().unwrap();
     let quest = |id: u32, name: &str, state: &str| json!({ "runelite_id": id, "name": name, "name_truncated": false, "state": state });
     let quests = |page: Value| {
-        let mut expected = exporter(
+        let expected = exporter(
             Some("0.6.0"),
             json!({
                 "status": "ok",
@@ -275,9 +288,7 @@ async fn quest_status_filters_and_pages() {
                 "warnings": [{ "kind": "summary_mismatch" }],
             }),
         );
-        let fields = expected.as_object_mut().unwrap();
-        fields.extend(page.as_object().unwrap().clone());
-        expected
+        merged(expected, &page)
     };
     let everything = quests(json!({
         "quests": [
@@ -299,18 +310,22 @@ async fn quest_status_filters_and_pages() {
     }));
 
     for version in VERSIONS {
-        let client = connect(directories.sources(), &version).await;
+        let client = connect(directories.sources(), &version).await.unwrap();
         let browse = [
             None,
             Some(json!({})),
             Some(json!({ "state": null, "offset": null, "limit": null })),
         ];
-        assert_results(&client, &version, "quest_status", &browse, &everything).await;
+        assert_results(&client, &version, "quest_status", &browse, &everything)
+            .await
+            .unwrap();
         let filter = [
             Some(json!({ "state": "in_progress", "limit": 1 })),
             Some(json!({ "state": { "in_progress": null }, "limit": 1 })),
         ];
-        assert_results(&client, &version, "quest_status", &filter, &in_progress).await;
+        assert_results(&client, &version, "quest_status", &filter, &in_progress)
+            .await
+            .unwrap();
         client.close().await.unwrap();
     }
 }
@@ -333,7 +348,7 @@ fn area(name: &str, tiers: &[Value]) -> Value {
 
 /// `diaries.json` with the areas and paging in `page`.
 fn exporter_diaries(page: &Value) -> Value {
-    let mut expected = exporter(
+    let expected = exporter(
         Some("0.6.0"),
         json!({
             "status": "ok",
@@ -350,14 +365,12 @@ fn exporter_diaries(page: &Value) -> Value {
             "warnings_truncated": false,
         }),
     );
-    let fields = expected.as_object_mut().unwrap();
-    fields.extend(page.as_object().unwrap().clone());
-    expected
+    merged(expected, page)
 }
 
 #[tokio::test]
 async fn diary_status_reads_the_character_exporter() {
-    let directories = Directories::synthetic();
+    let directories = Directories::synthetic().unwrap();
     let medium = |tasks: Value| {
         json!({
             "tier": "medium",
@@ -394,11 +407,11 @@ async fn diary_status_reads_the_character_exporter() {
 
     for version in VERSIONS {
         // Without Data Sync, the exporter is the default source.
-        let sources = ServerSources {
+        let sources = Sources {
             export: directories.export_source(),
-            ..ServerSources::default()
+            ..Sources::default()
         };
-        let client = connect(sources, &version).await;
+        let client = connect(sources, &version).await.unwrap();
         let browse = [
             None,
             Some(json!({})),
@@ -408,24 +421,30 @@ async fn diary_status_reads_the_character_exporter() {
                 "include_tasks": null, "offset": null, "limit": null,
             })),
         ];
-        assert_results(&client, &version, "diary_status", &browse, &everything).await;
-        assert_results(&client, &version, "diary_status", &named_arguments, &named).await;
+        assert_results(&client, &version, "diary_status", &browse, &everything)
+            .await
+            .unwrap();
+        assert_results(&client, &version, "diary_status", &named_arguments, &named)
+            .await
+            .unwrap();
         client.close().await.unwrap();
 
         // With it, the exporter is read only on request.
-        let client = connect(directories.sources(), &version).await;
+        let client = connect(directories.sources(), &version).await.unwrap();
         let explicit = [
             Some(json!({ "source": "character_exporter" })),
             Some(json!({ "source": { "character_exporter": null } })),
         ];
-        assert_results(&client, &version, "diary_status", &explicit, &everything).await;
+        assert_results(&client, &version, "diary_status", &explicit, &everything)
+            .await
+            .unwrap();
         client.close().await.unwrap();
     }
 }
 
 #[tokio::test]
 async fn diary_status_reads_data_sync_by_default_when_it_is_configured() {
-    let directories = Directories::synthetic();
+    let directories = Directories::synthetic().unwrap();
     let tier = |tier: &str, flagged_complete: bool, listed: u32, complete: u32| {
         json!({
             "tier": tier,
@@ -451,20 +470,22 @@ async fn diary_status_reads_data_sync_by_default_when_it_is_configured() {
     }));
 
     for version in VERSIONS {
-        let client = connect(directories.sources(), &version).await;
+        let client = connect(directories.sources(), &version).await.unwrap();
         let arguments = [
             None,
             Some(json!({})),
             Some(json!({ "source": "osrs_data_sync" })),
         ];
-        assert_results(&client, &version, "diary_status", &arguments, &expected).await;
+        assert_results(&client, &version, "diary_status", &arguments, &expected)
+            .await
+            .unwrap();
         client.close().await.unwrap();
     }
 }
 
 #[tokio::test]
 async fn combat_achievements_resolves_ids_and_ignores_arguments() {
-    let directories = Directories::synthetic();
+    let directories = Directories::synthetic().unwrap();
     let tier = |tier: &str, points: u32, completed: u32, catalogued: u32| {
         json!({
             "tier": tier,
@@ -496,7 +517,7 @@ async fn combat_achievements_resolves_ids_and_ignores_arguments() {
     }));
 
     for version in VERSIONS {
-        let client = connect(directories.sources(), &version).await;
+        let client = connect(directories.sources(), &version).await.unwrap();
         assert_results(
             &client,
             &version,
@@ -504,7 +525,8 @@ async fn combat_achievements_resolves_ids_and_ignores_arguments() {
             &ignored_arguments(),
             &expected,
         )
-        .await;
+        .await
+        .unwrap();
         client.close().await.unwrap();
     }
 }

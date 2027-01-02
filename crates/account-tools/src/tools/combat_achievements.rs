@@ -32,7 +32,7 @@ const MAX_UNRESOLVED_IDS: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
-pub enum CombatSourceOutput {
+pub(super) enum CombatSourceOutput {
     /// OSRS Data Sync's `progress.json`.
     OsrsDataSync,
 }
@@ -41,7 +41,7 @@ pub enum CombatSourceOutput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
-pub enum CombatTierOutput {
+pub(super) enum CombatTierOutput {
     /// Easy, 1 point per task.
     Easy,
     /// Medium, 2 points per task.
@@ -72,33 +72,33 @@ impl From<CombatTier> for CombatTierOutput {
 /// Resolved progress in one tier.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
-pub struct CombatTierOutputRow {
+pub(super) struct CombatTierOutputRow {
     /// The tier.
-    pub tier: CombatTierOutput,
+    tier: CombatTierOutput,
     /// Points one task of this tier is worth.
-    pub points_per_task: u32,
+    points_per_task: u32,
     /// Completed tasks of this tier that the catalogue lists.
-    pub completed: usize,
+    completed: usize,
     /// Tasks of this tier the catalogue lists. The game may have added more
     /// since the catalogue was taken.
-    pub catalogue_tasks: usize,
+    catalogue_tasks: usize,
     /// Catalogued tasks of this tier not completed. Tasks missing from the
     /// catalogue are not counted.
-    pub remaining: usize,
+    remaining: usize,
 }
 
 /// What the task catalogue covers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
-pub struct CombatCatalogueOutput {
+pub(super) struct CombatCatalogueOutput {
     /// Tasks the catalogue lists.
-    pub tasks: usize,
+    tasks: usize,
     /// The highest game task ID it lists, null if it lists none. A completed
     /// ID above it is newer than the catalogue.
-    pub highest_task_id: Option<u16>,
+    highest_task_id: Option<u16>,
     /// When the catalogue was taken from community datasets (not the game),
     /// as a date.
-    pub retrieved: String,
+    retrieved: String,
 }
 
 /// Successful result of `combat_achievements`.
@@ -106,40 +106,48 @@ pub struct CombatCatalogueOutput {
 #[schemars(crate = "rmcp::schemars")]
 pub struct CombatAchievementStatus {
     /// Always `ok`.
-    pub status: ContentsStatus,
+    status: ContentsStatus,
     /// The file the progress was read from.
-    pub source: CombatSourceOutput,
+    source: CombatSourceOutput,
     /// Timing of this file only; it is not guaranteed consistent with any
     /// other export file.
     #[serde(flatten)]
-    pub observed: ObservationTime,
+    observed: ObservationTime,
     /// Distinct completed task IDs the file lists.
-    pub completed_task_ids: usize,
+    completed_task_ids: usize,
     /// How many of those the catalogue lists.
-    pub resolved_tasks: usize,
+    resolved_tasks: usize,
     /// Points from the resolved tasks, by each task's tier. A lower bound
     /// unless `points_exact`.
-    pub points: u32,
+    points: u32,
     /// True if every completed task was resolved, so `points` is the total.
     /// False if `unresolved_task_ids` is not empty.
-    pub points_exact: bool,
+    points_exact: bool,
     /// Progress per tier, easiest first.
-    pub tiers: Vec<CombatTierOutputRow>,
+    tiers: Vec<CombatTierOutputRow>,
     /// Completed game task IDs the catalogue does not list, ascending, at
     /// most 64. They count for no tier and no points here.
-    pub unresolved_task_ids: Vec<u16>,
+    unresolved_task_ids: Vec<u16>,
     /// How many unresolved IDs there are.
-    pub unresolved_count: usize,
+    unresolved_count: usize,
     /// True if `unresolved_task_ids` omits some IDs.
-    pub unresolved_truncated: bool,
+    unresolved_truncated: bool,
     /// What the catalogue used to resolve IDs covers.
-    pub catalogue: CombatCatalogueOutput,
+    catalogue: CombatCatalogueOutput,
 }
 
 /// The `combat_achievements` endpoint.
 #[derive(Debug)]
-pub(super) struct CombatAchievementsTool {
-    pub(super) data_sync: DataSyncSource,
+pub struct CombatAchievementsTool {
+    data_sync: DataSyncSource,
+}
+
+impl CombatAchievementsTool {
+    /// `combat_achievements`, reading the Data Sync source.
+    #[must_use]
+    pub const fn new(data_sync: DataSyncSource) -> Self {
+        Self { data_sync }
+    }
 }
 
 impl McpTool for CombatAchievementsTool {

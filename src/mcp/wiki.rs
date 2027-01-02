@@ -23,7 +23,7 @@ use rmcp::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::export_output::bounded_name_to;
+use super::bounded_name::bounded_name_to;
 use super::gap_report::with_retrieval_hint;
 use crate::wiki::commands::{self, CommandError, SearchReport, SearchRequest, StatusReport};
 use crate::wiki::{

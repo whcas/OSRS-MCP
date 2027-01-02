@@ -50,7 +50,7 @@ const MAX_WARNINGS: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
-pub enum DiaryTierOutput {
+pub(super) enum DiaryTierOutput {
     /// Easy diary.
     Easy,
     /// Medium diary.
@@ -76,7 +76,7 @@ impl From<DiaryTier> for DiaryTierOutput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
-pub enum DiarySourceOutput {
+pub(super) enum DiarySourceOutput {
     /// The `RuneLite` Character Exporter plugin's `diaries.json`.
     CharacterExporter,
     /// The OSRS Data Sync plugin's `progress.json`.
@@ -87,7 +87,7 @@ pub enum DiarySourceOutput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
-pub(super) struct DiaryStatusInput {
+pub struct DiaryStatusInput {
     /// Which file to read. Defaults to `osrs_data_sync` when this server has an
     /// OSRS Data Sync directory configured and to `character_exporter` otherwise.
     source: Option<DiarySourceOutput>,
@@ -146,67 +146,67 @@ impl DiaryStatusInput {
 /// Totals over the whole export, whatever the filters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
-pub struct DiaryCounts {
+pub(super) struct DiaryCounts {
     /// Areas present in the export. An area absent from it is unrecorded.
-    pub areas_recorded: usize,
+    areas_recorded: usize,
     /// Tiers present across all areas. A missing tier is unrecorded.
-    pub tiers_recorded: usize,
+    tiers_recorded: usize,
     /// Tiers whose exporter completion flag is set. This counts a flag the
     /// exporter wrote; it is not a verdict that those diaries are complete.
-    pub tiers_flagged_complete: usize,
+    tiers_flagged_complete: usize,
 }
 
 /// One named task as listed by the exporter.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
-pub struct DiaryTaskOutput {
+pub(super) struct DiaryTaskOutput {
     /// Task text from the file, untrusted, cut to 64 characters.
-    pub name: String,
+    name: String,
     /// True if `name` was cut short and is therefore not the full name.
-    pub name_truncated: bool,
+    name_truncated: bool,
     /// The exporter's flag for this task.
-    pub complete: bool,
+    complete: bool,
 }
 
 /// The exporter's observations for one tier, reported independently.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
-pub struct DiaryTierOutputRow {
+pub(super) struct DiaryTierOutputRow {
     /// The tier.
-    pub tier: DiaryTierOutput,
+    tier: DiaryTierOutput,
     /// The exporter's tier completion flag. An observation that can disagree
     /// with `tasks_done` and with the listed tasks; not authoritative.
-    pub flagged_complete: bool,
+    flagged_complete: bool,
     /// The exporter's count of done tasks. An observation, not authoritative.
     /// Null for OSRS Data Sync, which has no such count.
-    pub tasks_done: Option<u16>,
+    tasks_done: Option<u16>,
     /// Number of tasks the file lists for this tier: named tasks for the
     /// Character Exporter, unnamed task flags for OSRS Data Sync. Null when the
     /// file has no list for the tier (unrecorded, not zero).
-    pub tasks_listed: Option<usize>,
+    tasks_listed: Option<usize>,
     /// How many of the listed tasks carry a complete flag. Null when no list.
-    pub tasks_listed_complete: Option<usize>,
+    tasks_listed_complete: Option<usize>,
     /// The listed tasks, only with `include_tasks`; null otherwise.
-    pub tasks: Option<Vec<DiaryTaskOutput>>,
+    tasks: Option<Vec<DiaryTaskOutput>>,
 }
 
 /// One area and the tiers recorded for it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
-pub struct DiaryAreaOutput {
+pub(super) struct DiaryAreaOutput {
     /// Area name from the file, untrusted, cut to 64 characters.
-    pub name: String,
+    name: String,
     /// True if `name` was cut short and is therefore not the full name.
-    pub name_truncated: bool,
+    name_truncated: bool,
     /// Recorded tiers in difficulty order. A tier not listed is unrecorded.
-    pub tiers: Vec<DiaryTierOutputRow>,
+    tiers: Vec<DiaryTierOutputRow>,
 }
 
 /// A non-fatal finding. It never changes the observations listed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum DiaryWarningOutput {
+pub(super) enum DiaryWarningOutput {
     /// The tier's `tasks_done` count differs from the listed tasks flagged complete.
     TaskCountMismatch {
         /// The area name, cut to 64 characters.
@@ -243,38 +243,46 @@ pub enum DiaryWarningOutput {
 #[schemars(crate = "rmcp::schemars")]
 pub struct DiaryStatus {
     /// Always `ok`.
-    pub status: ContentsStatus,
+    status: ContentsStatus,
     /// The file the observations were read from.
-    pub source: DiarySourceOutput,
+    source: DiarySourceOutput,
     /// Timing of this file only. Other files have their own timestamps and
     /// are not guaranteed to be consistent with this one.
     #[serde(flatten)]
-    pub observed: ObservationTime,
+    observed: ObservationTime,
     /// Totals over every recorded area, ignoring all filters and paging.
-    pub counts: DiaryCounts,
+    counts: DiaryCounts,
     /// The requested page of matching areas, in name order.
-    pub areas: Vec<DiaryAreaOutput>,
+    areas: Vec<DiaryAreaOutput>,
     /// Areas matching the `area` and `tier` filters, counted before paging.
-    pub matched: usize,
+    matched: usize,
     /// Matching areas skipped before this page.
-    pub offset: usize,
+    offset: usize,
     /// The page size applied.
-    pub limit: usize,
+    limit: usize,
     /// True if matching areas after this page exist.
-    pub truncated: bool,
+    truncated: bool,
     /// Non-fatal findings, at most 64.
-    pub warnings: Vec<DiaryWarningOutput>,
+    warnings: Vec<DiaryWarningOutput>,
     /// How many warnings the import produced.
-    pub warning_count: usize,
+    warning_count: usize,
     /// True if `warnings` omits some warnings.
-    pub warnings_truncated: bool,
+    warnings_truncated: bool,
 }
 
 /// The `diary_status` endpoint.
 #[derive(Debug)]
-pub(super) struct DiaryStatusTool {
-    pub(super) export: LocalExportSource,
-    pub(super) data_sync: DataSyncSource,
+pub struct DiaryStatusTool {
+    export: LocalExportSource,
+    data_sync: DataSyncSource,
+}
+
+impl DiaryStatusTool {
+    /// `diary_status`, reading either source.
+    #[must_use]
+    pub const fn new(export: LocalExportSource, data_sync: DataSyncSource) -> Self {
+        Self { export, data_sync }
+    }
 }
 
 impl McpTool for DiaryStatusTool {
@@ -930,9 +938,8 @@ mod tests {
         );
     }
 
-    const DATA_SYNC_PROGRESS: &[u8] = include_bytes!(
-        "../../crates/character-data/tests/fixtures/data_sync/progress.synthetic.json"
-    );
+    const DATA_SYNC_PROGRESS: &[u8] =
+        include_bytes!("../../../character-data/tests/fixtures/data_sync/progress.synthetic.json");
 
     fn data_sync_run(query: &Query) -> DiaryStatus {
         let diaries = parse_data_sync_diaries(DATA_SYNC_PROGRESS).unwrap();
