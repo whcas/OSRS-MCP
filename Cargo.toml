@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/combat-achievements",
     "crates/mcp-tool-contract",
     "crates/mcp-tool-contract-testkit",
     "crates/osrs-types",
@@ -37,6 +38,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The combat achievement catalogue. Pure; see its README.
+combat-achievements = { path = "crates/combat-achievements" }
 # Command-line parsing (derive), approved for the first subcommand beyond `serve`.
 # Default features are off: help, usage text, error context and the environment
 # fallback for the database path are enabled individually.

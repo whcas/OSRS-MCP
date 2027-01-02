@@ -61,6 +61,7 @@ use rmcp::{
     transport::IntoTransport,
 };
 
+use self::combat_achievements::CombatAchievementsTool;
 use crate::build_info;
 use crate::gaps::GapReportSource;
 use crate::market::{ClientConfig, ConfigError, HardcoreClient};
@@ -68,7 +69,6 @@ use crate::runelite::{DataSyncSource, LocalExportSource};
 use crate::wiki::LocalWikiSource;
 use availability::{ReportKinds, WriteTools};
 use character::CharacterSummaryTool;
-use combat_achievements::CombatAchievementsTool;
 use containers::{BankContentsTool, EquipmentContentsTool, InventoryContentsTool};
 use diaries::DiaryStatusTool;
 use gap_report::ReportGap;

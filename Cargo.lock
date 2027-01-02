@@ -180,6 +180,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "combat-achievements"
+version = "0.1.0"
+
+[[package]]
 name = "combine"
 version = "4.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -955,6 +959,7 @@ name = "osrs-mcp"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "combat-achievements",
  "jiff",
  "mcp-tool-contract",
  "mcp-tool-contract-testkit",

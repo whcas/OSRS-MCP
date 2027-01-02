@@ -1,0 +1,11 @@
+[package]
+name = "combat-achievements"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Combat achievement task catalogue, points and tiers"
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
