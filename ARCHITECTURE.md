@@ -7,6 +7,7 @@ plan; ordinary work still targets `main`.
 | Crate | Responsibility | Contract and entry points |
 | --- | --- | --- |
 | `osrs-mcp` (repository root) | Existing CLI, application composition, MCP server and tool families, domain/data-access implementations | [Library](src/lib.rs), [MCP server](src/mcp/mod.rs), [application tests](tests/) |
+| `account-tools` | The seven account MCP endpoints and the output rules they share | [README](crates/account-tools/README.md), [public API](crates/account-tools/src/lib.rs), [contract tests](crates/account-tools/tests/contracts/main.rs) |
 | `character-data` | Bounded, read-only reading of the local Character Exporter and OSRS Data Sync files | [README](crates/character-data/README.md), [public API](crates/character-data/src/lib.rs), [contract tests](crates/character-data/tests/contracts.rs) |
 | `combat-achievements` | Combat achievement task catalogue, points and tiers. Pure | [README](crates/combat-achievements/README.md), [public API](crates/combat-achievements/src/lib.rs), [contract tests](crates/combat-achievements/tests/contracts.rs) |
 | `mcp-tool-contract` | Typed MCP endpoint interface and common route adaptation | [README](crates/mcp-tool-contract/README.md), [public API](crates/mcp-tool-contract/src/lib.rs), [contract tests](crates/mcp-tool-contract/tests/contracts.rs) |
@@ -16,13 +17,16 @@ plan; ordinary work still targets `main`.
 | `profit-tools` | The `calculate_profit` MCP endpoint: request and response shapes, metadata, integer limits and error text | [README](crates/profit-tools/README.md), [public API](crates/profit-tools/src/lib.rs), [contract tests](crates/profit-tools/tests/contracts.rs) |
 | `versioned-sqlite` | Safely opening, checking and migrating a versioned SQLite file | [README](crates/versioned-sqlite/README.md), [public API](crates/versioned-sqlite/src/lib.rs), [contract tests](crates/versioned-sqlite/tests/contracts.rs) |
 
-`osrs-mcp` depends on `character-data`, `combat-achievements`,
-`mcp-tool-contract`, `profit-tools` and `osrs-types`. No library depends on
-`osrs-mcp`. `character-data` depends on `osrs-types` and its JSON, time and
-error libraries, never on MCP, and `combat-achievements` has no dependencies. `profit-tools` depends on the contract, `profit`,
-`osrs-types`, rmcp, serde and `thiserror`. `profit` depends on `osrs-types`, and
-`osrs-types` depends only on `thiserror`. The contract depends on the public rmcp
-SDK and serialization types, not on application code, domain services or
+`osrs-mcp` depends on `account-tools`, `character-data`, `mcp-tool-contract`,
+`profit-tools` and `osrs-types`. No library depends on `osrs-mcp`.
+`account-tools` depends on the contract, `character-data`,
+`combat-achievements`, `osrs-types`, rmcp, serde, `jiff` and tokio.
+`character-data` depends on `osrs-types` and its JSON, time and error
+libraries, never on MCP, and `combat-achievements` has no dependencies.
+`profit-tools` depends on the contract, `profit`, `osrs-types`, rmcp, serde and
+`thiserror`. `profit` depends on `osrs-types`, and `osrs-types` depends only on
+`thiserror`. The contract depends on the public rmcp SDK and serialization
+types, not on application code, domain services or
 persistence, and its tests use the SDK client.
 
 `osrs-mcp` also depends on `versioned-sqlite`, never the reverse. The Wiki
@@ -30,28 +34,23 @@ database, request queue and gap reports open their files through it. Each keeps
 its own file, schema, migrations and errors. Usage metrics do not use it.
 
 `mcp-tool-contract-testkit` depends on the contract and rmcp. Only test targets
-use it: `osrs-mcp` and `profit-tools` have it as a dev-dependency. It depends on
-no endpoint or application, and the contract does not depend on it.
+use it: `osrs-mcp`, `account-tools` and `profit-tools` have it as a
+dev-dependency. It depends on no endpoint or application, and the contract does
+not depend on it.
 
 All 17 tools are endpoint types that implement the contract and do not depend on
 the server:
 
-- `calculate_profit` ([`profit-tools`](crates/profit-tools/src/lib.rs)), the
-  one endpoint in its own crate. The others are in `osrs-mcp`.
+- `calculate_profit` ([`profit-tools`](crates/profit-tools/src/lib.rs)). It and
+  the account tools are in their own crates; the others are in `osrs-mcp`.
 - `item_search` ([`src/mcp/market.rs`](src/mcp/market.rs)) and `item_prices`
   ([`src/mcp/prices.rs`](src/mcp/prices.rs)), which depend only on the shared
   [market source](src/mcp/market_data.rs).
-- The account tools, each holding only the local source it reads. The Character
-  Exporter source serves `character_summary`
-  ([`character.rs`](src/mcp/character.rs)), `bank_contents`,
-  `equipment_contents`, `inventory_contents`
-  ([`containers.rs`](src/mcp/containers.rs)) and `quest_status`
-  ([`quests.rs`](src/mcp/quests.rs)). The Data Sync source serves
-  `combat_achievements`
-  ([`combat_achievements.rs`](src/mcp/combat_achievements.rs)), and
-  `diary_status` ([`diaries.rs`](src/mcp/diaries.rs)) holds both. Reading off
-  the async threads and the typed read failures are shared in
-  [`export_output.rs`](src/mcp/export_output.rs).
+- The account tools ([`account-tools`](crates/account-tools/README.md)), each
+  holding only the local source it reads. The Character Exporter source serves
+  `character_summary`, `bank_contents`, `equipment_contents`,
+  `inventory_contents` and `quest_status`. The Data Sync source serves
+  `combat_achievements`, and `diary_status` holds both.
 - The Wiki read tools, each holding only the local Wiki source: `wiki_status`
   and `wiki_search` ([`wiki.rs`](src/mcp/wiki.rs)), `wiki_page`
   ([`wiki_page.rs`](src/mcp/wiki_page.rs)) and `wiki_requests`
