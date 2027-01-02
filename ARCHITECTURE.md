@@ -29,6 +29,26 @@ its own file, schema, migrations and errors. Usage metrics do not use it.
 use it: `osrs-mcp` and `profit-tools` have it as a dev-dependency. It depends on
 no endpoint or application, and the contract does not depend on it.
 
+## Dependency rules
+
+`tests/workspace_boundaries.rs` checks these rules from `cargo metadata` on every
+`cargo test`, so a wrong dependency fails `scripts/check.sh` and CI. Its `LAYERS`
+table gives each workspace crate one layer. A crate missing from the table, a
+table line naming no crate, and a crate listed twice all fail. Add a line when
+adding a crate.
+
+| Layer | Crates | May depend on, in normal and build dependencies |
+| --- | --- | --- |
+| Library | `osrs-types`, `profit`, `versioned-sqlite` | Libraries only. Never `rmcp`. |
+| Tool contract | `mcp-tool-contract` | No workspace crate |
+| Tool | `profit-tools` | Libraries and the tool contract |
+| Server | none yet | Libraries and the tool contract |
+| Application | `osrs-mcp` | Libraries, the tool contract, tools and the server |
+| Testkit | `mcp-tool-contract-testkit` | The tool contract. Development dependencies only. |
+
+Development dependencies must not reach the application, the server or a tool
+crate. Any crate may have a testkit as a development dependency.
+
 All 17 tools are endpoint types that implement the contract and do not depend on
 the server:
 
