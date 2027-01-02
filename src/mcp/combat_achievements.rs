@@ -5,8 +5,8 @@
 //! depends only on the Data Sync source.
 //!
 //! This module only adapts. Reading is [`DataSyncSource`],
-//! parsing is [`parse_data_sync_combat_achievements`](crate::runelite::parse_data_sync_combat_achievements)
-//! and resolving IDs to tiers and points is [`crate::combat_achievements`].
+//! parsing is [`parse_data_sync_combat_achievements`](character_data::parse_data_sync_combat_achievements)
+//! and resolving IDs to tiers and points is [`combat_achievements`].
 //! The Character Exporter is deliberately not a source: it looks completions
 //! up by position in a fixed list and can report the wrong tasks.
 //!
@@ -22,8 +22,8 @@ use super::containers::ContentsStatus;
 use super::export_output::{
     DATA_SYNC_UPDATED_MEANING, ExportFailure, ObservationTime, bounded, read_data_sync,
 };
-use crate::combat_achievements::{Catalogue, CombatAssessment, CombatTier, TierAssessment};
-use crate::runelite::{DATA_SYNC_PROGRESS_FILE_NAME, DataSyncCombatAchievements, DataSyncSource};
+use character_data::{DATA_SYNC_PROGRESS_FILE_NAME, DataSyncCombatAchievements, DataSyncSource};
+use combat_achievements::{Catalogue, CombatAssessment, CombatTier, TierAssessment};
 
 /// Most unresolved task IDs returned.
 const MAX_UNRESOLVED_IDS: usize = 64;
@@ -240,7 +240,7 @@ fn tier_row(tier: &TierAssessment) -> CombatTierOutputRow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runelite::parse_data_sync_combat_achievements;
+    use character_data::parse_data_sync_combat_achievements;
 
     fn ts(text: &str) -> Timestamp {
         text.parse().unwrap()

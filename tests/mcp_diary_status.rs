@@ -4,10 +4,10 @@
 
 use std::fs;
 
-use osrs_mcp::mcp::{OsrsMcpServer, ServerSources};
-use osrs_mcp::runelite::{
+use character_data::{
     DATA_SYNC_PROGRESS_FILE_NAME, DIARY_FILE_NAME, DataSyncSource, LocalExportSource,
 };
+use osrs_mcp::mcp::{OsrsMcpServer, ServerSources};
 use rmcp::{
     ServiceExt,
     model::{CallToolRequestParams, CallToolResult},
@@ -251,7 +251,8 @@ async fn the_response_carries_no_session_identifier_or_path() {
 
 /// A synthetic `progress.json`: Karamja's Medium tier is incomplete although
 /// two of its four tasks are done, and the account name must never be returned.
-const PROGRESS: &str = include_str!("fixtures/data_sync/progress.synthetic.json");
+const PROGRESS: &str =
+    include_str!("../crates/character-data/tests/fixtures/data_sync/progress.synthetic.json");
 
 fn data_sync_in(content: &str) -> (TempDir, DataSyncSource) {
     let dir = TempDir::with_prefix("osrs-mcp-data-sync-").unwrap();

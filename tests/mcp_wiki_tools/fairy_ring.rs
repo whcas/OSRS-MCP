@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use osrs_mcp::runelite::{CHARACTER_FILE_NAME, LocalExportSource, QUEST_FILE_NAME};
+use character_data::{CHARACTER_FILE_NAME, LocalExportSource, QUEST_FILE_NAME};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -26,7 +26,9 @@ async fn evidence_for_fairy_ring_access_before_quest_completion() {
     let root = directory.path();
     fs::write(
         root.join(CHARACTER_FILE_NAME),
-        include_bytes!("../fixtures/runelite_export/character.synthetic.json"),
+        include_bytes!(
+            "../../crates/character-data/tests/fixtures/runelite_export/character.synthetic.json"
+        ),
     )
     .unwrap();
     let database = import_pages(

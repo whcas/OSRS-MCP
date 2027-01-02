@@ -5,7 +5,7 @@
 //! only on the Character Exporter source.
 //!
 //! This module only adapts. Reading is [`LocalExportSource`]
-//! and parsing is [`parse_quest_export`](crate::runelite::parse_quest_export);
+//! and parsing is [`parse_quest_export`](character_data::parse_quest_export);
 //! here a parsed export becomes a filtered, paged response and a read failure
 //! becomes a fixed, safe status. Quest IDs are `RuneLite`'s own and are not
 //! Wiki or game-cache IDs; nothing here maps names to Wiki pages, checks
@@ -21,7 +21,7 @@ use super::containers::ContentsStatus;
 use super::export_output::{
     ExportFailure, ObservationTime, Page, bounded, bounded_name_to, invalid_value, read_export,
 };
-use crate::runelite::{
+use character_data::{
     LocalExportSource, QUEST_FILE_NAME, QuestProgress, QuestRecord, QuestState, QuestWarning,
 };
 
@@ -270,10 +270,11 @@ const fn warning_output(warning: QuestWarning) -> QuestWarningOutput {
 mod tests {
     use super::super::export_output::failure_for;
     use super::*;
-    use crate::runelite::{ExportReadError, parse_quest_export};
+    use character_data::{ExportReadError, parse_quest_export};
 
-    const SYNTHETIC: &[u8] =
-        include_bytes!("../../tests/fixtures/runelite_export/quests.synthetic.json");
+    const SYNTHETIC: &[u8] = include_bytes!(
+        "../../crates/character-data/tests/fixtures/runelite_export/quests.synthetic.json"
+    );
 
     fn ts(text: &str) -> Timestamp {
         text.parse().unwrap()

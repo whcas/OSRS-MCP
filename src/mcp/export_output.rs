@@ -8,7 +8,7 @@ use mcp_tool_contract::ToolFailure;
 use rmcp::{model::ErrorData, schemars::JsonSchema};
 use serde::Serialize;
 
-use crate::runelite::{DataSyncSource, ExportReadError, ExportedAt, LocalExportSource};
+use character_data::{DataSyncSource, ExportReadError, ExportedAt, LocalExportSource};
 
 /// Longest display name returned, in characters. Names come from the export
 /// and are untrusted.

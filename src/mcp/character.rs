@@ -5,7 +5,7 @@
 //! depends only on the Character Exporter source.
 //!
 //! This module only adapts. Reading the file is [`LocalExportSource`] and
-//! parsing is [`parse_character_export`](crate::runelite::parse_character_export);
+//! parsing is [`parse_character_export`](character_data::parse_character_export);
 //! here a parsed export becomes a bounded response and a read failure becomes a
 //! fixed, safe status. Nothing from the export beyond skill names, levels,
 //! experience, the exporter timestamp and the plugin version is returned: no
@@ -20,7 +20,7 @@ use serde::Serialize;
 use super::export_output::{
     ExportFailure, ExportedAtOutput, ObservationTime, bounded, bounded_name, read_export,
 };
-use crate::runelite::{
+use character_data::{
     CHARACTER_FILE_NAME, CharacterExport, LocalExportSource, Skill, SkillRecord, Warning,
 };
 
@@ -233,10 +233,11 @@ mod tests {
         ExportFailure, FailureStatus, MAX_NAME_CHARS, UnreadableReason, failure_for, shown_version,
     };
     use super::*;
-    use crate::runelite::{CharacterParseError, ExportReadError, parse_character_export};
+    use character_data::{CharacterParseError, ExportReadError, parse_character_export};
 
-    const SYNTHETIC_EXPORT: &[u8] =
-        include_bytes!("../../tests/fixtures/runelite_export/character.synthetic.json");
+    const SYNTHETIC_EXPORT: &[u8] = include_bytes!(
+        "../../crates/character-data/tests/fixtures/runelite_export/character.synthetic.json"
+    );
 
     fn ts(text: &str) -> Timestamp {
         text.parse().unwrap()

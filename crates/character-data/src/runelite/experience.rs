@@ -6,10 +6,10 @@
 
 /// The highest level the table covers. Experience beyond level 99 does not
 /// change the real level.
-pub const MAX_LEVEL: u8 = 99;
+pub(super) const MAX_LEVEL: u8 = 99;
 
 /// The largest experience a skill can hold (200 million).
-pub const MAX_EXPERIENCE: u32 = 200_000_000;
+pub(super) const MAX_EXPERIENCE: u32 = 200_000_000;
 
 /// Experience required to reach each level; index 0 is level 1.
 const LEVEL_THRESHOLDS: [u32; 99] = [
@@ -27,7 +27,7 @@ const LEVEL_THRESHOLDS: [u32; 99] = [
 
 /// The level implied by `experience`, capped at [`MAX_LEVEL`].
 #[must_use]
-pub fn level_for_experience(experience: u32) -> u8 {
+pub(super) fn level_for_experience(experience: u32) -> u8 {
     // The first threshold is 0, so at least one level is always reached, and
     // there are only 99 thresholds, so the count fits a `u8`.
     let reached = LEVEL_THRESHOLDS.partition_point(|&threshold| threshold <= experience);

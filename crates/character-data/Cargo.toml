@@ -1,0 +1,24 @@
+[package]
+name = "character-data"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Bounded, read-only reading of local RuneLite account exports"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+jiff.workspace = true
+osrs-types = { path = "../osrs-types" }
+serde.workspace = true
+# `raw_value` only adds the `RawValue` type: the parser reads `stats` in file
+# order so that repeated skill names stay visible. It changes no existing
+# behaviour, unlike `arbitrary_precision`, which is global.
+serde_json = { workspace = true, features = ["raw_value"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

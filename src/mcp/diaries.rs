@@ -6,8 +6,8 @@
 //!
 //! This module only adapts. Reading is [`LocalExportSource`]
 //! or [`DataSyncSource`] and parsing is
-//! [`parse_diary_export`](crate::runelite::parse_diary_export) or
-//! [`parse_data_sync_diaries`](crate::runelite::parse_data_sync_diaries).
+//! [`parse_diary_export`](character_data::parse_diary_export) or
+//! [`parse_data_sync_diaries`](character_data::parse_data_sync_diaries).
 //! Character Exporter reports three independent observations per tier: a
 //! completion flag, a count of done tasks and an optional list of named tasks
 //! with their own flags. They often disagree, so they are reported side by
@@ -29,7 +29,7 @@ use super::export_output::{
     DATA_SYNC_UPDATED_MEANING, ExportFailure, ObservationTime, Page, bounded, bounded_name_to,
     invalid_value, read_data_sync, read_export,
 };
-use crate::runelite::{
+use character_data::{
     DATA_SYNC_PROGRESS_FILE_NAME, DIARY_FILE_NAME, DataSyncDiaries, DataSyncDiaryWarning,
     DataSyncSource, DiaryProgress, DiaryTask, DiaryTier, DiaryWarning, ExportedAt,
     LocalExportSource,
@@ -632,7 +632,7 @@ fn data_sync_warning_output(
 mod tests {
     use super::super::export_output::{data_sync_failure_for, failure_for};
     use super::*;
-    use crate::runelite::{ExportReadError, parse_data_sync_diaries, parse_diary_export};
+    use character_data::{ExportReadError, parse_data_sync_diaries, parse_diary_export};
 
     fn ts(text: &str) -> Timestamp {
         text.parse().unwrap()
@@ -930,8 +930,9 @@ mod tests {
         );
     }
 
-    const DATA_SYNC_PROGRESS: &[u8] =
-        include_bytes!("../../tests/fixtures/data_sync/progress.synthetic.json");
+    const DATA_SYNC_PROGRESS: &[u8] = include_bytes!(
+        "../../crates/character-data/tests/fixtures/data_sync/progress.synthetic.json"
+    );
 
     fn data_sync_run(query: &Query) -> DiaryStatus {
         let diaries = parse_data_sync_diaries(DATA_SYNC_PROGRESS).unwrap();

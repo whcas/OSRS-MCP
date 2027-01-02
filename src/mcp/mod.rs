@@ -61,14 +61,14 @@ use rmcp::{
     transport::IntoTransport,
 };
 
+use self::combat_achievements::CombatAchievementsTool;
 use crate::build_info;
 use crate::gaps::GapReportSource;
 use crate::market::{ClientConfig, ConfigError, HardcoreClient};
-use crate::runelite::{DataSyncSource, LocalExportSource};
 use crate::wiki::LocalWikiSource;
 use availability::{ReportKinds, WriteTools};
 use character::CharacterSummaryTool;
-use combat_achievements::CombatAchievementsTool;
+use character_data::{DataSyncSource, LocalExportSource};
 use containers::{BankContentsTool, EquipmentContentsTool, InventoryContentsTool};
 use diaries::DiaryStatusTool;
 use gap_report::ReportGap;
@@ -435,13 +435,13 @@ mod tests {
     use super::*;
     use crate::gaps::GapReportSetting;
     use crate::market::{Endpoint, Observed};
-    use crate::runelite::{
-        BANK_FILE_NAME, CHARACTER_FILE_NAME, DATA_SYNC_PROGRESS_FILE_NAME, DIARY_FILE_NAME,
-        EQUIPMENT_FILE_NAME, INVENTORY_FILE_NAME, QUEST_FILE_NAME,
-    };
     use crate::wiki::QueueWriteSetting;
     use crate::wiki::commands::{Corpus, ImportRequest, import};
     use crate::wiki::queue_commands::{self, AddRequest, Motive, QueueTarget};
+    use character_data::{
+        BANK_FILE_NAME, CHARACTER_FILE_NAME, DATA_SYNC_PROGRESS_FILE_NAME, DIARY_FILE_NAME,
+        EQUIPMENT_FILE_NAME, INVENTORY_FILE_NAME, QUEST_FILE_NAME,
+    };
 
     const WIKI_EXPORT: &str = r#"<mediawiki xmlns="http://www.mediawiki.org/xml/export-0.11/"
         version="0.11" xml:lang="en"><siteinfo><sitename>Example Wiki</sitename>
@@ -459,31 +459,45 @@ mod tests {
         for (file, content) in [
             (
                 CHARACTER_FILE_NAME,
-                include_str!("../../tests/fixtures/runelite_export/character.synthetic.json"),
+                include_str!(
+                    "../../crates/character-data/tests/fixtures/runelite_export/character.synthetic.json"
+                ),
             ),
             (
                 BANK_FILE_NAME,
-                include_str!("../../tests/fixtures/runelite_export/bank.synthetic.json"),
+                include_str!(
+                    "../../crates/character-data/tests/fixtures/runelite_export/bank.synthetic.json"
+                ),
             ),
             (
                 EQUIPMENT_FILE_NAME,
-                include_str!("../../tests/fixtures/runelite_export/equipment.synthetic.json"),
+                include_str!(
+                    "../../crates/character-data/tests/fixtures/runelite_export/equipment.synthetic.json"
+                ),
             ),
             (
                 INVENTORY_FILE_NAME,
-                include_str!("../../tests/fixtures/runelite_export/inventory.synthetic.json"),
+                include_str!(
+                    "../../crates/character-data/tests/fixtures/runelite_export/inventory.synthetic.json"
+                ),
             ),
             (
                 QUEST_FILE_NAME,
-                include_str!("../../tests/fixtures/runelite_export/quests.synthetic.json"),
+                include_str!(
+                    "../../crates/character-data/tests/fixtures/runelite_export/quests.synthetic.json"
+                ),
             ),
             (
                 DIARY_FILE_NAME,
-                include_str!("../../tests/fixtures/runelite_export/diaries.synthetic.json"),
+                include_str!(
+                    "../../crates/character-data/tests/fixtures/runelite_export/diaries.synthetic.json"
+                ),
             ),
             (
                 DATA_SYNC_PROGRESS_FILE_NAME,
-                include_str!("../../tests/fixtures/data_sync/progress.synthetic.json"),
+                include_str!(
+                    "../../crates/character-data/tests/fixtures/data_sync/progress.synthetic.json"
+                ),
             ),
             ("export.xml", WIKI_EXPORT),
         ] {

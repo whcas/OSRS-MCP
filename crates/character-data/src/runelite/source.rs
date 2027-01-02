@@ -1,8 +1,7 @@
 //! Reading Character Exporter and OSRS Data Sync files from user-configured
 //! local directories.
 //!
-//! This is the only place in the `runelite` module that touches the file
-//! system. [`LocalExportSource`] reads fixed Character Exporter file names from
+//! This is the only place in the crate that touches the file system. [`LocalExportSource`] reads fixed Character Exporter file names from
 //! one configured directory and [`DataSyncSource`] reads `progress.json` from
 //! another, each file with its own byte limit, and hands the bytes to the
 //! matching parser. Callers cannot supply a path, and nothing here discovers,
@@ -14,7 +13,6 @@
 //! content: both are personal. See `docs/research/runelite-export-formats.md`
 //! for why a single read can see a half-written file.
 
-use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -30,10 +28,6 @@ use super::{
     parse_character_export, parse_container_export, parse_data_sync_combat_achievements,
     parse_data_sync_diaries, parse_diary_export, parse_quest_export,
 };
-
-/// Environment variable naming the account's Character Exporter directory,
-/// the one that contains `character.json`.
-pub const EXPORT_DIR_VAR: &str = "OSRS_MCP_RUNELITE_EXPORT_DIR";
 
 /// The only file this module reads.
 pub const CHARACTER_FILE_NAME: &str = "character.json";
@@ -52,10 +46,6 @@ pub const QUEST_FILE_NAME: &str = "quests.json";
 
 /// Diary progress file.
 pub const DIARY_FILE_NAME: &str = "diaries.json";
-
-/// Environment variable naming the account's OSRS Data Sync directory, the
-/// one that contains `progress.json`.
-pub const DATA_SYNC_DIR_VAR: &str = "OSRS_MCP_DATA_SYNC_DIR";
 
 /// The only file read from the OSRS Data Sync directory.
 pub const DATA_SYNC_PROGRESS_FILE_NAME: &str = "progress.json";
@@ -107,21 +97,6 @@ impl LocalExportSource {
     #[must_use]
     pub const fn unconfigured() -> Self {
         Self { directory: None }
-    }
-
-    /// Builds the source from the value of [`EXPORT_DIR_VAR`]. An unset or
-    /// empty value means not configured.
-    fn from_env_value(value: Option<OsString>) -> Self {
-        match value {
-            Some(path) if !path.is_empty() => Self::new(PathBuf::from(path)),
-            _ => Self::unconfigured(),
-        }
-    }
-
-    /// Builds the source from the process environment ([`EXPORT_DIR_VAR`]).
-    #[must_use]
-    pub fn from_env() -> Self {
-        Self::from_env_value(std::env::var_os(EXPORT_DIR_VAR))
     }
 
     /// Reads and parses `character.json` from the configured directory.
@@ -263,21 +238,6 @@ impl DataSyncSource {
     #[must_use]
     pub const fn unconfigured() -> Self {
         Self { directory: None }
-    }
-
-    /// Builds the source from the value of [`DATA_SYNC_DIR_VAR`]. An unset or
-    /// empty value means not configured.
-    fn from_env_value(value: Option<OsString>) -> Self {
-        match value {
-            Some(path) if !path.is_empty() => Self::new(PathBuf::from(path)),
-            _ => Self::unconfigured(),
-        }
-    }
-
-    /// Builds the source from the process environment ([`DATA_SYNC_DIR_VAR`]).
-    #[must_use]
-    pub fn from_env() -> Self {
-        Self::from_env_value(std::env::var_os(DATA_SYNC_DIR_VAR))
     }
 
     /// Whether a directory is configured. It says nothing about whether the
@@ -505,24 +465,6 @@ mod tests {
 
     fn source_for(dir: &TempDir) -> LocalExportSource {
         LocalExportSource::new(dir.path().to_path_buf())
-    }
-
-    #[test]
-    fn an_unset_or_empty_variable_means_not_configured() {
-        for value in [None, Some(OsString::new())] {
-            let source = LocalExportSource::from_env_value(value);
-            assert_eq!(source.read_character(), Err(ExportReadError::NotConfigured));
-        }
-    }
-
-    #[test]
-    fn a_non_empty_variable_names_the_directory_to_read() {
-        let dir = new_dir();
-        write_character(&dir, SYNTHETIC_EXPORT);
-
-        let source = LocalExportSource::from_env_value(Some(dir.path().as_os_str().to_owned()));
-
-        assert!(source.read_character().is_ok());
     }
 
     #[test]
@@ -1139,26 +1081,6 @@ mod tests {
 
     fn write_progress(dir: &TempDir, content: &[u8]) {
         fs::write(dir.path().join(DATA_SYNC_PROGRESS_FILE_NAME), content).unwrap();
-    }
-
-    #[test]
-    fn an_unset_or_empty_data_sync_variable_means_not_configured() {
-        for value in [None, Some(OsString::new())] {
-            let source = DataSyncSource::from_env_value(value);
-            assert!(!source.is_configured());
-            assert_eq!(source.read_diaries(), Err(ExportReadError::NotConfigured));
-        }
-    }
-
-    #[test]
-    fn a_non_empty_data_sync_variable_names_the_directory_to_read() {
-        let dir = new_dir();
-        write_progress(&dir, SYNTHETIC_PROGRESS);
-
-        let source = DataSyncSource::from_env_value(Some(dir.path().as_os_str().to_owned()));
-
-        assert!(source.is_configured());
-        assert!(source.read_diaries().is_ok());
     }
 
     #[test]

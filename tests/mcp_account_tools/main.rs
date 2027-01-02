@@ -6,9 +6,9 @@
 
 use std::fs;
 
+use character_data::{DataSyncSource, LocalExportSource};
 use mcp_tool_contract_testkit::Client;
 use osrs_mcp::mcp::{OsrsMcpServer, ServerSources};
-use osrs_mcp::runelite::{DataSyncSource, LocalExportSource};
 use rmcp::model::ProtocolVersion;
 use tempfile::TempDir;
 

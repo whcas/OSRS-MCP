@@ -7,6 +7,8 @@ plan; ordinary work still targets `main`.
 | Crate | Responsibility | Contract and entry points |
 | --- | --- | --- |
 | `osrs-mcp` (repository root) | Existing CLI, application composition, MCP server and tool families, domain/data-access implementations | [Library](src/lib.rs), [MCP server](src/mcp/mod.rs), [application tests](tests/) |
+| `character-data` | Bounded, read-only reading of the local Character Exporter and OSRS Data Sync files | [README](crates/character-data/README.md), [public API](crates/character-data/src/lib.rs), [contract tests](crates/character-data/tests/contracts.rs) |
+| `combat-achievements` | Combat achievement task catalogue, points and tiers. Pure | [README](crates/combat-achievements/README.md), [public API](crates/combat-achievements/src/lib.rs), [contract tests](crates/combat-achievements/tests/contracts.rs) |
 | `mcp-tool-contract` | Typed MCP endpoint interface and common route adaptation | [README](crates/mcp-tool-contract/README.md), [public API](crates/mcp-tool-contract/src/lib.rs), [contract tests](crates/mcp-tool-contract/tests/contracts.rs) |
 | `mcp-tool-contract-testkit` | Shared checks for contract endpoints through a real SDK client. A development dependency only | [README](crates/mcp-tool-contract-testkit/README.md), [public API](crates/mcp-tool-contract-testkit/src/lib.rs), [contract tests](crates/mcp-tool-contract-testkit/tests/contracts.rs) |
 | `osrs-types` | Shared value types: money, quantities, item identifiers and times. Pure data, no I/O | [README](crates/osrs-types/README.md), [public API](crates/osrs-types/src/lib.rs), [contract tests](crates/osrs-types/tests/contracts.rs) |
@@ -14,8 +16,10 @@ plan; ordinary work still targets `main`.
 | `profit-tools` | The `calculate_profit` MCP endpoint: request and response shapes, metadata, integer limits and error text | [README](crates/profit-tools/README.md), [public API](crates/profit-tools/src/lib.rs), [contract tests](crates/profit-tools/tests/contracts.rs) |
 | `versioned-sqlite` | Safely opening, checking and migrating a versioned SQLite file | [README](crates/versioned-sqlite/README.md), [public API](crates/versioned-sqlite/src/lib.rs), [contract tests](crates/versioned-sqlite/tests/contracts.rs) |
 
-`osrs-mcp` depends on `mcp-tool-contract`, `profit-tools` and `osrs-types`. No
-library depends on `osrs-mcp`. `profit-tools` depends on the contract, `profit`,
+`osrs-mcp` depends on `character-data`, `combat-achievements`,
+`mcp-tool-contract`, `profit-tools` and `osrs-types`. No library depends on
+`osrs-mcp`. `character-data` depends on `osrs-types` and its JSON, time and
+error libraries, never on MCP, and `combat-achievements` has no dependencies. `profit-tools` depends on the contract, `profit`,
 `osrs-types`, rmcp, serde and `thiserror`. `profit` depends on `osrs-types`, and
 `osrs-types` depends only on `thiserror`. The contract depends on the public rmcp
 SDK and serialization types, not on application code, domain services or
@@ -76,7 +80,10 @@ replaces a route afterwards. Which tools that write are offered, and which kinds
 `report_gap` and `server_info` are registered last and given plain facts read
 from the router: `report_gap` the names of the tools registered so far, plus its
 own and `server_info`'s, and `server_info` the registered write tools.
-`serve_stdio` builds the sources from the environment.
+`serve_stdio` builds the sources from the environment. The two account directory
+variables are read by the application, in
+[`src/settings/account.rs`](src/settings/account.rs); `character-data` is given
+the directories. The other settings are still read by their sources.
 
 In later stages the composition root will construct configured endpoints; the
 server will own registration and dispatch; endpoint families will depend on the

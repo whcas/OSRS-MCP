@@ -4,8 +4,8 @@
 
 mod common;
 
+use character_data::{LocalExportSource, QUEST_FILE_NAME};
 use common::{Client, connect, failure_json, source_in};
-use osrs_mcp::runelite::{LocalExportSource, QUEST_FILE_NAME};
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use serde_json::{Value, json};
 use tempfile::TempDir;

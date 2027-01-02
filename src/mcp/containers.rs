@@ -5,7 +5,7 @@
 //! Exporter source.
 //!
 //! This module only adapts. Reading is [`LocalExportSource`]
-//! and parsing is [`parse_container_export`](crate::runelite::parse_container_export);
+//! and parsing is [`parse_container_export`](character_data::parse_container_export);
 //! here a parsed snapshot becomes a bounded page of rows and a read failure
 //! becomes a fixed, safe status. Item IDs identify items; names are untrusted
 //! display text. No prices, valuation or totals are computed, and no account
@@ -20,7 +20,7 @@ use super::export_output::{
     ExportFailure, ObservationTime, Page, bounded, bounded_name, invalid_value, oversized_snapshot,
     read_export, read_export_checked,
 };
-use crate::runelite::{
+use character_data::{
     ContainerKind, ContainerRow, ContainerSnapshot, ContainerWarning, LocalExportSource,
     container_file_name,
 };
@@ -467,9 +467,11 @@ const fn warning_output(warning: &ContainerWarning) -> ContainerWarningOutput {
 mod tests {
     use super::super::export_output::{FailureStatus, failure_for};
     use super::*;
-    use crate::runelite::{ExportReadError, parse_container_export};
+    use character_data::{ExportReadError, parse_container_export};
 
-    const BANK: &[u8] = include_bytes!("../../tests/fixtures/runelite_export/bank.synthetic.json");
+    const BANK: &[u8] = include_bytes!(
+        "../../crates/character-data/tests/fixtures/runelite_export/bank.synthetic.json"
+    );
 
     fn ts(text: &str) -> Timestamp {
         text.parse().unwrap()
