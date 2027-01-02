@@ -1,0 +1,27 @@
+[package]
+name = "account-tools"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "The account MCP endpoints over local RuneLite exports"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+character-data = { path = "../character-data" }
+combat-achievements = { path = "../combat-achievements" }
+jiff.workspace = true
+mcp-tool-contract = { path = "../mcp-tool-contract" }
+osrs-types = { path = "../osrs-types" }
+rmcp = { workspace = true, features = ["server"] }
+serde.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+mcp-tool-contract-testkit = { path = "../mcp-tool-contract-testkit" }
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }
+
+[lints]
+workspace = true

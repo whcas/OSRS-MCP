@@ -20,7 +20,7 @@ use mcp_tool_contract::{McpTool, ToolFailure, ToolMetadata};
 use rmcp::{model::ToolAnnotations, schemars::JsonSchema, serde_json};
 use serde::{Deserialize, Serialize};
 
-use super::export_output::bounded_name_to;
+use super::bounded_name::bounded_name_to;
 use super::gap_report::with_missing_page_hint;
 use super::wiki::{
     CONTENT_NOTICE, ChunkKindOutput, CitationOutput, EXCERPTS_WITHHELD_NOTE, ExcerptsOutput,

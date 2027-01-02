@@ -1,9 +1,8 @@
 //! Each tool's complete `tools/list` entry.
 
 use mcp_tool_contract_testkit::{VERSIONS, check_discovery_entry};
-use osrs_mcp::mcp::ServerSources;
 
-use super::connect;
+use super::{Sources, connect};
 
 #[tokio::test]
 async fn discovery_entries_are_unchanged() {
@@ -39,7 +38,7 @@ async fn discovery_entries_are_unchanged() {
     ];
 
     for version in VERSIONS {
-        let client = connect(ServerSources::default(), &version).await;
+        let client = connect(Sources::default(), &version).await.unwrap();
         for (tool, expected) in entries {
             check_discovery_entry(&client, tool, expected)
                 .await

@@ -27,11 +27,11 @@ this file was read and does not show whether the player is online.";
 /// The exporter's timestamp, as written and normalised.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
-pub struct ExportedAtOutput {
+pub(super) struct ExportedAtOutput {
     /// The value in the file, verbatim.
-    pub text: String,
+    pub(super) text: String,
     /// The same instant in UTC, RFC 3339.
-    pub utc: String,
+    pub(super) utc: String,
 }
 
 /// When the data was last changed and when this server read it.
@@ -40,25 +40,25 @@ pub struct ExportedAtOutput {
 /// file's time and none implies a snapshot consistent with another file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
-pub struct ObservationTime {
+pub(super) struct ObservationTime {
     /// When the exporter last changed the data.
-    pub exported_at: ExportedAtOutput,
+    pub(super) exported_at: ExportedAtOutput,
     /// What `exported_at` does and does not mean.
-    pub exported_at_meaning: String,
+    pub(super) exported_at_meaning: String,
     /// When this server read the file (its own clock, UTC, RFC 3339).
-    pub read_at: String,
+    pub(super) read_at: String,
     /// Whole seconds from `exported_at` to `read_at`. Elapsed time since the
     /// last change, not staleness: an unchanged export is not rewritten. Null
     /// when `exported_at` is later than `read_at`.
-    pub seconds_since_last_change: Option<u64>,
+    pub(super) seconds_since_last_change: Option<u64>,
     /// True if `exported_at` is later than `read_at`, for example because of
     /// clock differences. The age is then unknown rather than zero.
-    pub exported_at_in_future: bool,
+    pub(super) exported_at_in_future: bool,
     /// The exporter plugin version, null if the file has none.
-    pub plugin_version: Option<String>,
+    pub(super) plugin_version: Option<String>,
     /// True if the file has a `plugin_version` that is not shown because it
     /// does not look like a version number.
-    pub plugin_version_suppressed: bool,
+    pub(super) plugin_version_suppressed: bool,
 }
 
 impl ObservationTime {
@@ -101,7 +101,7 @@ impl ObservationTime {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
-pub enum FailureStatus {
+pub(super) enum FailureStatus {
     /// The directory setting the tool reads from (`OSRS_MCP_RUNELITE_EXPORT_DIR`
     /// or `OSRS_MCP_DATA_SYNC_DIR`) is unset or empty.
     NotConfigured,
@@ -119,7 +119,7 @@ pub enum FailureStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
-pub enum UnreadableReason {
+pub(super) enum UnreadableReason {
     /// `character.json` is not a regular file.
     NotARegularFile,
     /// The file is larger than the read limit.
@@ -136,20 +136,20 @@ pub enum UnreadableReason {
 #[schemars(crate = "rmcp::schemars")]
 pub struct ExportFailure {
     /// What went wrong.
-    pub status: FailureStatus,
+    pub(super) status: FailureStatus,
     /// Fixed explanatory text, safe to show.
-    pub message: String,
+    pub(super) message: String,
     /// For `unreadable`: which kind of failure.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<UnreadableReason>,
+    pub(super) reason: Option<UnreadableReason>,
     /// For `invalid_export`: true if the file ended unexpectedly. That can
     /// mean it was read during a write, but it is not proof of one.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub retryable: Option<bool>,
+    pub(super) retryable: Option<bool>,
     /// For `invalid_export`: the importer's description of the problem. It
     /// never quotes the file.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
+    pub(super) detail: Option<String>,
 }
 
 /// Reads one Character Exporter file and builds a response from it.

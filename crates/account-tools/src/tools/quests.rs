@@ -38,7 +38,7 @@ const MAX_WARNINGS: usize = 8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
-pub enum QuestStateOutput {
+pub(super) enum QuestStateOutput {
     /// The export records the quest as finished.
     Finished,
     /// The export records the quest as in progress.
@@ -61,7 +61,7 @@ impl From<QuestState> for QuestStateOutput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
-pub(super) struct QuestStatusInput {
+pub struct QuestStatusInput {
     /// Only quests the export records in this state. The counts in the response
     /// ignore this filter. Omit to list quests in every state.
     state: Option<QuestStateOutput>,
@@ -91,38 +91,38 @@ impl QuestStatusInput {
 /// Quests by recorded state across the whole export, whatever the filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
-pub struct QuestCounts {
+pub(super) struct QuestCounts {
     /// Quests present in the export. A quest absent from it is unrecorded and
     /// is not counted anywhere.
-    pub recorded: usize,
+    recorded: usize,
     /// Quests recorded as finished.
-    pub finished: usize,
+    finished: usize,
     /// Quests recorded as in progress.
-    pub in_progress: usize,
+    in_progress: usize,
     /// Quests recorded as not started.
-    pub not_started: usize,
+    not_started: usize,
 }
 
 /// One recorded quest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
-pub struct QuestOutput {
+pub(super) struct QuestOutput {
     /// `RuneLite`'s internal quest ID. It is not a Wiki or game-cache ID.
-    pub runelite_id: u32,
+    runelite_id: u32,
     /// `RuneLite`'s display name, which can differ from the Wiki title.
     /// Untrusted text from the file, cut to 64 characters.
-    pub name: String,
+    name: String,
     /// True if `name` was cut short and is therefore not the full name.
-    pub name_truncated: bool,
+    name_truncated: bool,
     /// The recorded state.
-    pub state: QuestStateOutput,
+    state: QuestStateOutput,
 }
 
 /// A non-fatal finding from the import. It never changes the quests listed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum QuestWarningOutput {
+pub(super) enum QuestWarningOutput {
     /// The file's own summary counters disagree with its quest rows.
     SummaryMismatch,
     /// Every recorded quest is not started. That can be a new account or a
@@ -135,32 +135,40 @@ pub enum QuestWarningOutput {
 #[schemars(crate = "rmcp::schemars")]
 pub struct QuestStatus {
     /// Always `ok`.
-    pub status: ContentsStatus,
+    status: ContentsStatus,
     /// Timing of this file only. Other files have their own timestamps and
     /// are not guaranteed to be consistent with this one.
     #[serde(flatten)]
-    pub observed: ObservationTime,
+    observed: ObservationTime,
     /// Counts over every recorded quest, ignoring `state`, `offset` and `limit`.
-    pub counts: QuestCounts,
+    counts: QuestCounts,
     /// The requested page of matching quests, in the order the file lists them.
-    pub quests: Vec<QuestOutput>,
+    quests: Vec<QuestOutput>,
     /// Quests matching the `state` filter (all recorded quests without one),
     /// counted before paging.
-    pub matched: usize,
+    matched: usize,
     /// Matching quests skipped before this page.
-    pub offset: usize,
+    offset: usize,
     /// The page size applied.
-    pub limit: usize,
+    limit: usize,
     /// True if matching quests after this page exist.
-    pub truncated: bool,
+    truncated: bool,
     /// Non-fatal findings.
-    pub warnings: Vec<QuestWarningOutput>,
+    warnings: Vec<QuestWarningOutput>,
 }
 
 /// The `quest_status` endpoint.
 #[derive(Debug)]
-pub(super) struct QuestStatusTool {
-    pub(super) export: LocalExportSource,
+pub struct QuestStatusTool {
+    export: LocalExportSource,
+}
+
+impl QuestStatusTool {
+    /// `quest_status`, reading the Character Exporter source.
+    #[must_use]
+    pub const fn new(export: LocalExportSource) -> Self {
+        Self { export }
+    }
 }
 
 impl McpTool for QuestStatusTool {
@@ -273,7 +281,7 @@ mod tests {
     use character_data::{ExportReadError, parse_quest_export};
 
     const SYNTHETIC: &[u8] = include_bytes!(
-        "../../crates/character-data/tests/fixtures/runelite_export/quests.synthetic.json"
+        "../../../character-data/tests/fixtures/runelite_export/quests.synthetic.json"
     );
 
     fn ts(text: &str) -> Timestamp {

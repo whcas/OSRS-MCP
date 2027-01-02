@@ -2,15 +2,16 @@
 //! result is compared, so no path, file content or operating system message
 //! can appear in it.
 
+use std::error::Error;
 use std::fs;
+use std::io;
 use std::path::PathBuf;
 
 use character_data::{DataSyncSource, LocalExportSource};
 use mcp_tool_contract_testkit::{VERSIONS, negotiated, tool_error, wire_result};
-use osrs_mcp::mcp::ServerSources;
 use serde_json::{Value, json};
 
-use super::{Directories, connect};
+use super::{Directories, Sources, connect};
 
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * KIB;
@@ -38,9 +39,8 @@ impl Reader {
         self.file == "progress.json"
     }
 
-    fn arguments(&self) -> Option<Value> {
-        self.arguments
-            .map(|text| serde_json::from_str(text).expect("arguments are JSON"))
+    fn arguments(&self) -> serde_json::Result<Option<Value>> {
+        self.arguments.map(serde_json::from_str).transpose()
     }
 
     /// Where this reader looks for its file.
@@ -92,26 +92,25 @@ fn invalid_export(message: &str, retryable: bool, detail: Option<&str>) -> Strin
 
 /// Calls every reader and expects `expected` for it, as a tool error.
 async fn assert_failures(
-    sources: impl Fn() -> ServerSources,
+    sources: impl Fn() -> Sources,
     readers: &[Reader],
     expected: impl Fn(&Reader) -> String,
-) {
+) -> Result<(), Box<dyn Error>> {
     for version in VERSIONS {
-        let client = connect(sources(), &version).await;
+        let client = connect(sources(), &version).await?;
         for reader in readers {
-            let arguments = reader.arguments();
+            let arguments = reader.arguments()?;
             assert_eq!(
-                wire_result(&client, reader.tool, arguments.as_ref())
-                    .await
-                    .unwrap(),
+                wire_result(&client, reader.tool, arguments.as_ref()).await?,
                 negotiated(tool_error(&expected(reader)), &version),
                 "{version:?} {} {}",
                 reader.tool,
                 reader.file
             );
         }
-        client.close().await.unwrap();
+        client.close().await?;
     }
+    Ok(())
 }
 
 fn not_configured(reader: &Reader) -> String {
@@ -127,36 +126,41 @@ fn not_configured(reader: &Reader) -> String {
 
 #[tokio::test]
 async fn an_unconfigured_source_names_its_setting() {
-    assert_failures(ServerSources::default, &READERS, not_configured).await;
+    assert_failures(Sources::default, &READERS, not_configured)
+        .await
+        .unwrap();
 }
 
 // The other source is readable, so a substitute would succeed.
 #[tokio::test]
 async fn an_unconfigured_source_is_never_replaced_by_the_other_one() {
-    let directories = Directories::synthetic();
+    let directories = Directories::synthetic().unwrap();
     let (data_sync_readers, export_readers): (Vec<_>, Vec<_>) =
         READERS.into_iter().partition(Reader::reads_data_sync);
 
-    let only_export = || ServerSources {
+    let only_export = || Sources {
         export: directories.export_source(),
-        ..ServerSources::default()
+        ..Sources::default()
     };
-    assert_failures(only_export, &data_sync_readers, not_configured).await;
+    assert_failures(only_export, &data_sync_readers, not_configured)
+        .await
+        .unwrap();
 
-    let only_data_sync = || ServerSources {
+    let only_data_sync = || Sources {
         data_sync: directories.data_sync_source(),
-        ..ServerSources::default()
+        ..Sources::default()
     };
-    assert_failures(only_data_sync, &export_readers, not_configured).await;
+    assert_failures(only_data_sync, &export_readers, not_configured)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
 async fn a_missing_directory_is_unavailable() {
-    let directories = Directories::empty();
-    let sources = || ServerSources {
+    let directories = Directories::empty().unwrap();
+    let sources = || Sources {
         export: LocalExportSource::new(directories.export.path().join("absent")),
         data_sync: DataSyncSource::new(directories.data_sync.path().join("absent")),
-        ..ServerSources::default()
     };
 
     assert_failures(sources, &READERS, |_| {
@@ -165,12 +169,13 @@ async fn a_missing_directory_is_unavailable() {
             "The configured export directory does not exist or is not a directory.",
         )
     })
-    .await;
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
 async fn a_missing_file_is_named() {
-    let directories = Directories::empty();
+    let directories = Directories::empty().unwrap();
 
     assert_failures(
         || directories.sources(),
@@ -186,12 +191,13 @@ async fn a_missing_file_is_named() {
             )
         },
     )
-    .await;
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
 async fn a_directory_in_place_of_the_file_is_not_a_regular_file() {
-    let directories = Directories::empty();
+    let directories = Directories::empty().unwrap();
     for reader in &READERS {
         let path = reader.path(&directories);
         if !path.exists() {
@@ -209,13 +215,14 @@ async fn a_directory_in_place_of_the_file_is_not_a_regular_file() {
             )
         },
     )
-    .await;
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
 async fn a_file_over_the_limit_is_too_large() {
     for reader in READERS {
-        let directories = Directories::empty();
+        let directories = Directories::empty().unwrap();
         let file = fs::File::create(reader.path(&directories)).unwrap();
         file.set_len(reader.limit + 1).unwrap();
 
@@ -229,7 +236,8 @@ async fn a_file_over_the_limit_is_too_large() {
                 )
             },
         )
-        .await;
+        .await
+        .unwrap();
     }
 }
 
@@ -238,7 +246,7 @@ async fn a_file_over_the_limit_is_too_large() {
 async fn a_file_the_system_refuses_is_permission_denied() {
     use std::os::unix::fs::PermissionsExt;
 
-    let directories = Directories::synthetic();
+    let directories = Directories::synthetic().unwrap();
     for reader in &READERS {
         fs::set_permissions(reader.path(&directories), fs::Permissions::from_mode(0o000)).unwrap();
     }
@@ -257,13 +265,14 @@ async fn a_file_the_system_refuses_is_permission_denied() {
             )
         },
     )
-    .await;
+    .await
+    .unwrap();
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn another_read_failure_is_an_io_error() {
-    let directories = Directories::empty();
+    let directories = Directories::empty().unwrap();
     for reader in &READERS {
         let path = reader.path(&directories);
         if path.symlink_metadata().is_err() {
@@ -277,20 +286,21 @@ async fn another_read_failure_is_an_io_error() {
         &READERS,
         |reader| unreadable(&format!("{} could not be read.", reader.file), "io_error"),
     )
-    .await;
+    .await
+    .unwrap();
 }
 
-fn write_every_file(content: &str) -> Directories {
-    let directories = Directories::empty();
+fn write_every_file(content: &str) -> io::Result<Directories> {
+    let directories = Directories::empty()?;
     for reader in &READERS {
-        fs::write(reader.path(&directories), content).unwrap();
+        fs::write(reader.path(&directories), content)?;
     }
-    directories
+    Ok(directories)
 }
 
 #[tokio::test]
 async fn an_unacceptable_file_is_an_invalid_export() {
-    let directories = write_every_file("not json PRIVATE-MARKER");
+    let directories = write_every_file("not json PRIVATE-MARKER").unwrap();
 
     assert_failures(
         || directories.sources(),
@@ -303,12 +313,13 @@ async fn an_unacceptable_file_is_an_invalid_export() {
             )
         },
     )
-    .await;
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
 async fn a_file_that_ends_early_is_retryable() {
-    let directories = write_every_file(r#"{"exported_at":"2026-01-01T12:00:00Z","#);
+    let directories = write_every_file(r#"{"exported_at":"2026-01-01T12:00:00Z","#).unwrap();
 
     assert_failures(
         || directories.sources(),
@@ -325,12 +336,13 @@ async fn a_file_that_ends_early_is_retryable() {
             )
         },
     )
-    .await;
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
 async fn a_snapshot_with_too_many_rows_for_an_unpaged_tool_is_refused_whole() {
-    let directories = Directories::empty();
+    let directories = Directories::empty().unwrap();
     let readers = [
         (Reader::new("equipment_contents", "equipment.json", 0), 64),
         (Reader::new("inventory_contents", "inventory.json", 0), 28),
@@ -362,6 +374,7 @@ async fn a_snapshot_with_too_many_rows_for_an_unpaged_tool_is_refused_whole() {
                 )
             },
         )
-        .await;
+        .await
+        .unwrap();
     }
 }

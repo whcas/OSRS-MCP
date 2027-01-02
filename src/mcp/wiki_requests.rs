@@ -19,7 +19,7 @@ use rmcp::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::export_output::bounded_name_to;
+use super::bounded_name::bounded_name_to;
 use super::wiki::{
     MAX_SITE_CHARS, MAX_TITLE_CHARS, WikiFailure, WikiFailureStatus, WikiOk, WikiSourceOutput,
     invalid_value, source_output,

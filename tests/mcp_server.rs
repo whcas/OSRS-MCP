@@ -180,6 +180,33 @@ async fn server_info_capabilities_match_the_initialize_response() {
     assert_eq!(reported, declared);
 }
 
+/// The error text of a failed call, parsed as JSON.
+fn failure_json(result: &CallToolResult) -> Value {
+    assert_eq!(result.is_error, Some(true), "result: {result:?}");
+    assert!(
+        result.structured_content.is_none(),
+        "failures must not carry structured content"
+    );
+    let text = &result.content[0].as_text().expect("failure text").text;
+    serde_json::from_str(text).expect("failure text is JSON")
+}
+
+// The tools' own contract is tested in the `account-tools` crate.
+#[tokio::test]
+async fn an_unconfigured_server_reports_not_configured_and_still_serves_other_tools() {
+    let (client, _server) = connect().await;
+
+    let result = client
+        .call_tool(CallToolRequestParams::new("character_summary"))
+        .await
+        .expect("character_summary should be callable");
+    let failure = failure_json(&result);
+    let info = call_server_info(&client).await;
+
+    assert_eq!(failure["status"], "not_configured");
+    assert_ne!(info.is_error, Some(true));
+}
+
 // The endpoint's own contract is tested in the `profit-tools` crate.
 #[tokio::test]
 async fn the_assembled_server_offers_calculate_profit_and_routes_calls_to_it() {

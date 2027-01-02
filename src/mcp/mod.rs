@@ -8,7 +8,8 @@
 //! The stdio service separately records local usage metrics by default.
 //!
 //! Each tool family lives in its own submodule, except `calculate_profit`, which
-//! is in the `profit-tools` crate. [`OsrsMcpServer::new`] takes every local
+//! is in the `profit-tools` crate, and the account tools, which are in the
+//! `account-tools` crate. [`OsrsMcpServer::new`] takes every local
 //! source as one [`ServerSources`] and builds the server once: no route is
 //! added, removed or replaced afterwards.
 //!
@@ -26,18 +27,13 @@
 //!   tools that are registered.
 
 mod availability;
-mod character;
-mod combat_achievements;
-mod containers;
-mod diaries;
-mod export_output;
+mod bounded_name;
 mod gap_report;
 mod info;
 mod market;
 mod market_data;
 mod prices;
 mod provenance;
-mod quests;
 mod sources;
 #[cfg(test)]
 mod test_support;
@@ -50,6 +46,10 @@ mod wiki_requests;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use account_tools::{
+    BankContentsTool, CharacterSummaryTool, CombatAchievementsTool, DiaryStatusTool,
+    EquipmentContentsTool, InventoryContentsTool, QuestStatusTool,
+};
 use mcp_tool_contract::{RegistrationError, into_route};
 use profit_tools::CalculateProfit;
 use rmcp::{
@@ -61,45 +61,24 @@ use rmcp::{
     transport::IntoTransport,
 };
 
-use self::combat_achievements::CombatAchievementsTool;
 use crate::build_info;
 use crate::gaps::GapReportSource;
 use crate::market::{ClientConfig, ConfigError, HardcoreClient};
 use crate::wiki::LocalWikiSource;
 use availability::{ReportKinds, WriteTools};
-use character::CharacterSummaryTool;
 use character_data::{DataSyncSource, LocalExportSource};
-use containers::{BankContentsTool, EquipmentContentsTool, InventoryContentsTool};
-use diaries::DiaryStatusTool;
 use gap_report::ReportGap;
 use info::ServerInfo;
 use market::ItemSearch;
 use market_data::MarketData;
 use prices::ItemPrices;
-use quests::QuestStatusTool;
 use wiki::{WikiSearchEndpoint, WikiStatusEndpoint};
 use wiki_page::WikiPageEndpoint;
 use wiki_request_pages::RequestWikiPages;
 use wiki_requests::WikiRequestsEndpoint;
 
-pub use character::{CharacterSummary, SkillOutput, SummaryStatus, WarningOutput};
-pub use combat_achievements::{
-    CombatAchievementStatus, CombatCatalogueOutput, CombatSourceOutput, CombatTierOutput,
-    CombatTierOutputRow,
-};
-pub use containers::{
-    ContainerContents, ContainerOutput, ContainerRowOutput, ContainerWarningOutput, ContentsStatus,
-    ItemFilterOutput,
-};
-pub use diaries::{
-    DiaryAreaOutput, DiaryCounts, DiarySourceOutput, DiaryStatus, DiaryTaskOutput, DiaryTierOutput,
-    DiaryTierOutputRow, DiaryWarningOutput,
-};
-pub use export_output::{
-    ExportFailure, ExportedAtOutput, FailureStatus, ObservationTime, UnreadableReason,
-};
 pub use gap_report::{GapFailure, GapFailureStatus, GapKindInput, GapOk, GapReported};
-pub use quests::{QuestCounts, QuestOutput, QuestStateOutput, QuestStatus, QuestWarningOutput};
+pub use info::ServerInfoOutput;
 pub use sources::ServerSources;
 pub use wiki::{
     ChunkKindOutput, CitationOutput, ExcerptsOutput, LicenceOutput, LossOutput, WikiFailure,
@@ -112,11 +91,6 @@ pub use wiki_page::{
 };
 pub use wiki_request_pages::WikiPagesRequested;
 pub use wiki_requests::{ExportKindOutput, ExportPageOutput, QueueStateOutput, WikiRequests};
-
-/// A failed `character_summary` call; the failure shape is shared by all
-/// account tools.
-pub type CharacterSummaryFailure = ExportFailure;
-pub use info::ServerInfoOutput;
 
 /// Instructions shown to clients that surface server guidance.
 const INSTRUCTIONS: &str = "Advisory server for Old School RuneScape Hardcore worlds. It \
@@ -225,32 +199,20 @@ impl OsrsMcpServer {
         export: LocalExportSource,
         data_sync: DataSyncSource,
     ) -> Result<(), ConstructionError> {
-        let character = CharacterSummaryTool {
-            export: export.clone(),
-        };
+        let character = CharacterSummaryTool::new(export.clone());
         insert_route(router, into_route(character)?)?;
-        let bank = BankContentsTool {
-            export: export.clone(),
-        };
+        let bank = BankContentsTool::new(export.clone());
         insert_route(router, into_route(bank)?)?;
-        let equipment = EquipmentContentsTool {
-            export: export.clone(),
-        };
+        let equipment = EquipmentContentsTool::new(export.clone());
         insert_route(router, into_route(equipment)?)?;
-        let inventory = InventoryContentsTool {
-            export: export.clone(),
-        };
+        let inventory = InventoryContentsTool::new(export.clone());
         insert_route(router, into_route(inventory)?)?;
-        let quests = QuestStatusTool {
-            export: export.clone(),
-        };
+        let quests = QuestStatusTool::new(export.clone());
         insert_route(router, into_route(quests)?)?;
-        let diaries = DiaryStatusTool {
-            export,
-            data_sync: data_sync.clone(),
-        };
+        let diaries = DiaryStatusTool::new(export, data_sync.clone());
         insert_route(router, into_route(diaries)?)?;
-        insert_route(router, into_route(CombatAchievementsTool { data_sync })?)
+        let combat = CombatAchievementsTool::new(data_sync);
+        insert_route(router, into_route(combat)?)
     }
 
     /// The tools that read the Wiki database and request queue. `report_gap`
