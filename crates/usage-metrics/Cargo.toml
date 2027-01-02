@@ -1,0 +1,21 @@
+[package]
+name = "usage-metrics"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Local history of completed MCP tool calls in its own SQLite file"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Stores the history. Bundled SQLite, as for every local store (ADR-0004, ADR-0009).
+rusqlite.workspace = true
+# Derive for the typed error enum.
+thiserror.workspace = true
+
+[dev-dependencies]
+# Throwaway files for the contract tests; no optional features needed.
+tempfile.workspace = true
+
+[lints]
+workspace = true

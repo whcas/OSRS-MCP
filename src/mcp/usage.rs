@@ -15,8 +15,8 @@ use rmcp::{
 };
 
 use super::OsrsMcpServer;
-use crate::metrics::{self, Outcome};
 use crate::settings;
+use usage_metrics::Outcome;
 
 struct Sample {
     at: SystemTime,
@@ -122,7 +122,7 @@ impl Service<RoleServer> for MeasuredServer {
 
 impl Sample {
     fn persist(self, path: &Path) {
-        let _ = metrics::record(
+        let _ = usage_metrics::record(
             path,
             self.at,
             &self.tool,

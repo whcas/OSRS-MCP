@@ -969,6 +969,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "usage-metrics",
  "versioned-sqlite",
 ]
 
@@ -1874,6 +1875,15 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+]
+
+[[package]]
+name = "usage-metrics"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

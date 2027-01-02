@@ -24,7 +24,7 @@ const SNIPPET_CHARS: usize = 240;
 
 /// Per-tool counts and timings for the requested window.
 #[must_use]
-pub fn metrics(days: u32, rows: &[crate::metrics::ToolSummary]) -> String {
+pub fn metrics(days: u32, rows: &[usage_metrics::ToolSummary]) -> String {
     if rows.is_empty() {
         return format!("No tool calls recorded in the last {days}d.\n");
     }

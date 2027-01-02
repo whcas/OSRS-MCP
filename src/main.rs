@@ -10,7 +10,6 @@ use std::process::ExitCode;
 use clap::Parser;
 use osrs_mcp::BuildInfo;
 use osrs_mcp::gaps::commands as gap_commands;
-use osrs_mcp::metrics;
 use osrs_mcp::settings;
 use osrs_mcp::wiki::commands::{self, CommandError};
 use osrs_mcp::wiki::queue_commands;
@@ -136,11 +135,11 @@ fn run_metrics(command: MetricsCommand) -> ExitCode {
     };
     let result = match command {
         MetricsCommand::Summary { since } => {
-            metrics::summary(&path, std::time::SystemTime::now(), since)
+            usage_metrics::summary(&path, std::time::SystemTime::now(), since)
                 .map(|rows| cli::render::metrics(since, &rows))
         }
         MetricsCommand::Clear => {
-            metrics::clear(&path).map(|()| "Local metrics cleared.\n".to_owned())
+            usage_metrics::clear(&path).map(|()| "Local metrics cleared.\n".to_owned())
         }
     };
     match result {
